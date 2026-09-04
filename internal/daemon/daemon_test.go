@@ -1758,13 +1758,34 @@ func TestOperationalStateDegradesWhenConfiguredListenerIsUnavailable(t *testing.
 		AppliedRevision: cfg.Revision,
 		AppliedDigest:   digest,
 		Listeners: []dataplane.ListenerStatus{
-			{Tag: "xtier-user-socks", Listen: "127.0.0.1:1080", State: "unavailable"},
+			{Tag: "xtier-user-socks", Listen: "127.0.0.1:1080", State: "unavailable", Required: true},
 		},
 	}
 	status.Rendr.State = "running"
 	checkpoint := controlapi.ConfigurationStatus{LastKnownGoodRevision: cfg.Revision}
 	if got := operationalStateFrom(controlapi.DaemonStateRunning, cfg.Revision, digest, status, checkpoint); got != controlapi.DaemonStateDegraded {
 		t.Fatalf("unavailable listener produced daemon state %q", got)
+	}
+}
+
+func TestOperationalStateAllowsIntentionallyDisabledUserListener(t *testing.T) {
+	cfg := configstore.DefaultConfig()
+	digest, err := configstore.ContentDigest(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := dataplane.Status{
+		State:           "running",
+		AppliedRevision: cfg.Revision,
+		AppliedDigest:   digest,
+		Listeners: []dataplane.ListenerStatus{
+			{Tag: xrayconfig.UserSOCKSTag, Listen: "127.0.0.1:1080", State: "unavailable", Required: false},
+		},
+	}
+	status.Rendr.State = "running"
+	checkpoint := controlapi.ConfigurationStatus{LastKnownGoodRevision: cfg.Revision}
+	if got := operationalStateFrom(controlapi.DaemonStateDegraded, cfg.Revision, digest, status, checkpoint); got != controlapi.DaemonStateRunning {
+		t.Fatalf("intentionally disabled user listener produced daemon state %q", got)
 	}
 }
 

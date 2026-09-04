@@ -88,9 +88,10 @@ type Status struct {
 }
 
 type ListenerStatus struct {
-	Tag    string
-	Listen string
-	State  string
+	Tag      string
+	Listen   string
+	State    string
+	Required bool
 }
 
 // Plane owns one Xray instance and one Rendr runtime for one daemon process.
@@ -116,16 +117,17 @@ type Plane struct {
 	egressLookup         egresspolicy.LookupNetIP
 	egressDenials        atomic.Uint64
 
-	reconcileMu    sync.Mutex
-	applyMu        sync.RWMutex
-	carrierMu      sync.Mutex
-	stateMu        sync.RWMutex
-	status         Status
-	listeners      map[string]string
-	current        *xrayconfig.Compiled
-	failStopped    bool
-	activeCarriers map[*closeObservedConn]carrierAuthorization
-	carrierCounts  map[string]int
+	reconcileMu       sync.Mutex
+	applyMu           sync.RWMutex
+	carrierMu         sync.Mutex
+	stateMu           sync.RWMutex
+	status            Status
+	listeners         map[string]string
+	requiredListeners map[string]bool
+	current           *xrayconfig.Compiled
+	failStopped       bool
+	activeCarriers    map[*closeObservedConn]carrierAuthorization
+	carrierCounts     map[string]int
 
 	closeMu    sync.Mutex
 	rendrOnce  sync.Once
@@ -170,7 +172,8 @@ func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
 			AttemptedRevision: cfg.Revision,
 			ObservedAt:        time.Now().UTC(),
 		},
-		listeners: make(map[string]string),
+		listeners:         make(map[string]string),
+		requiredListeners: make(map[string]bool),
 	}
 	p.routes.Store(newEmptyRouteTable())
 	p.activeCarriers = make(map[*closeObservedConn]carrierAuthorization)
@@ -235,7 +238,7 @@ func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
 		)
 	}
 	p.current = &compiled
-	p.setApplied(cfg.Revision, digest, compiled.Listeners)
+	p.setApplied(cfg.Revision, digest, compiled.Listeners, compiled.RequiredListeners)
 	return p, nil
 }
 
@@ -1332,7 +1335,7 @@ func (p *Plane) observeRuntime() {
 	p.stateMu.Lock()
 	p.status.Rendr = rendrStatus
 	p.status.Xray = xrayStatus
-	p.status.Listeners = listenerStatuses(p.listeners, managedTags, routes)
+	p.status.Listeners = listenerStatuses(p.listeners, p.requiredListeners, managedTags, routes)
 	p.status.EgressAuthorizationRevision = authorizationRevision
 	p.status.EgressAuthorizationDigest = authorization.digest
 	p.status.EgressAuthorizationSources = len(authorization.policies)
@@ -1371,7 +1374,12 @@ func (p *Plane) setAttemptIfOpen(ctx context.Context, revision int64, digest [32
 	return nil
 }
 
-func (p *Plane) setApplied(revision int64, digest [32]byte, listeners map[string]string) {
+func (p *Plane) setApplied(
+	revision int64,
+	digest [32]byte,
+	listeners map[string]string,
+	requiredListeners map[string]bool,
+) {
 	p.stateMu.Lock()
 	p.status.State = "running"
 	p.status.AppliedRevision = revision
@@ -1383,6 +1391,7 @@ func (p *Plane) setApplied(revision int64, digest [32]byte, listeners map[string
 	p.status.FailStopped = false
 	p.status.ObservedAt = time.Now().UTC()
 	p.listeners = cloneListeners(listeners)
+	p.requiredListeners = cloneRequiredListeners(requiredListeners)
 	p.stateMu.Unlock()
 }
 
@@ -1400,7 +1409,7 @@ func (p *Plane) commitApplied(compiled *xrayconfig.Compiled, revision int64, dig
 	}
 	p.current = compiled
 	p.failStopped = false
-	p.setApplied(revision, digest, compiled.Listeners)
+	p.setApplied(revision, digest, compiled.Listeners, compiled.RequiredListeners)
 	p.lifecycleMu.RUnlock()
 	for _, generation := range p.xray.Status().Draining {
 		if generation.CleanupError != "" {
@@ -1544,7 +1553,20 @@ func cloneListeners(listeners map[string]string) map[string]string {
 	return cloned
 }
 
-func listenerStatuses(configured map[string]string, activeTags []string, routes *routeTable) []ListenerStatus {
+func cloneRequiredListeners(required map[string]bool) map[string]bool {
+	cloned := make(map[string]bool, len(required))
+	for tag, value := range required {
+		cloned[tag] = value
+	}
+	return cloned
+}
+
+func listenerStatuses(
+	configured map[string]string,
+	required map[string]bool,
+	activeTags []string,
+	routes *routeTable,
+) []ListenerStatus {
 	active := make(map[string]bool, len(activeTags))
 	for _, tag := range activeTags {
 		active[tag] = true
@@ -1562,10 +1584,15 @@ func listenerStatuses(configured map[string]string, activeTags []string, routes 
 	result := make([]ListenerStatus, 0, len(tags))
 	for _, tag := range tags {
 		address, configuredHere := configured[tag]
+		requiredHere := required[tag]
 		state := "missing"
 		switch {
 		case !configuredHere:
 			state = "unexpected"
+		case !requiredHere && active[tag]:
+			state = "unexpected"
+		case !requiredHere:
+			state = "unavailable"
 		case tag == xrayconfig.UserSOCKSTag && (routes == nil || routes.users[tag] == ""):
 			state = "unavailable"
 		case tag == xrayconfig.NodeVLESSTag && (routes == nil || len(routes.carrierPeers) == 0):
@@ -1573,7 +1600,7 @@ func listenerStatuses(configured map[string]string, activeTags []string, routes 
 		case active[tag]:
 			state = "bound"
 		}
-		result = append(result, ListenerStatus{Tag: tag, Listen: address, State: state})
+		result = append(result, ListenerStatus{Tag: tag, Listen: address, State: state, Required: requiredHere})
 	}
 	return result
 }

@@ -70,6 +70,9 @@ func TestCompileRetainsDisabledKnownInboundAsDeclaredListener(t *testing.T) {
 	if compiled.Listeners[UserSOCKSTag] != listen {
 		t.Fatalf("declared listener=%q, want %q", compiled.Listeners[UserSOCKSTag], listen)
 	}
+	if compiled.RequiredListeners[UserSOCKSTag] {
+		t.Fatal("disabled user inbound remained required")
+	}
 }
 
 func TestCompileRejectsCredentialAndUnavailableProtocol(t *testing.T) {

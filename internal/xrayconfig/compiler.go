@@ -46,12 +46,13 @@ type InboundRoute struct {
 }
 
 type Compiled struct {
-	Inbounds     []*core.InboundHandlerConfig
-	Outbound     xrayrt.GenerationConfig
-	Routes       map[string]InboundRoute
-	PeerTags     map[string]string
-	CarrierPeers map[string]string
-	Listeners    map[string]string
+	Inbounds          []*core.InboundHandlerConfig
+	Outbound          xrayrt.GenerationConfig
+	Routes            map[string]InboundRoute
+	PeerTags          map[string]string
+	CarrierPeers      map[string]string
+	Listeners         map[string]string
+	RequiredListeners map[string]bool
 }
 
 type inboundPeerCredential struct {
@@ -64,10 +65,11 @@ func Compile(cfg configstore.Config) (Compiled, error) {
 		return Compiled{}, err
 	}
 	result := Compiled{
-		Routes:       make(map[string]InboundRoute),
-		PeerTags:     make(map[string]string),
-		CarrierPeers: make(map[string]string),
-		Listeners:    make(map[string]string),
+		Routes:            make(map[string]InboundRoute),
+		PeerTags:          make(map[string]string),
+		CarrierPeers:      make(map[string]string),
+		Listeners:         make(map[string]string),
+		RequiredListeners: make(map[string]bool),
 	}
 	outbounds := []*core.OutboundHandlerConfig{{
 		Tag:           GenerationGuardTag,
@@ -99,8 +101,10 @@ func Compile(cfg configstore.Config) (Compiled, error) {
 		switch {
 		case inbound.Purpose == "user" && inbound.Kind == "socks":
 			result.Listeners[UserSOCKSTag] = inbound.Listen
+			result.RequiredListeners[UserSOCKSTag] = inbound.Enabled
 		case inbound.Purpose == "node" && inbound.Kind == "node-vless":
 			result.Listeners[NodeVLESSTag] = inbound.Listen
+			result.RequiredListeners[NodeVLESSTag] = inbound.Enabled
 		}
 		if !inbound.Enabled {
 			continue

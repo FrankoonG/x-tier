@@ -1401,6 +1401,9 @@ func runtimeListenersHealthy(listeners []dataplane.ListenerStatus) bool {
 		if listener.State == "bound" {
 			continue
 		}
+		if !listener.Required && listener.State == "unavailable" {
+			continue
+		}
 		// A node carrier with no currently authorized inbound peer has nothing
 		// safe to bind and is intentionally unavailable. A configured user
 		// listener, by contrast, must never disappear without degrading runtime.
