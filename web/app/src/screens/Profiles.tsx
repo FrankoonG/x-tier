@@ -404,8 +404,8 @@ export function Profiles() {
               >
                 <Input
                   value={id}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, id: event.currentTarget.value }))
+                  onValueChange={(value) =>
+                    setDraft((current) => ({ ...current, id: value }))
                   }
                   placeholder="private-edge"
                   invalid={Boolean(idError)}
@@ -423,8 +423,8 @@ export function Profiles() {
                 >
                   <Input
                     value={username}
-                    onChange={(event) =>
-                      setDraft((current) => ({ ...current, username: event.currentTarget.value }))
+                    onValueChange={(value) =>
+                      setDraft((current) => ({ ...current, username: value }))
                     }
                     autoComplete="off"
                     invalid={Boolean(usernameError)}
@@ -443,8 +443,8 @@ export function Profiles() {
                 <Input
                   type="password"
                   value={credential}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, credential: event.currentTarget.value }))
+                  onValueChange={(value) =>
+                    setDraft((current) => ({ ...current, credential: value }))
                   }
                   autoComplete="new-password"
                   spellCheck={false}
