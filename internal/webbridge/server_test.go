@@ -282,7 +282,10 @@ func newBridgeRequest(t *testing.T, server *Server, method, path string, body []
 
 func doBridgeRequest(t *testing.T, request *http.Request) bridgeResult {
 	t.Helper()
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		Timeout:   5 * time.Second,
+	}
 	return doBridgeRequestWithClient(t, client, request)
 }
 
@@ -679,21 +682,28 @@ func TestConcurrentLoginAfterRestartCannotDesynchronizeCookieAndCSRF(t *testing.
 		result bridgeResult
 		err    error
 	}
+	transport := &http.Transport{DisableKeepAlives: true}
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	t.Cleanup(transport.CloseIdleConnections)
 	start := make(chan struct{})
 	results := make(chan outcome, len(requests))
+	var requestsDone sync.WaitGroup
+	requestsDone.Add(len(requests))
+	defer requestsDone.Wait()
 	for _, request := range requests {
 		go func(request *http.Request) {
+			defer requestsDone.Done()
 			<-start
-			response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+			response, err := client.Do(request)
 			if err != nil {
 				results <- outcome{err: err}
 				return
 			}
-			defer response.Body.Close()
-			body, err := io.ReadAll(response.Body)
+			body, readErr := io.ReadAll(response.Body)
+			closeErr := response.Body.Close()
 			results <- outcome{result: bridgeResult{
 				status: response.StatusCode, header: response.Header.Clone(), body: body, cookies: response.Cookies(),
-			}, err: err}
+			}, err: errors.Join(readErr, closeErr)}
 		}(request)
 	}
 	close(start)
@@ -711,6 +721,7 @@ func TestConcurrentLoginAfterRestartCannotDesynchronizeCookieAndCSRF(t *testing.
 			cookie: recoveredSessionCookie(t, outcome.result), csrf: outcome.result.header.Get(CSRFHeader),
 		})
 	}
+	requestsDone.Wait()
 	if sessions[0].cookie.Value == sessions[1].cookie.Value {
 		t.Fatal("concurrent login reused a random session cookie")
 	}
