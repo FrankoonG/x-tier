@@ -517,7 +517,12 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 			cfg.Revision,
 		))
 	}
-	previousEgressAuthorization := p.activeEgressAuthorization()
+	previousRoutes := p.routes.Load()
+	previousEgressAuthorization := activeEgressAuthorization(previousRoutes)
+	previousEgressAuthorizationRevision := previousEgressAuthorization.sourceRevision
+	if previousRoutes != nil {
+		previousEgressAuthorizationRevision = previousRoutes.egressAuthorizationRevision
+	}
 	var compiled xrayconfig.Compiled
 	var candidateEgressAuthorization *egressAuthorizationSnapshot
 	authorizationRevocation := false
@@ -564,7 +569,7 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compare Xray inbounds: %w", err))
 	}
 	if inboundsUnchanged && !wasFailStopped {
-		if err := p.publishOutboundAndRoutes(ctx, &compiled, candidateEgressAuthorization); err != nil {
+		if err := p.publishOutboundAndRoutes(ctx, &compiled, candidateEgressAuthorization, cfg.Revision); err != nil {
 			if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) {
 				return p.failStopRevocationApply(cfg.Revision, err)
 			}
@@ -578,7 +583,7 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 	if err := p.xray.ReplaceInbounds(ctx, nil); err != nil {
 		return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: quiesce Xray inbounds: %w", err))
 	}
-	if err := p.publishOutboundAndRoutes(ctx, &compiled, candidateEgressAuthorization); err != nil {
+	if err := p.publishOutboundAndRoutes(ctx, &compiled, candidateEgressAuthorization, cfg.Revision); err != nil {
 		if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) {
 			return p.failStopRevocationApply(cfg.Revision, err)
 		}
@@ -624,7 +629,12 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 			}
 			return p.setFailed(cfg.Revision, errors.Join(inboundErr, routeStopErr, failStopErr))
 		}
-		rollbackErr := p.publishOutboundAndRoutes(recoveryCtx, previous, previousEgressAuthorization)
+		rollbackErr := p.publishOutboundAndRoutes(
+			recoveryCtx,
+			previous,
+			previousEgressAuthorization,
+			previousEgressAuthorizationRevision,
+		)
 		if rollbackErr != nil {
 			routeStopErr := p.failStopRoutes(recoveryCtx)
 			failStopErr := p.xray.ReplaceInbounds(recoveryCtx, nil)
@@ -1086,13 +1096,16 @@ func (p *Plane) publishOutboundAndRoutes(
 	ctx context.Context,
 	compiled *xrayconfig.Compiled,
 	egressAuthorization *egressAuthorizationSnapshot,
+	authorizationRevision int64,
 ) error {
 	if compiled == nil || egressAuthorization == nil {
 		return errors.New("dataplane: no compiled configuration to publish")
 	}
+	if authorizationRevision < 0 {
+		return errors.New("dataplane: invalid egress authorization revision")
+	}
 	previousRoutes := p.routes.Load()
 	previousEgressAuthorization := activeEgressAuthorization(previousRoutes)
-	authorizationRevision := egressAuthorization.sourceRevision
 	if sameEgressAuthorization(previousEgressAuthorization, egressAuthorization) {
 		egressAuthorization = previousEgressAuthorization
 	}

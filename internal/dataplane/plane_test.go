@@ -517,13 +517,26 @@ func TestApplyBindFailureRestoresPreviousInboundAndAppliedRevision(t *testing.T)
 	t.Cleanup(func() { closePlane(t, a) })
 	assertSOCKSEcho(t, oldSOCKS, origin)
 
+	metadataOnly := entryConfig(oldSOCKS, bCarrier)
+	metadataOnly.Revision = 2
+	metadataOnly.Node.DisplayName = "metadata-only revision"
+	previousAuthorization := a.activeEgressAuthorization()
+	if err := a.Apply(context.Background(), metadataOnly); err != nil {
+		t.Fatal(err)
+	}
+	if status := a.Status(); status.AppliedRevision != 2 || status.EgressAuthorizationRevision != 2 ||
+		a.activeEgressAuthorization() != previousAuthorization {
+		t.Fatalf("metadata-only apply status = %+v", status)
+	}
+
 	candidate := entryConfig(newSOCKS, bCarrier)
-	candidate.Revision = 2
+	candidate.Revision = 3
 	if err := a.Apply(context.Background(), candidate); err == nil {
 		t.Fatal("bind-conflicting configuration applied")
 	}
 	status := a.Status()
-	if status.State != "degraded" || status.AppliedRevision != 1 || status.AttemptedRevision != 2 || status.LastError == "" {
+	if status.State != "degraded" || status.AppliedRevision != 2 || status.AttemptedRevision != 3 ||
+		status.EgressAuthorizationRevision != 2 || status.LastError == "" {
 		t.Fatalf("failed apply status = %+v", status)
 	}
 	assertBoundListener(t, status, "xtier-user-socks", oldSOCKS)
@@ -536,7 +549,8 @@ func TestApplyBindFailureRestoresPreviousInboundAndAppliedRevision(t *testing.T)
 		t.Fatal(err)
 	}
 	status = a.Status()
-	if status.State != "running" || status.AppliedRevision != 2 || status.LastError != "" {
+	if status.State != "running" || status.AppliedRevision != 3 ||
+		status.EgressAuthorizationRevision != 3 || status.LastError != "" {
 		t.Fatalf("recovered apply status = %+v", status)
 	}
 	assertBoundListener(t, status, "xtier-user-socks", newSOCKS)
