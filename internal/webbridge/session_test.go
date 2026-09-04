@@ -47,6 +47,35 @@ func assertSessionError(t *testing.T, result bridgeResult, status int, code stri
 	assertNoBrowserAuthority(t, result)
 }
 
+func TestReadOriginPolicyScopesHeaderlessCompatibility(t *testing.T) {
+	const origin = "http://127.0.0.1:19091"
+	tests := []struct {
+		name            string
+		allowHeaderless bool
+		headers         http.Header
+		want            bool
+	}{
+		{name: "loopback headerless", want: false},
+		{name: "private HTTP headerless", allowHeaderless: true, want: true},
+		{name: "fetch metadata same origin", headers: http.Header{"Sec-Fetch-Site": {"same-origin"}}, want: true},
+		{name: "fetch metadata cross site", allowHeaderless: true, headers: http.Header{"Sec-Fetch-Site": {"cross-site"}}, want: false},
+		{name: "exact origin", headers: http.Header{"Origin": {origin}}, want: true},
+		{name: "foreign origin", allowHeaderless: true, headers: http.Header{"Origin": {"https://attacker.invalid"}}, want: false},
+		{name: "duplicate fetch metadata", allowHeaderless: true, headers: http.Header{"Sec-Fetch-Site": {"same-origin", "same-origin"}}, want: false},
+		{name: "duplicate origin", allowHeaderless: true, headers: http.Header{"Origin": {origin, origin}}, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, origin+controlapi.HealthPath, nil)
+			request.Header = test.headers.Clone()
+			server := &Server{origin: origin, allowHeaderlessReads: test.allowHeaderless}
+			if got := server.validReadOrigin(request); got != test.want {
+				t.Fatalf("validReadOrigin=%t want=%t headers=%v", got, test.want, test.headers)
+			}
+		})
+	}
+}
+
 func TestWebSessionEndpointRejectsMalformedRequests(t *testing.T) {
 	upstream := newTestUpstream(t)
 	server := startTestBridge(t, upstream)

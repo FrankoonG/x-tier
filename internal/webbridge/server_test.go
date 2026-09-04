@@ -916,7 +916,7 @@ func TestBridgeRejectsHostOriginSessionAndCSRFAttacks(t *testing.T) {
 	}
 }
 
-func TestBridgeHeaderlessReadDefersToSessionProof(t *testing.T) {
+func TestBridgeLoopbackReadRequiresOriginOrFetchMetadata(t *testing.T) {
 	upstream := newTestUpstream(t)
 	server := startTestBridge(t, upstream)
 	session, _ := bootstrapSession(t, server)
@@ -929,18 +929,23 @@ func TestBridgeHeaderlessReadDefersToSessionProof(t *testing.T) {
 		return value
 	}
 
-	assertSessionError(t, doBridgeRequest(t, request()), http.StatusUnauthorized, "webbridge.session_invalid")
+	assertSessionError(t, doBridgeRequest(t, request()), http.StatusForbidden, "webbridge.origin_forbidden")
 
 	authenticated := request()
 	authenticateBrowserRequest(authenticated, session)
-	result := doBridgeRequest(t, authenticated)
-	if result.status != http.StatusOK || result.header.Get(CSRFHeader) != session.csrf {
-		t.Fatalf("headerless authenticated read response=%d headers=%v body=%s", result.status, result.header, result.body)
-	}
+	assertSessionError(t, doBridgeRequest(t, authenticated), http.StatusForbidden, "webbridge.origin_forbidden")
 
 	missingProof := request()
 	missingProof.AddCookie(session.cookie)
-	assertSessionError(t, doBridgeRequest(t, missingProof), http.StatusForbidden, "webbridge.csrf_invalid")
+	assertSessionError(t, doBridgeRequest(t, missingProof), http.StatusForbidden, "webbridge.origin_forbidden")
+
+	sameOrigin := request()
+	sameOrigin.Header.Set("Sec-Fetch-Site", "same-origin")
+	authenticateBrowserRequest(sameOrigin, session)
+	result := doBridgeRequest(t, sameOrigin)
+	if result.status != http.StatusOK || result.header.Get(CSRFHeader) != session.csrf {
+		t.Fatalf("same-origin fetch read response=%d headers=%v body=%s", result.status, result.header, result.body)
+	}
 
 	crossSite := request()
 	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
@@ -948,7 +953,7 @@ func TestBridgeHeaderlessReadDefersToSessionProof(t *testing.T) {
 	assertSessionError(t, doBridgeRequest(t, crossSite), http.StatusForbidden, "webbridge.origin_forbidden")
 
 	if got := upstream.requests.Load(); got != baseline+1 {
-		t.Fatalf("headerless read upstream requests=%d, want %d", got, baseline+1)
+		t.Fatalf("loopback read upstream requests=%d, want %d", got, baseline+1)
 	}
 }
 

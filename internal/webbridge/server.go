@@ -69,6 +69,7 @@ type Server struct {
 	host                   string
 	origin                 string
 	trustedWebOrigin       bool
+	allowHeaderlessReads   bool
 	staticRoot             *os.Root
 	controlAddr            string
 	tokenPath              string
@@ -198,6 +199,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		listener:               listener,
 		host:                   httpAuthority(webAddr),
 		trustedWebOrigin:       webAddr.IP.IsLoopback(),
+		allowHeaderlessReads:   cfg.AllowInsecurePrivateNetwork && !webAddr.IP.IsLoopback(),
 		controlAddr:            cfg.ControlAddr,
 		tokenPath:              controlTokenPath,
 		credentialPath:         credentialPath,
