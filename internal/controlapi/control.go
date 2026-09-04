@@ -65,6 +65,7 @@ type RuntimeStatus struct {
 	InstanceIDSource string       `json:"instance_id_source,omitempty"`
 	ActiveClient     int64        `json:"active_client_sessions,omitempty"`
 	ActiveAccepted   int64        `json:"active_accepted_sessions,omitempty"`
+	PendingCleanup   int64        `json:"pending_cleanup_tasks"`
 	AcceptedFlowIDs  int          `json:"accepted_flow_ids,omitempty"`
 	TotalClient      uint64       `json:"total_client_sessions,omitempty"`
 	TotalAccepted    uint64       `json:"total_accepted_sessions,omitempty"`

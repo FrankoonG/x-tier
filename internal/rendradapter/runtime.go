@@ -19,18 +19,24 @@ import (
 )
 
 const (
-	xrayStreamFactory    = "xray-stream"
-	carrierTarget        = "127.0.0.1:1"
-	openVersion          = 1
-	openNetworkTCP       = 1
-	maxTargetHost        = 253
-	maxOpenError         = 1024
-	openHandshakeTimeout = 15 * time.Second
-	ackWriteTimeout      = time.Second
-	runtimeCloseTimeout  = 5 * time.Second
-	MaxAcceptedSessions  = 512
-	maxClaimField        = 1024
+	xrayStreamFactory                    = "xray-stream"
+	carrierTarget                        = "127.0.0.1:1"
+	openVersion                          = 1
+	openNetworkTCP                       = 1
+	maxTargetHost                        = 253
+	maxOpenError                         = 1024
+	openHandshakeTimeout                 = 15 * time.Second
+	ackWriteTimeout                      = time.Second
+	runtimeCloseTimeout                  = 5 * time.Second
+	MaxAcceptedSessions                  = 512
+	maxConcurrentRendrLifecycleCallbacks = 32
+	maxClaimField                        = 1024
 )
+
+// rendr's external transport callback limits are process-wide. Keep graceful
+// STREAM_FIN, BYE, and path retirement below the smallest upstream callback
+// class while allowing many application sessions to remain active.
+var rendrLifecycleCallbacks = make(chan struct{}, maxConcurrentRendrLifecycleCallbacks)
 
 const (
 	RuntimeStatusErrorCanceled          = "operation_canceled"
@@ -182,6 +188,7 @@ type RuntimeStatus struct {
 	State           string `json:"state"`
 	ActiveClient    int64  `json:"active_client_sessions"`
 	ActiveAccepted  int64  `json:"active_accepted_sessions"`
+	PendingCleanup  int64  `json:"pending_cleanup_tasks"`
 	AcceptedFlowIDs int    `json:"accepted_flow_ids"`
 	TotalClient     uint64 `json:"total_client_sessions"`
 	TotalAccepted   uint64 `json:"total_accepted_sessions"`
@@ -227,6 +234,7 @@ type Runtime struct {
 	sessionsDrained  bool
 	sessionsClosed   chan struct{}
 	sessionCloseWG   sync.WaitGroup
+	pendingCleanup   atomic.Int64
 	closing          atomic.Bool
 	acceptFailed     atomic.Bool
 	acceptedSlots    chan struct{}
@@ -688,6 +696,7 @@ func (r *Runtime) Status() RuntimeStatus {
 		State:            state,
 		ActiveClient:     r.activeClient.Load(),
 		ActiveAccepted:   r.activeAccepted.Load(),
+		PendingCleanup:   r.pendingCleanup.Load(),
 		AcceptedFlowIDs:  flows,
 		TotalClient:      r.totalClient.Load(),
 		TotalAccepted:    r.totalAccepted.Load(),
@@ -1132,7 +1141,7 @@ func (r *Runtime) scheduleSessionConnClose(conn net.Conn) {
 	if conn == nil {
 		return
 	}
-	r.scheduleSessionTask(func() { _ = conn.Close() })
+	r.scheduleSessionTask(func() { _ = closeRendrConnection(conn) })
 }
 
 func (r *Runtime) scheduleSessionConnInterrupt(conn net.Conn) {
@@ -1147,11 +1156,39 @@ func (r *Runtime) scheduleSessionTask(task func()) {
 	if task == nil {
 		return
 	}
+	r.pendingCleanup.Add(1)
 	r.sessionCloseWG.Add(1)
 	go func() {
 		defer r.sessionCloseWG.Done()
+		defer r.pendingCleanup.Add(-1)
 		task()
 	}()
+}
+
+func invokeRendrLifecycleCallback(conn net.Conn, callback func() error) error {
+	if callback == nil {
+		return nil
+	}
+	if _, ok := conn.(rendr.Conn); !ok {
+		return callback()
+	}
+	rendrLifecycleCallbacks <- struct{}{}
+	defer func() { <-rendrLifecycleCallbacks }()
+	return callback()
+}
+
+func closeRendrConnection(conn net.Conn) error {
+	if conn == nil {
+		return nil
+	}
+	return invokeRendrLifecycleCallback(conn, conn.Close)
+}
+
+func closeRendrWriteHalf(conn net.Conn, closer interface{ CloseWrite() error }) error {
+	if closer == nil {
+		return nil
+	}
+	return invokeRendrLifecycleCallback(conn, closer.CloseWrite)
 }
 
 func (r *Runtime) recordError(category runtimeErrorCategory) {
@@ -1238,7 +1275,7 @@ type trackedConn struct {
 func (c *trackedConn) Close() error {
 	c.revokeApplicationIO()
 	c.closeOnce.Do(func() {
-		c.closeErr = c.Conn.Close()
+		c.closeErr = closeRendrConnection(c.Conn)
 		if c.release != nil {
 			c.release()
 		}
@@ -1270,7 +1307,7 @@ func (c *trackedConn) CloseWrite() error {
 		return net.ErrClosed
 	}
 	if closer, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return closer.CloseWrite()
+		return closeRendrWriteHalf(c.Conn, closer)
 	}
 	return ErrHalfCloseUnsupported
 }
@@ -1520,7 +1557,7 @@ func proxyStreamWithInterrupt(
 			return
 		}
 		halfClosed := make(chan error, 1)
-		schedule(func() { halfClosed <- half.CloseWrite() })
+		schedule(func() { halfClosed <- closeRendrWriteHalf(dst, half) })
 		select {
 		case err = <-halfClosed:
 		case <-interruptedCh:

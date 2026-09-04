@@ -2,6 +2,7 @@ package controlapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,16 @@ import (
 
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
+
+func TestRuntimeStatusAlwaysPublishesPendingCleanup(t *testing.T) {
+	payload, err := json.Marshal(RuntimeStatus{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"pending_cleanup_tasks":0`) {
+		t.Fatalf("runtime status omitted pending cleanup count: %s", payload)
+	}
+}
 
 func TestCreateTokenPersistsAndDoesNotRotate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "control.token")

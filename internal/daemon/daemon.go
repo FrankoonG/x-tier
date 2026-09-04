@@ -774,6 +774,7 @@ func rendrStatusFrom(planeStatus dataplane.Status) controlapi.RuntimeStatus {
 		InstanceIDSource: status.InstanceIDSource,
 		ActiveClient:     status.ActiveClient,
 		ActiveAccepted:   status.ActiveAccepted,
+		PendingCleanup:   status.PendingCleanup,
 		AcceptedFlowIDs:  status.AcceptedFlowIDs,
 		TotalClient:      status.TotalClient,
 		TotalAccepted:    status.TotalAccepted,

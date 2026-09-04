@@ -114,42 +114,7 @@ func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
 	}
 	t.Cleanup(func() { closePlane(t, a) })
 
-	type dialResult struct {
-		index int
-		conn  net.Conn
-		err   error
-	}
-	start := make(chan struct{})
-	results := make(chan dialResult, sessions)
-	for index := range sessions {
-		go func() {
-			<-start
-			time.Sleep(time.Duration(index) * 10 * time.Millisecond)
-			dialer, dialerErr := proxy.SOCKS5(
-				"tcp",
-				aSOCKS,
-				&proxy.Auth{User: "terminal", Password: "entry-secret"},
-				&net.Dialer{Timeout: 30 * time.Second},
-			)
-			if dialerErr != nil {
-				results <- dialResult{index: index, err: dialerErr}
-				return
-			}
-			conn, dialErr := dialer.Dial("tcp", origin)
-			results <- dialResult{index: index, conn: conn, err: dialErr}
-		}()
-	}
-	close(start)
 	connections := make([]net.Conn, sessions)
-	var dialFailures []string
-	for range sessions {
-		result := <-results
-		if result.err != nil {
-			dialFailures = append(dialFailures, result.err.Error())
-			continue
-		}
-		connections[result.index] = result.conn
-	}
 	connectionsClosed := false
 	closeConnections := func() {
 		if connectionsClosed {
@@ -163,8 +128,24 @@ func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
 		}
 	}
 	defer closeConnections()
-	if len(dialFailures) != 0 {
-		t.Fatalf("concurrent SOCKS dials failed=%d first=%q", len(dialFailures), dialFailures[0])
+	dialer, err := proxy.SOCKS5(
+		"tcp",
+		aSOCKS,
+		&proxy.Auth{User: "terminal", Password: "entry-secret"},
+		&net.Dialer{Timeout: 30 * time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Establish each stream completely before opening the next one. This keeps
+	// the assertion focused on active-stream capacity; burst admission is
+	// covered separately by the VM regression probe.
+	for index := range sessions {
+		conn, dialErr := dialer.Dial("tcp", origin)
+		if dialErr != nil {
+			t.Fatalf("SOCKS dial %d/%d: %v", index+1, sessions, dialErr)
+		}
+		connections[index] = conn
 	}
 
 	var aStatus, bStatus Status
@@ -217,11 +198,43 @@ func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
 			len(transferFailures), transferFailures[0], a.Status().Rendr, b.Status().Rendr,
 		)
 	}
+	halfCloseResults := make(chan error, sessions)
+	for _, conn := range connections {
+		go func() {
+			closer, ok := conn.(interface{ CloseWrite() error })
+			if !ok {
+				halfCloseResults <- rendradapter.ErrHalfCloseUnsupported
+				return
+			}
+			if err := closer.CloseWrite(); err != nil {
+				halfCloseResults <- err
+				return
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				halfCloseResults <- err
+				return
+			}
+			var trailing [1]byte
+			n, err := conn.Read(trailing[:])
+			if n != 0 || !errors.Is(err, io.EOF) {
+				err = fmt.Errorf("read after half-close = (%d, %v), want (0, EOF)", n, err)
+			} else {
+				err = nil
+			}
+			halfCloseResults <- err
+		}()
+	}
+	for range sessions {
+		if err := <-halfCloseResults; err != nil {
+			t.Fatalf("concurrent SOCKS half-close: %v", err)
+		}
+	}
 	closeConnections()
 	deadline = time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		aStatus, bStatus = a.Status(), b.Status()
 		if aStatus.Rendr.ActiveClient == 0 && bStatus.Rendr.ActiveAccepted == 0 &&
+			aStatus.Rendr.PendingCleanup == 0 && bStatus.Rendr.PendingCleanup == 0 &&
 			xrayStatusQuiescent(aStatus.Xray) && xrayStatusQuiescent(bStatus.Xray) {
 			return
 		}

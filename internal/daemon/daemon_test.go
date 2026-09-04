@@ -3022,6 +3022,15 @@ func healthyRendrStatusForDaemonTest() rendradapter.RuntimeStatus {
 	}
 }
 
+func TestRendrStatusFromPreservesPendingCleanup(t *testing.T) {
+	status := rendrStatusFrom(dataplane.Status{Rendr: rendradapter.RuntimeStatus{
+		State: "running", PendingCleanup: 7,
+	}})
+	if status.State != controlapi.RuntimeStateRunning || status.PendingCleanup != 7 {
+		t.Fatalf("public rendr status=%+v", status)
+	}
+}
+
 type rejectingRollbackPlane struct {
 	mu       sync.Mutex
 	status   dataplane.Status

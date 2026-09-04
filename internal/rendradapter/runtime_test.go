@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,39 +116,8 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", echo.Addr().String())
 	})
 
-	type dialResult struct {
-		index  int
-		conn   net.Conn
-		cancel context.CancelFunc
-		err    error
-	}
-	start := make(chan struct{})
-	results := make(chan dialResult, sessions)
-	for index := range sessions {
-		go func() {
-			<-start
-			time.Sleep(time.Duration(index) * 10 * time.Millisecond)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			conn, err := client.Dial(ctx, "peer-b", Destination{Host: "concurrency.test", Port: 443})
-			if err != nil {
-				cancel()
-			}
-			results <- dialResult{index: index, conn: conn, cancel: cancel, err: err}
-		}()
-	}
-	close(start)
 	connections := make([]net.Conn, sessions)
 	cancels := make([]context.CancelFunc, sessions)
-	var failures []string
-	for range sessions {
-		result := <-results
-		if result.err != nil {
-			failures = append(failures, result.err.Error())
-			continue
-		}
-		connections[result.index] = result.conn
-		cancels[result.index] = result.cancel
-	}
 	connectionsClosed := false
 	closeConnections := func() {
 		if connectionsClosed {
@@ -166,8 +136,18 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 		}
 	}
 	defer closeConnections()
-	if len(failures) != 0 {
-		t.Fatalf("concurrent dials failed=%d first=%q", len(failures), failures[0])
+	// Establish each stream completely before opening the next one. This keeps
+	// the assertion focused on active-stream capacity; burst admission is
+	// covered separately by the VM regression probe.
+	for index := range sessions {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		conn, err := client.Dial(ctx, "peer-b", Destination{Host: "concurrency.test", Port: 443})
+		if err != nil {
+			cancel()
+			t.Fatalf("dial %d/%d: %v", index+1, sessions, err)
+		}
+		connections[index] = conn
+		cancels[index] = cancel
 	}
 
 	transferResults := make(chan error, sessions)
@@ -207,16 +187,131 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 	if clientStatus.ActiveClient != sessions || serverStatus.ActiveAccepted != sessions {
 		t.Fatalf("active sessions client=%d server=%d, want %d", clientStatus.ActiveClient, serverStatus.ActiveAccepted, sessions)
 	}
+	halfCloseResults := make(chan error, sessions)
+	for _, conn := range connections {
+		go func() {
+			closer, ok := conn.(interface{ CloseWrite() error })
+			if !ok {
+				halfCloseResults <- ErrHalfCloseUnsupported
+				return
+			}
+			if err := closer.CloseWrite(); err != nil {
+				halfCloseResults <- err
+				return
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				halfCloseResults <- err
+				return
+			}
+			var trailing [1]byte
+			n, err := conn.Read(trailing[:])
+			if n != 0 || !errors.Is(err, io.EOF) {
+				err = fmt.Errorf("read after half-close = (%d, %v), want (0, EOF)", n, err)
+			} else {
+				err = nil
+			}
+			halfCloseResults <- err
+		}()
+	}
+	for range sessions {
+		if err := <-halfCloseResults; err != nil {
+			t.Fatalf("concurrent half-close: %v", err)
+		}
+	}
 	closeConnections()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		clientStatus, serverStatus = client.Status(), server.Status()
-		if clientStatus.ActiveClient == 0 && serverStatus.ActiveAccepted == 0 {
+		if clientStatus.ActiveClient == 0 && serverStatus.ActiveAccepted == 0 &&
+			clientStatus.PendingCleanup == 0 && serverStatus.PendingCleanup == 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("sessions did not quiesce after close: client=%+v server=%+v", clientStatus, serverStatus)
+}
+
+func TestRendrLifecycleCallbacksRespectProcessBudget(t *testing.T) {
+	const callbacks = maxConcurrentRendrLifecycleCallbacks + 1
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	conn := fakeRendrConn{Conn: left}
+	entered := make(chan struct{}, callbacks)
+	release := make(chan struct{})
+	errorsSeen := make(chan error, callbacks)
+	var releaseOnce sync.Once
+	received := 0
+	releaseAndDrain := func() {
+		releaseOnce.Do(func() { close(release) })
+		for received < callbacks {
+			<-errorsSeen
+			received++
+		}
+	}
+	defer releaseAndDrain()
+	var active atomic.Int64
+	var maximum atomic.Int64
+	var completed atomic.Int64
+	for range callbacks {
+		go func() {
+			errorsSeen <- invokeRendrLifecycleCallback(conn, func() error {
+				current := active.Add(1)
+				for observed := maximum.Load(); current > observed && !maximum.CompareAndSwap(observed, current); observed = maximum.Load() {
+				}
+				entered <- struct{}{}
+				<-release
+				active.Add(-1)
+				completed.Add(1)
+				return nil
+			})
+		}()
+	}
+	for range maxConcurrentRendrLifecycleCallbacks {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("lifecycle callbacks did not fill the process budget")
+		}
+	}
+	select {
+	case <-entered:
+		t.Fatal("lifecycle callback exceeded the process budget")
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseOnce.Do(func() { close(release) })
+	for range callbacks {
+		err := <-errorsSeen
+		received++
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := maximum.Load(); got != maxConcurrentRendrLifecycleCallbacks {
+		t.Fatalf("maximum concurrent lifecycle callbacks=%d, want %d", got, maxConcurrentRendrLifecycleCallbacks)
+	}
+	if got := completed.Load(); got != callbacks {
+		t.Fatalf("completed lifecycle callbacks=%d, want %d", got, callbacks)
+	}
+}
+
+func TestRuntimeStatusReportsPendingCleanupTasks(t *testing.T) {
+	runtime := &Runtime{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	runtime.scheduleSessionTask(func() {
+		close(started)
+		<-release
+	})
+	<-started
+	if got := runtime.Status().PendingCleanup; got != 1 {
+		t.Fatalf("pending cleanup tasks=%d, want 1", got)
+	}
+	close(release)
+	runtime.sessionCloseWG.Wait()
+	if got := runtime.Status().PendingCleanup; got != 0 {
+		t.Fatalf("pending cleanup tasks after join=%d, want 0", got)
+	}
 }
 
 func TestRuntimeReportsSafeTerminalDialFailure(t *testing.T) {
