@@ -188,6 +188,79 @@ func TestSetPeerEnabledPreservesGrant(t *testing.T) {
 	}
 }
 
+func TestSetPeerEnabledAtomicallySuspendsAndRestoresDependentInbound(t *testing.T) {
+	source := configstore.DefaultConfig()
+	source.Revision = 8
+	source.Peers = []configstore.PeerConfig{{
+		Name: "B", NodeID: "node-b", Direction: route.DirectionOutbound,
+		Addr: "127.0.0.1:2443", GatewayAddr: "127.0.0.1:2443",
+		XrayProfileID: "carrier-b", Enabled: true,
+	}}
+	source.XrayProfiles = map[string]configstore.XrayProfile{
+		"carrier-b": {
+			ID: "carrier-b", Kind: "vless", VLESS: &configstore.VLESSProfile{
+				UUID: "66ad4540-b58c-4ad2-9926-ea63445a9b57", Transport: "tcp",
+				Security: "none", AllowInsecurePlaintext: true,
+			},
+		},
+		"user": {ID: "user", Kind: "socks", SOCKS: &configstore.SOCKSProfile{Username: "user", Password: "secret"}},
+	}
+	source.NodeInbound = []configstore.InboundConfig{{
+		Kind: "socks", Purpose: "user", Listen: "127.0.0.1:1080",
+		Enabled: true, XrayProfileID: "user", ExitPeer: "B",
+	}}
+	wantSource := cloneForTest(t, source)
+
+	disabled, err := SetPeerEnabled(source, "B", false, "peer maintenance")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.Config.Peers[0].Enabled || disabled.Config.Peers[0].DisabledCause != "peer maintenance" {
+		t.Fatalf("disabled peer = %+v", disabled.Config.Peers[0])
+	}
+	if disabled.Config.NodeInbound[0].Enabled ||
+		disabled.Config.NodeInbound[0].DisabledCause != configstore.ExitPeerDisabledInboundCause {
+		t.Fatalf("dependent inbound was not atomically suspended: %+v", disabled.Config.NodeInbound[0])
+	}
+	if err := configstore.Validate(disabled.Config); err != nil {
+		t.Fatalf("disabled candidate is invalid: %v", err)
+	}
+	assertConfigEqual(t, source, wantSource)
+
+	enabled, err := SetPeerEnabled(disabled.Config, "node-b", true, "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabled.Config.NodeInbound[0].Enabled || enabled.Config.NodeInbound[0].DisabledCause != "" {
+		t.Fatalf("system-suspended inbound was not restored: %+v", enabled.Config.NodeInbound[0])
+	}
+	if err := configstore.Validate(enabled.Config); err != nil {
+		t.Fatalf("re-enabled candidate is invalid: %v", err)
+	}
+
+	manualSource := cloneForTest(t, source)
+	manualSource.NodeInbound[0].Enabled = false
+	manualSource.NodeInbound[0].DisabledCause = "operator maintenance"
+	if err := configstore.Validate(manualSource); err != nil {
+		t.Fatalf("manual-disable baseline is invalid: %v", err)
+	}
+	manualDisabled, err := SetPeerEnabled(manualSource, "B", false, "peer maintenance")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualEnabled, err := SetPeerEnabled(manualDisabled.Config, "B", true, "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manualEnabled.Config.NodeInbound[0].Enabled ||
+		manualEnabled.Config.NodeInbound[0].DisabledCause != "operator maintenance" {
+		t.Fatalf("operator-disabled inbound was revived: %+v", manualEnabled.Config.NodeInbound[0])
+	}
+	if err := configstore.Validate(manualEnabled.Config); err != nil {
+		t.Fatalf("manual-disable re-enable candidate is invalid: %v", err)
+	}
+}
+
 func TestSetPeerEnabledRejectsMissingOrReusedCredential(t *testing.T) {
 	t.Run("missing profile", func(t *testing.T) {
 		source := configstore.DefaultConfig()

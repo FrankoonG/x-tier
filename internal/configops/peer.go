@@ -193,6 +193,23 @@ func SetPeerEnabled(
 		}
 	}
 	candidate.Peers[index] = peer
+	for inboundIndex := range candidate.NodeInbound {
+		inbound := &candidate.NodeInbound[inboundIndex]
+		if inbound.ExitPeer != peer.Name && inbound.ExitPeer != peer.NodeID {
+			continue
+		}
+		if enabled {
+			if !inbound.Enabled && inbound.DisabledCause == configstore.ExitPeerDisabledInboundCause {
+				inbound.Enabled = true
+				inbound.DisabledCause = ""
+			}
+			continue
+		}
+		if inbound.Enabled {
+			inbound.Enabled = false
+			inbound.DisabledCause = configstore.ExitPeerDisabledInboundCause
+		}
+	}
 	if enabled {
 		if err := configstore.Validate(candidate); err != nil {
 			return PeerMutationResult{}, err

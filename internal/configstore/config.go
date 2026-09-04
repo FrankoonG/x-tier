@@ -49,6 +49,7 @@ const (
 	PeerCredentialEvidenceUnverifiedCause        = "disabled during recovery: VLESS credential evidence is unverified; assign a new unique profile before enabling"
 	PeerCredentialEvidenceUnverifiedInboundCause = "disabled during recovery: exit peer credential evidence is unverified; rotate the peer credential before enabling"
 	PeerCredentialRotatedDisabled                = "disabled after credential rotation; enable explicitly"
+	ExitPeerDisabledInboundCause                 = "disabled because exit peer is disabled"
 	PeerCredentialCollisionReason                = "shared_vless_credential"
 	PeerCredentialEvidenceUnverifiedReason       = "credential_evidence_unverified"
 )
