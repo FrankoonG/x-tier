@@ -106,6 +106,100 @@ func TestRuntimeCarriesTargetAndBidirectionalBytes(t *testing.T) {
 	}
 }
 
+func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
+	const sessions = 256
+	echo := startEcho(t)
+	server := newTestRuntime(t)
+	client := newTestRuntime(t)
+	wireRuntimes(t, client, server, func(ctx context.Context, _ EgressRequest) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", echo.Addr().String())
+	})
+
+	type dialResult struct {
+		index  int
+		conn   net.Conn
+		cancel context.CancelFunc
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan dialResult, sessions)
+	for index := range sessions {
+		go func() {
+			<-start
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			conn, err := client.Dial(ctx, "peer-b", Destination{Host: "concurrency.test", Port: 443})
+			if err != nil {
+				cancel()
+			}
+			results <- dialResult{index: index, conn: conn, cancel: cancel, err: err}
+		}()
+	}
+	close(start)
+	connections := make([]net.Conn, sessions)
+	cancels := make([]context.CancelFunc, sessions)
+	var failures []string
+	for range sessions {
+		result := <-results
+		if result.err != nil {
+			failures = append(failures, result.err.Error())
+			continue
+		}
+		connections[result.index] = result.conn
+		cancels[result.index] = result.cancel
+	}
+	defer func() {
+		for index, conn := range connections {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if cancels[index] != nil {
+				cancels[index]()
+			}
+		}
+	}()
+	if len(failures) != 0 {
+		t.Fatalf("concurrent dials failed=%d first=%q", len(failures), failures[0])
+	}
+
+	transferResults := make(chan error, sessions)
+	for index, conn := range connections {
+		go func() {
+			if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				transferResults <- err
+				return
+			}
+			payload := []byte{byte(index), byte(index >> 8)}
+			if _, err := conn.Write(payload); err != nil {
+				transferResults <- err
+				return
+			}
+			response := make([]byte, len(payload))
+			_, err := io.ReadFull(conn, response)
+			if err == nil && !bytes.Equal(response, payload) {
+				err = errors.New("echo payload mismatch")
+			}
+			transferResults <- err
+		}()
+	}
+	transferFailures := make([]string, 0)
+	for range sessions {
+		if err := <-transferResults; err != nil {
+			transferFailures = append(transferFailures, err.Error())
+		}
+	}
+	clientStatus := client.Status()
+	serverStatus := server.Status()
+	if len(transferFailures) != 0 {
+		t.Fatalf(
+			"concurrent transfers failed=%d first=%q client=%+v server=%+v",
+			len(transferFailures), transferFailures[0], clientStatus, serverStatus,
+		)
+	}
+	if clientStatus.ActiveClient != sessions || serverStatus.ActiveAccepted != sessions {
+		t.Fatalf("active sessions client=%d server=%d, want %d", clientStatus.ActiveClient, serverStatus.ActiveAccepted, sessions)
+	}
+}
+
 func TestRuntimeReportsSafeTerminalDialFailure(t *testing.T) {
 	server := newTestRuntime(t)
 	client := newTestRuntime(t)

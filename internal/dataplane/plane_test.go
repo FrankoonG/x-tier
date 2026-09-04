@@ -1,6 +1,7 @@
 package dataplane
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -94,6 +95,122 @@ func TestTwoPlanesCarryAuthenticatedSOCKSThroughRemoteXrayEgress(t *testing.T) {
 	}
 	assertBoundListener(t, aStatus, "xtier-user-socks", aSOCKS)
 	assertBoundListener(t, bStatus, "xtier-node-vless", bCarrier)
+}
+
+func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
+	const sessions = 256
+	origin := startEchoOrigin(t)
+	bCarrier := reserveAddress(t)
+	aSOCKS := reserveAddress(t)
+
+	b, err := Start(context.Background(), terminalConfig(bCarrier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closePlane(t, b) })
+	a, err := Start(context.Background(), entryConfig(aSOCKS, bCarrier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closePlane(t, a) })
+
+	type dialResult struct {
+		index int
+		conn  net.Conn
+		err   error
+	}
+	start := make(chan struct{})
+	results := make(chan dialResult, sessions)
+	for index := range sessions {
+		go func() {
+			<-start
+			time.Sleep(time.Duration(index) * 2 * time.Millisecond)
+			dialer, dialerErr := proxy.SOCKS5(
+				"tcp",
+				aSOCKS,
+				&proxy.Auth{User: "terminal", Password: "entry-secret"},
+				&net.Dialer{Timeout: 30 * time.Second},
+			)
+			if dialerErr != nil {
+				results <- dialResult{index: index, err: dialerErr}
+				return
+			}
+			conn, dialErr := dialer.Dial("tcp", origin)
+			results <- dialResult{index: index, conn: conn, err: dialErr}
+		}()
+	}
+	close(start)
+	connections := make([]net.Conn, sessions)
+	var dialFailures []string
+	for range sessions {
+		result := <-results
+		if result.err != nil {
+			dialFailures = append(dialFailures, result.err.Error())
+			continue
+		}
+		connections[result.index] = result.conn
+	}
+	defer func() {
+		for _, conn := range connections {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}()
+	if len(dialFailures) != 0 {
+		t.Fatalf("concurrent SOCKS dials failed=%d first=%q", len(dialFailures), dialFailures[0])
+	}
+
+	var aStatus, bStatus Status
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		aStatus, bStatus = a.Status(), b.Status()
+		if aStatus.Rendr.ActiveClient == sessions && bStatus.Rendr.ActiveAccepted == sessions {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if aStatus.Rendr.ActiveClient != sessions || bStatus.Rendr.ActiveAccepted != sessions {
+		t.Fatalf(
+			"active sessions client=%d/%d server=%d/%d client_error=%q server_error=%q",
+			aStatus.Rendr.ActiveClient, aStatus.Rendr.TotalClient,
+			bStatus.Rendr.ActiveAccepted, bStatus.Rendr.TotalAccepted,
+			aStatus.Rendr.LastError, bStatus.Rendr.LastError,
+		)
+	}
+
+	transferResults := make(chan error, sessions)
+	for index, conn := range connections {
+		go func() {
+			if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				transferResults <- err
+				return
+			}
+			payload := []byte{byte(index), byte(index >> 8)}
+			if _, err := conn.Write(payload); err != nil {
+				transferResults <- err
+				return
+			}
+			response := make([]byte, len(payload))
+			_, err := io.ReadFull(conn, response)
+			if err == nil && !bytes.Equal(response, payload) {
+				err = errors.New("echo payload mismatch")
+			}
+			transferResults <- err
+		}()
+	}
+	var transferFailures []string
+	for range sessions {
+		if err := <-transferResults; err != nil {
+			transferFailures = append(transferFailures, err.Error())
+		}
+	}
+	if len(transferFailures) != 0 {
+		t.Fatalf(
+			"concurrent SOCKS transfers failed=%d first=%q client=%+v server=%+v",
+			len(transferFailures), transferFailures[0], a.Status().Rendr, b.Status().Rendr,
+		)
+	}
 }
 
 func TestTerminalNodeResolvesDomainOnceBeforeFixedXrayEgress(t *testing.T) {
