@@ -208,14 +208,48 @@ func TestMaintenanceLeaseProcessHelper(t *testing.T) {
 	}
 	lease, err := Acquire(configPath)
 	if err != nil {
-		_ = os.WriteFile(readyPath, []byte("error: "+err.Error()+"\n"), 0o600)
+		_ = publishMaintenanceLeaseHelperResult(readyPath, []byte("error: "+err.Error()+"\n"))
 		return
 	}
 	defer lease.Close()
-	if err := os.WriteFile(readyPath, []byte("ready\n"), 0o600); err != nil {
+	if err := publishMaintenanceLeaseHelperResult(readyPath, []byte("ready\n")); err != nil {
 		return
 	}
 	select {}
+}
+
+func publishMaintenanceLeaseHelperResult(path string, payload []byte) (resultErr error) {
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".maintenance-lease-ready-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	closed := false
+	defer func() {
+		if !closed {
+			resultErr = errors.Join(resultErr, temporary.Close())
+		}
+		if resultErr != nil {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := temporary.Write(payload); err != nil {
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	closed = true
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return err
+	}
+	return nil
 }
 
 func canonicalLeaseTestPath(t *testing.T) string {
