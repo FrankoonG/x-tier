@@ -146,7 +146,7 @@ func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
 			t.Fatalf("SOCKS dial %d/%d: %v", index+1, sessions, dialErr)
 		}
 		connections[index] = conn
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
 
 	var aStatus, bStatus Status

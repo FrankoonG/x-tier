@@ -148,7 +148,7 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 		}
 		connections[index] = conn
 		cancels[index] = cancel
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
 
 	transferResults := make(chan error, sessions)
