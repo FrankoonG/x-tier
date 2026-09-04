@@ -5,9 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -159,7 +161,7 @@ func TestLeaseExcludesOtherProcessAndReleasesAfterTermination(t *testing.T) {
 			}
 			break
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) && !retryableMaintenanceLeaseReadyRead(err) {
 			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {
@@ -194,6 +196,23 @@ func TestLeaseExcludesOtherProcessAndReleasesAfterTermination(t *testing.T) {
 			t.Fatal("cross-process lease was not released after termination")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func retryableMaintenanceLeaseReadyRead(err error) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	return errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(33))
+}
+
+func TestRetryableMaintenanceLeaseReadyReadIsWindowsSpecific(t *testing.T) {
+	sharing := &os.PathError{Op: "open", Path: "ready", Err: syscall.Errno(32)}
+	if got := retryableMaintenanceLeaseReadyRead(sharing); got != (runtime.GOOS == "windows") {
+		t.Fatalf("sharing violation retry=%t on %s", got, runtime.GOOS)
+	}
+	if retryableMaintenanceLeaseReadyRead(os.ErrPermission) {
+		t.Fatal("generic permission error was classified as transient ready-file sharing")
 	}
 }
 
