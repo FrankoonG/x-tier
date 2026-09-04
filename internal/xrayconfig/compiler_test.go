@@ -49,6 +49,29 @@ func TestCompileRejectsEnabledUserInboundWhenExitPeerIsDisabled(t *testing.T) {
 	}
 }
 
+func TestCompileRetainsDisabledKnownInboundAsDeclaredListener(t *testing.T) {
+	cfg := testConfig()
+	listen := cfg.NodeInbound[0].Listen
+	cfg.NodeInbound[0].Enabled = false
+	cfg.NodeInbound[0].DisabledCause = configstore.ExitPeerDisabledInboundCause
+	cfg.Peers[0].Enabled = false
+	cfg.Peers[0].DisabledCause = "maintenance"
+
+	compiled, err := Compile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compiled.Inbounds) != 1 {
+		t.Fatalf("active inbounds=%d, want only node carrier", len(compiled.Inbounds))
+	}
+	if _, exists := compiled.Routes[UserSOCKSTag]; exists {
+		t.Fatalf("disabled user inbound retained an active route: %+v", compiled.Routes[UserSOCKSTag])
+	}
+	if compiled.Listeners[UserSOCKSTag] != listen {
+		t.Fatalf("declared listener=%q, want %q", compiled.Listeners[UserSOCKSTag], listen)
+	}
+}
+
 func TestCompileRejectsCredentialAndUnavailableProtocol(t *testing.T) {
 	profile := configstore.XrayProfile{ID: "bad", Kind: "vless", VLESS: &configstore.VLESSProfile{
 		UUID: testUUID, Transport: "tcp", Security: "none",

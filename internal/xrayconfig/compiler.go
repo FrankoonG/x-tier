@@ -96,6 +96,12 @@ func Compile(cfg configstore.Config) (Compiled, error) {
 		result.PeerTags[peer.NodeID] = tag
 	}
 	for _, inbound := range cfg.NodeInbound {
+		switch {
+		case inbound.Purpose == "user" && inbound.Kind == "socks":
+			result.Listeners[UserSOCKSTag] = inbound.Listen
+		case inbound.Purpose == "node" && inbound.Kind == "node-vless":
+			result.Listeners[NodeVLESSTag] = inbound.Listen
+		}
 		if !inbound.Enabled {
 			continue
 		}
@@ -115,7 +121,6 @@ func Compile(cfg configstore.Config) (Compiled, error) {
 			}
 			result.Inbounds = append(result.Inbounds, compiled)
 			result.Routes[UserSOCKSTag] = InboundRoute{Kind: RouteUser, PeerTag: peerTag, InboundTag: UserSOCKSTag}
-			result.Listeners[UserSOCKSTag] = inbound.Listen
 		case "node":
 			credentials, err := inboundPeerCredentials(cfg)
 			if err != nil {
@@ -135,7 +140,6 @@ func Compile(cfg configstore.Config) (Compiled, error) {
 			for account, nodeID := range carrierPeers {
 				result.CarrierPeers[account] = nodeID
 			}
-			result.Listeners[NodeVLESSTag] = inbound.Listen
 		default:
 			return Compiled{}, fmt.Errorf("xrayconfig: inbound %q has unsupported purpose %q", inbound.Kind, inbound.Purpose)
 		}

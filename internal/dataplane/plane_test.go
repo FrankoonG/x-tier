@@ -425,6 +425,51 @@ func TestDisabledExitPeerCandidateIsRejectedWithoutDisruptingSOCKS(t *testing.T)
 	assertSOCKSEcho(t, aSOCKS, origin)
 }
 
+func TestDisabledExitPeerAndDependentInboundApplyAsUnavailable(t *testing.T) {
+	origin := startEchoOrigin(t)
+	bCarrier := reserveAddress(t)
+	aSOCKS := reserveAddress(t)
+
+	b, err := Start(context.Background(), terminalConfig(bCarrier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closePlane(t, b) })
+	a, err := Start(context.Background(), entryConfig(aSOCKS, bCarrier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closePlane(t, a) })
+	assertSOCKSEcho(t, aSOCKS, origin)
+
+	disabled := entryConfig(aSOCKS, bCarrier)
+	disabled.Revision = 2
+	disabled.Peers[0].Enabled = false
+	disabled.Peers[0].DisabledCause = "maintenance"
+	disabled.NodeInbound[0].Enabled = false
+	disabled.NodeInbound[0].DisabledCause = configstore.ExitPeerDisabledInboundCause
+	if err := a.Apply(context.Background(), disabled); err != nil {
+		t.Fatal(err)
+	}
+	status := a.Status()
+	if status.AppliedRevision != 2 || status.AttemptedRevision != 2 || status.LastError != "" {
+		t.Fatalf("disabled apply status = %+v", status)
+	}
+	assertListenerState(t, status, xrayconfig.UserSOCKSTag, aSOCKS, "unavailable")
+	if conn, err := net.DialTimeout("tcp", aSOCKS, 250*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("disabled dependent SOCKS listener remained reachable")
+	}
+
+	restored := entryConfig(aSOCKS, bCarrier)
+	restored.Revision = 3
+	if err := a.Apply(context.Background(), restored); err != nil {
+		t.Fatal(err)
+	}
+	assertBoundListener(t, a.Status(), xrayconfig.UserSOCKSTag, aSOCKS)
+	assertSOCKSEcho(t, aSOCKS, origin)
+}
+
 func TestRevokingInboundPeerClosesExistingCarrierAndRejectsNewFlows(t *testing.T) {
 	tests := []struct {
 		name   string
