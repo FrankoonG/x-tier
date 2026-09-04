@@ -148,6 +148,7 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 		}
 		connections[index] = conn
 		cancels[index] = cancel
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	transferResults := make(chan error, sessions)
@@ -231,8 +232,27 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 	t.Fatalf("sessions did not quiesce after close: client=%+v server=%+v", clientStatus, serverStatus)
 }
 
-func TestRendrLifecycleCallbacksRespectProcessBudget(t *testing.T) {
-	const callbacks = maxConcurrentRendrLifecycleCallbacks + 1
+func TestRendrLifecycleCallbacksRespectProcessBudgets(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		permits chan struct{}
+		limit   int
+	}{
+		{name: "write half", permits: rendrWriteHalfCallbacks, limit: maxConcurrentRendrWriteHalfCallbacks},
+		{name: "full close", permits: rendrCloseCallbacks, limit: maxConcurrentRendrCloseCallbacks},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assertRendrLifecycleCallbackBudget(t, test.permits, test.limit)
+		})
+	}
+}
+
+func assertRendrLifecycleCallbackBudget(t *testing.T, permits chan struct{}, limit int) {
+	t.Helper()
+	callbacks := limit + 1
+	if got := len(permits); got != 0 {
+		t.Fatalf("lifecycle callback budget starts occupied: %d", got)
+	}
 	left, right := net.Pipe()
 	defer left.Close()
 	defer right.Close()
@@ -255,7 +275,7 @@ func TestRendrLifecycleCallbacksRespectProcessBudget(t *testing.T) {
 	var completed atomic.Int64
 	for range callbacks {
 		go func() {
-			errorsSeen <- invokeRendrLifecycleCallback(conn, func() error {
+			errorsSeen <- invokeRendrLifecycleCallback(conn, permits, func() error {
 				current := active.Add(1)
 				for observed := maximum.Load(); current > observed && !maximum.CompareAndSwap(observed, current); observed = maximum.Load() {
 				}
@@ -267,7 +287,7 @@ func TestRendrLifecycleCallbacksRespectProcessBudget(t *testing.T) {
 			})
 		}()
 	}
-	for range maxConcurrentRendrLifecycleCallbacks {
+	for range limit {
 		select {
 		case <-entered:
 		case <-time.After(5 * time.Second):
@@ -287,11 +307,14 @@ func TestRendrLifecycleCallbacksRespectProcessBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := maximum.Load(); got != maxConcurrentRendrLifecycleCallbacks {
-		t.Fatalf("maximum concurrent lifecycle callbacks=%d, want %d", got, maxConcurrentRendrLifecycleCallbacks)
+	if got := maximum.Load(); got != int64(limit) {
+		t.Fatalf("maximum concurrent lifecycle callbacks=%d, want %d", got, limit)
 	}
-	if got := completed.Load(); got != callbacks {
+	if got := completed.Load(); got != int64(callbacks) {
 		t.Fatalf("completed lifecycle callbacks=%d, want %d", got, callbacks)
+	}
+	if got := len(permits); got != 0 {
+		t.Fatalf("lifecycle callback budget retained %d permits", got)
 	}
 }
 

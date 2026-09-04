@@ -29,14 +29,19 @@ const (
 	ackWriteTimeout                      = time.Second
 	runtimeCloseTimeout                  = 5 * time.Second
 	MaxAcceptedSessions                  = 512
-	maxConcurrentRendrLifecycleCallbacks = 32
+	maxConcurrentRendrWriteHalfCallbacks = 32
+	maxConcurrentRendrCloseCallbacks     = 32
 	maxClaimField                        = 1024
 )
 
-// rendr's external transport callback limits are process-wide. Keep graceful
-// STREAM_FIN, BYE, and path retirement below the smallest upstream callback
-// class while allowing many application sessions to remain active.
-var rendrLifecycleCallbacks = make(chan struct{}, maxConcurrentRendrLifecycleCallbacks)
+// rendr's external transport callback limits are process-wide. Separate
+// STREAM_FIN from full retirement so a migration-budget wait cannot prevent
+// Close from aborting that stream. Together the gates remain below rendr's
+// write limit, while full Close remains below its smaller cleanup limit.
+var (
+	rendrWriteHalfCallbacks = make(chan struct{}, maxConcurrentRendrWriteHalfCallbacks)
+	rendrCloseCallbacks     = make(chan struct{}, maxConcurrentRendrCloseCallbacks)
+)
 
 const (
 	RuntimeStatusErrorCanceled          = "operation_canceled"
@@ -1165,15 +1170,15 @@ func (r *Runtime) scheduleSessionTask(task func()) {
 	}()
 }
 
-func invokeRendrLifecycleCallback(conn net.Conn, callback func() error) error {
+func invokeRendrLifecycleCallback(conn net.Conn, permits chan struct{}, callback func() error) error {
 	if callback == nil {
 		return nil
 	}
 	if _, ok := conn.(rendr.Conn); !ok {
 		return callback()
 	}
-	rendrLifecycleCallbacks <- struct{}{}
-	defer func() { <-rendrLifecycleCallbacks }()
+	permits <- struct{}{}
+	defer func() { <-permits }()
 	return callback()
 }
 
@@ -1181,14 +1186,14 @@ func closeRendrConnection(conn net.Conn) error {
 	if conn == nil {
 		return nil
 	}
-	return invokeRendrLifecycleCallback(conn, conn.Close)
+	return invokeRendrLifecycleCallback(conn, rendrCloseCallbacks, conn.Close)
 }
 
 func closeRendrWriteHalf(conn net.Conn, closer interface{ CloseWrite() error }) error {
 	if closer == nil {
 		return nil
 	}
-	return invokeRendrLifecycleCallback(conn, closer.CloseWrite)
+	return invokeRendrLifecycleCallback(conn, rendrWriteHalfCallbacks, closer.CloseWrite)
 }
 
 func (r *Runtime) recordError(category runtimeErrorCategory) {
