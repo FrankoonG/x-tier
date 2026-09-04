@@ -124,7 +124,7 @@ func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
 	for index := range sessions {
 		go func() {
 			<-start
-			time.Sleep(time.Duration(index) * 2 * time.Millisecond)
+			time.Sleep(time.Duration(index) * 10 * time.Millisecond)
 			dialer, dialerErr := proxy.SOCKS5(
 				"tcp",
 				aSOCKS,
@@ -150,13 +150,19 @@ func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
 		}
 		connections[result.index] = result.conn
 	}
-	defer func() {
+	connectionsClosed := false
+	closeConnections := func() {
+		if connectionsClosed {
+			return
+		}
+		connectionsClosed = true
 		for _, conn := range connections {
 			if conn != nil {
 				_ = conn.Close()
 			}
 		}
-	}()
+	}
+	defer closeConnections()
 	if len(dialFailures) != 0 {
 		t.Fatalf("concurrent SOCKS dials failed=%d first=%q", len(dialFailures), dialFailures[0])
 	}
@@ -211,6 +217,21 @@ func TestTwoPlanesSupportCertifiedConcurrentSOCKSStreams(t *testing.T) {
 			len(transferFailures), transferFailures[0], a.Status().Rendr, b.Status().Rendr,
 		)
 	}
+	closeConnections()
+	deadline = time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		aStatus, bStatus = a.Status(), b.Status()
+		if aStatus.Rendr.ActiveClient == 0 && bStatus.Rendr.ActiveAccepted == 0 &&
+			xrayStatusQuiescent(aStatus.Xray) && xrayStatusQuiescent(bStatus.Xray) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("sessions did not quiesce after close: client=%+v server=%+v", aStatus, bStatus)
+}
+
+func xrayStatusQuiescent(status xrayrt.Status) bool {
+	return status.Current != nil && status.Current.RefCount == 0 && len(status.Draining) == 0
 }
 
 func TestTerminalNodeResolvesDomainOnceBeforeFixedXrayEgress(t *testing.T) {

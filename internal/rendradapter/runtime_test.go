@@ -126,6 +126,7 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 	for index := range sessions {
 		go func() {
 			<-start
+			time.Sleep(time.Duration(index) * 10 * time.Millisecond)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			conn, err := client.Dial(ctx, "peer-b", Destination{Host: "concurrency.test", Port: 443})
 			if err != nil {
@@ -147,16 +148,24 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 		connections[result.index] = result.conn
 		cancels[result.index] = result.cancel
 	}
-	defer func() {
+	connectionsClosed := false
+	closeConnections := func() {
+		if connectionsClosed {
+			return
+		}
+		connectionsClosed = true
 		for index, conn := range connections {
 			if conn != nil {
 				_ = conn.Close()
+				connections[index] = nil
 			}
 			if cancels[index] != nil {
 				cancels[index]()
+				cancels[index] = nil
 			}
 		}
-	}()
+	}
+	defer closeConnections()
 	if len(failures) != 0 {
 		t.Fatalf("concurrent dials failed=%d first=%q", len(failures), failures[0])
 	}
@@ -198,6 +207,16 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 	if clientStatus.ActiveClient != sessions || serverStatus.ActiveAccepted != sessions {
 		t.Fatalf("active sessions client=%d server=%d, want %d", clientStatus.ActiveClient, serverStatus.ActiveAccepted, sessions)
 	}
+	closeConnections()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		clientStatus, serverStatus = client.Status(), server.Status()
+		if clientStatus.ActiveClient == 0 && serverStatus.ActiveAccepted == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("sessions did not quiesce after close: client=%+v server=%+v", clientStatus, serverStatus)
 }
 
 func TestRuntimeReportsSafeTerminalDialFailure(t *testing.T) {
