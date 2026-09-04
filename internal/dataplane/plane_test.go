@@ -738,6 +738,13 @@ func TestAddingInboundPeerDoesNotRotateRendrRuntime(t *testing.T) {
 }
 
 func TestCarrierAdmissionLimitsAreFailClosed(t *testing.T) {
+	if maxActiveCarriersPerPeer < 256 || maxActiveCarriersPerPeer*2 > rendradapter.MaxAcceptedSessions {
+		t.Fatalf(
+			"per-peer carrier limit=%d does not support certified concurrency within global limit=%d",
+			maxActiveCarriersPerPeer,
+			rendradapter.MaxAcceptedSessions,
+		)
+	}
 	tests := []struct {
 		name     string
 		active   int

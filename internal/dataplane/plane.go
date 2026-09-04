@@ -33,7 +33,7 @@ const rendrForceCloseAttemptTimeout = 250 * time.Millisecond
 
 const rendrRevocationTimeout = 2 * time.Second
 
-const maxActiveCarriersPerPeer = rendradapter.MaxAcceptedSessions / 4
+const maxActiveCarriersPerPeer = rendradapter.MaxAcceptedSessions / 2
 
 var ErrCarrierAdmissionLimit = errors.New("dataplane: carrier admission limit reached")
 
