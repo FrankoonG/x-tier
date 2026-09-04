@@ -282,10 +282,7 @@ func newBridgeRequest(t *testing.T, server *Server, method, path string, body []
 
 func doBridgeRequest(t *testing.T, request *http.Request) bridgeResult {
 	t.Helper()
-	client := &http.Client{
-		Transport: &http.Transport{DisableKeepAlives: true},
-		Timeout:   5 * time.Second,
-	}
+	client := &http.Client{Timeout: 5 * time.Second}
 	return doBridgeRequestWithClient(t, client, request)
 }
 
