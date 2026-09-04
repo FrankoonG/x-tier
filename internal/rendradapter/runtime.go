@@ -19,28 +19,26 @@ import (
 )
 
 const (
-	xrayStreamFactory                    = "xray-stream"
-	carrierTarget                        = "127.0.0.1:1"
-	openVersion                          = 1
-	openNetworkTCP                       = 1
-	maxTargetHost                        = 253
-	maxOpenError                         = 1024
-	openHandshakeTimeout                 = 15 * time.Second
-	ackWriteTimeout                      = time.Second
-	runtimeCloseTimeout                  = 5 * time.Second
-	MaxAcceptedSessions                  = 512
-	maxConcurrentRendrWriteHalfCallbacks = 32
-	maxConcurrentRendrCloseCallbacks     = 32
-	maxClaimField                        = 1024
-)
+	xrayStreamFactory    = "xray-stream"
+	carrierTarget        = "127.0.0.1:1"
+	openVersion          = 1
+	openNetworkTCP       = 1
+	maxTargetHost        = 253
+	maxOpenError         = 1024
+	openHandshakeTimeout = 15 * time.Second
+	ackWriteTimeout      = time.Second
+	runtimeCloseTimeout  = 5 * time.Second
+	maxClaimField        = 1024
 
-// rendr's external transport callback limits are process-wide. Separate
-// STREAM_FIN from full retirement so a migration-budget wait cannot prevent
-// Close from aborting that stream. Together the gates remain below rendr's
-// write limit, while full Close remains below its smaller cleanup limit.
-var (
-	rendrWriteHalfCallbacks = make(chan struct{}, maxConcurrentRendrWriteHalfCallbacks)
-	rendrCloseCallbacks     = make(chan struct{}, maxConcurrentRendrCloseCallbacks)
+	// CertifiedConcurrentStreams is the regression-qualified load carried by
+	// one peer without reducing the reserve owned by all other peers.
+	CertifiedConcurrentStreams = 256
+	// MaxActiveSessions bounds the total revocation workload owned by one
+	// runtime across client and accepted directions.
+	MaxActiveSessions = 512
+	// MaxAcceptedSessions also bounds pending carrier claims and accepted-side
+	// admission before those sessions join the shared active limit.
+	MaxAcceptedSessions = MaxActiveSessions
 )
 
 const (
@@ -82,6 +80,7 @@ var (
 	ackMagic  = [4]byte{'X', 'T', 'A', '1'}
 
 	ErrHalfCloseUnsupported   = errors.New("rendradapter: directional half-close is unsupported")
+	ErrSessionCapacity        = errors.New("rendradapter: active session capacity reached")
 	ErrShutdownIncomplete     = errors.New("rendradapter: runtime shutdown incomplete")
 	errInvalidAck             = errors.New("rendradapter: invalid egress acknowledgement")
 	errTerminalInvalidRequest = errors.New("rendradapter: terminal rejected session request")
@@ -428,8 +427,8 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 	if err := target.Validate(); err != nil {
 		return nil, err
 	}
-	if !r.beginClientAttempt() {
-		return nil, net.ErrClosed
+	if err := r.beginClientAttempt(); err != nil {
+		return nil, err
 	}
 	applicationOwned := true
 	defer func() {
@@ -492,16 +491,19 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 	return tracked, nil
 }
 
-func (r *Runtime) beginClientAttempt() bool {
+func (r *Runtime) beginClientAttempt() error {
 	r.admissionMu.Lock()
 	defer r.admissionMu.Unlock()
 	if r.closing.Load() {
-		return false
+		return net.ErrClosed
+	}
+	if r.activeSessions >= MaxActiveSessions {
+		return ErrSessionCapacity
 	}
 	r.dialWG.Add(1)
 	r.activeSessions++
 	r.activeClient.Add(1)
-	return true
+	return nil
 }
 
 func (r *Runtime) openSession(ctx context.Context, conn net.Conn, target Destination, interrupts ...func()) error {
@@ -983,6 +985,12 @@ func (r *Runtime) acceptLoop() {
 			r.retireUnadmittedAccepted(conn)
 			return
 		}
+		if r.activeSessions >= MaxActiveSessions {
+			r.admissionMu.Unlock()
+			<-r.acceptedSlots
+			r.retireUnadmittedAccepted(conn)
+			continue
+		}
 		r.activeAccepted.Add(1)
 		r.totalAccepted.Add(1)
 		r.wg.Add(1)
@@ -1170,30 +1178,18 @@ func (r *Runtime) scheduleSessionTask(task func()) {
 	}()
 }
 
-func invokeRendrLifecycleCallback(conn net.Conn, permits chan struct{}, callback func() error) error {
-	if callback == nil {
-		return nil
-	}
-	if _, ok := conn.(rendr.Conn); !ok {
-		return callback()
-	}
-	permits <- struct{}{}
-	defer func() { <-permits }()
-	return callback()
-}
-
 func closeRendrConnection(conn net.Conn) error {
 	if conn == nil {
 		return nil
 	}
-	return invokeRendrLifecycleCallback(conn, rendrCloseCallbacks, conn.Close)
+	return conn.Close()
 }
 
 func closeRendrWriteHalf(conn net.Conn, closer interface{ CloseWrite() error }) error {
 	if closer == nil {
 		return nil
 	}
-	return invokeRendrLifecycleCallback(conn, rendrWriteHalfCallbacks, closer.CloseWrite)
+	return closer.CloseWrite()
 }
 
 func (r *Runtime) recordError(category runtimeErrorCategory) {

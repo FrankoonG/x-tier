@@ -904,7 +904,8 @@ func TestAddingInboundPeerDoesNotRotateRendrRuntime(t *testing.T) {
 }
 
 func TestCarrierAdmissionLimitsAreFailClosed(t *testing.T) {
-	if maxActiveCarriersPerPeer < 256 || maxActiveCarriersPerPeer*2 > rendradapter.MaxAcceptedSessions {
+	if maxActiveCarriersPerPeer != rendradapter.CertifiedConcurrentStreams ||
+		maxActiveCarriersPerPeer*2 > rendradapter.MaxAcceptedSessions {
 		t.Fatalf(
 			"per-peer carrier limit=%d does not support certified concurrency within global limit=%d",
 			maxActiveCarriersPerPeer,
@@ -943,6 +944,120 @@ func TestCarrierAdmissionLimitsAreFailClosed(t *testing.T) {
 				t.Fatalf("Handoff error = %v, want admission limit", err)
 			}
 		})
+	}
+}
+
+func TestCarrierAdmissionCarriesCertifiedPeerLoadAndPreservesGlobalReserve(t *testing.T) {
+	runtime := newFakeRendrRuntime("running")
+	runtime.acceptCarrier = true
+	runtime.injected = make(chan net.Conn, rendradapter.MaxAcceptedSessions)
+	plane := &Plane{
+		rendr:          runtime,
+		activeCarriers: make(map[*closeObservedConn]carrierAuthorization),
+		carrierCounts:  make(map[string]int),
+	}
+	plane.routes.Store(&routeTable{carrierPeers: map[string]string{
+		"account-a": "node-a",
+		"account-b": "node-b",
+		"account-c": "node-c",
+	}})
+
+	type admittedCarrier struct {
+		peer net.Conn
+		done <-chan error
+	}
+	admitted := make([]admittedCarrier, 0, rendradapter.MaxAcceptedSessions)
+	cleanup := func() {
+		plane.revokeAllCarriers()
+		for _, carrier := range admitted {
+			_ = carrier.peer.Close()
+		}
+		for _, carrier := range admitted {
+			select {
+			case <-carrier.done:
+			case <-time.After(5 * time.Second):
+				t.Errorf("admitted carrier did not release")
+			}
+		}
+	}
+	defer cleanup()
+
+	admit := func(account string) {
+		t.Helper()
+		left, right := net.Pipe()
+		done := make(chan error, 1)
+		go func() {
+			done <- plane.Handoff(context.Background(), xraybridge.CarrierRequest{
+				InboundTag: xrayconfig.NodeVLESSTag, AuthenticatedUser: account,
+			}, left)
+		}()
+		select {
+		case <-runtime.injected:
+			admitted = append(admitted, admittedCarrier{peer: right, done: done})
+		case err := <-done:
+			_ = right.Close()
+			t.Fatalf("carrier %s was rejected before admission: %v", account, err)
+		case <-time.After(5 * time.Second):
+			_ = left.Close()
+			_ = right.Close()
+			t.Fatalf("carrier %s admission timed out", account)
+		}
+	}
+	reject := func(account string) {
+		t.Helper()
+		left, right := net.Pipe()
+		defer left.Close()
+		defer right.Close()
+		done := make(chan error, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			done <- plane.Handoff(ctx, xraybridge.CarrierRequest{
+				InboundTag: xrayconfig.NodeVLESSTag, AuthenticatedUser: account,
+			}, left)
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrCarrierAdmissionLimit) {
+				t.Fatalf("carrier %s rejection error=%v want=%v", account, err, ErrCarrierAdmissionLimit)
+			}
+		case <-runtime.injected:
+			cancel()
+			<-done
+			t.Fatalf("carrier %s unexpectedly entered the rendr runtime", account)
+		case <-time.After(5 * time.Second):
+			cancel()
+			t.Fatalf("carrier %s rejection timed out", account)
+		}
+	}
+
+	for range maxActiveCarriersPerPeer {
+		admit("account-b")
+	}
+	reject("account-b")
+	for range maxActiveCarriersPerPeer {
+		admit("account-a")
+	}
+	reject("account-c")
+
+	plane.carrierMu.Lock()
+	active := len(plane.activeCarriers)
+	aCount := plane.carrierCounts["node-a"]
+	bCount := plane.carrierCounts["node-b"]
+	plane.carrierMu.Unlock()
+	if active != rendradapter.MaxAcceptedSessions ||
+		aCount != maxActiveCarriersPerPeer || bCount != maxActiveCarriersPerPeer {
+		t.Fatalf("carrier accounting active=%d A=%d B=%d", active, aCount, bCount)
+	}
+
+	cleanup()
+	admitted = nil
+	plane.carrierMu.Lock()
+	active = len(plane.activeCarriers)
+	peerCounts := len(plane.carrierCounts)
+	plane.carrierMu.Unlock()
+	if active != 0 || peerCounts != 0 {
+		t.Fatalf("carrier accounting after revocation active=%d peer_counts=%d", active, peerCounts)
 	}
 }
 

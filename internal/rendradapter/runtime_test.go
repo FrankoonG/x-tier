@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,89 +231,146 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 	t.Fatalf("sessions did not quiesce after close: client=%+v server=%+v", clientStatus, serverStatus)
 }
 
-func TestRendrLifecycleCallbacksRespectProcessBudgets(t *testing.T) {
+func TestRendrLifecycleCallbacksDoNotCreateAdapterWideQueue(t *testing.T) {
+	const blockedCallbacks = 32
 	for _, test := range []struct {
-		name    string
-		permits chan struct{}
-		limit   int
+		name   string
+		invoke func(*blockingRendrLifecycleConn) error
 	}{
-		{name: "write half", permits: rendrWriteHalfCallbacks, limit: maxConcurrentRendrWriteHalfCallbacks},
-		{name: "full close", permits: rendrCloseCallbacks, limit: maxConcurrentRendrCloseCallbacks},
+		{name: "write half", invoke: func(conn *blockingRendrLifecycleConn) error {
+			return closeRendrWriteHalf(conn, conn)
+		}},
+		{name: "full close", invoke: func(conn *blockingRendrLifecycleConn) error {
+			return closeRendrConnection(conn)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assertRendrLifecycleCallbackBudget(t, test.permits, test.limit)
+			release := make(chan struct{})
+			entered := make(chan struct{}, blockedCallbacks)
+			results := make(chan error, blockedCallbacks)
+			connections := make([]net.Conn, 0, 2*(blockedCallbacks+1))
+			defer func() {
+				close(release)
+				for range blockedCallbacks {
+					if err := <-results; err != nil {
+						t.Errorf("blocked lifecycle callback: %v", err)
+					}
+				}
+				for _, conn := range connections {
+					_ = conn.Close()
+				}
+			}()
+
+			for range blockedCallbacks {
+				left, right := net.Pipe()
+				connections = append(connections, left, right)
+				conn := &blockingRendrLifecycleConn{
+					Conn:    fakeRendrConn{Conn: left},
+					release: release,
+					entered: entered,
+				}
+				go func() { results <- test.invoke(conn) }()
+			}
+			for range blockedCallbacks {
+				select {
+				case <-entered:
+				case <-time.After(5 * time.Second):
+					t.Fatal("blocked lifecycle callback did not enter")
+				}
+			}
+
+			left, right := net.Pipe()
+			connections = append(connections, left, right)
+			promptRelease := make(chan struct{})
+			close(promptRelease)
+			prompt := &blockingRendrLifecycleConn{
+				Conn:    fakeRendrConn{Conn: left},
+				release: promptRelease,
+				entered: make(chan struct{}, 1),
+			}
+			promptResult := make(chan error, 1)
+			go func() { promptResult <- test.invoke(prompt) }()
+			select {
+			case err := <-promptResult:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("independent rendr lifecycle callback waited behind adapter-wide work")
+			}
 		})
 	}
 }
 
-func assertRendrLifecycleCallbackBudget(t *testing.T, permits chan struct{}, limit int) {
-	t.Helper()
-	callbacks := limit + 1
-	if got := len(permits); got != 0 {
-		t.Fatalf("lifecycle callback budget starts occupied: %d", got)
-	}
-	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
-	conn := fakeRendrConn{Conn: left}
-	entered := make(chan struct{}, callbacks)
-	release := make(chan struct{})
-	errorsSeen := make(chan error, callbacks)
-	var releaseOnce sync.Once
-	received := 0
-	releaseAndDrain := func() {
-		releaseOnce.Do(func() { close(release) })
-		for received < callbacks {
-			<-errorsSeen
-			received++
+func TestRuntimeClientAdmissionSharesBoundedSessionCapacity(t *testing.T) {
+	runtime := &Runtime{}
+	for index := range MaxActiveSessions {
+		if err := runtime.beginClientAttempt(); err != nil {
+			t.Fatalf("client admission %d/%d: %v", index+1, MaxActiveSessions, err)
 		}
 	}
-	defer releaseAndDrain()
-	var active atomic.Int64
-	var maximum atomic.Int64
-	var completed atomic.Int64
-	for range callbacks {
-		go func() {
-			errorsSeen <- invokeRendrLifecycleCallback(conn, permits, func() error {
-				current := active.Add(1)
-				for observed := maximum.Load(); current > observed && !maximum.CompareAndSwap(observed, current); observed = maximum.Load() {
-				}
-				entered <- struct{}{}
-				<-release
-				active.Add(-1)
-				completed.Add(1)
-				return nil
-			})
-		}()
+	if err := runtime.beginClientAttempt(); !errors.Is(err, ErrSessionCapacity) {
+		t.Fatalf("over-capacity client admission error=%v want=%v", err, ErrSessionCapacity)
 	}
-	for range limit {
-		select {
-		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("lifecycle callbacks did not fill the process budget")
+	if got := runtime.activeClient.Load(); got != MaxActiveSessions {
+		t.Fatalf("active client sessions=%d want=%d", got, MaxActiveSessions)
+	}
+	for range MaxActiveSessions {
+		runtime.dialWG.Done()
+		runtime.finishSession(&runtime.activeClient)
+	}
+	if runtime.activeSessions != 0 || runtime.activeClient.Load() != 0 {
+		t.Fatalf("client capacity did not drain: sessions=%d clients=%d", runtime.activeSessions, runtime.activeClient.Load())
+	}
+	if err := runtime.beginClientAttempt(); err != nil {
+		t.Fatalf("client admission did not recover after drain: %v", err)
+	}
+	runtime.dialWG.Done()
+	runtime.finishSession(&runtime.activeClient)
+}
+
+func TestRuntimeRevokesMaximumClientCapacityWithinAuthorizationBarrier(t *testing.T) {
+	runtime, err := NewRuntime(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers := make([]net.Conn, 0, MaxActiveSessions)
+	clients := make([]*trackedConn, 0, MaxActiveSessions)
+	defer func() {
+		for _, peer := range peers {
+			_ = peer.Close()
+		}
+		_ = runtime.Close()
+	}()
+	for range MaxActiveSessions {
+		left, right := net.Pipe()
+		peers = append(peers, right)
+		clients = append(clients, admitTrackedClientForTest(runtime, left))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	started := time.Now()
+	err = runtime.RevokeContext(ctx)
+	cancel()
+	if err != nil {
+		t.Fatalf("RevokeContext at capacity: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed >= 2*time.Second {
+		t.Fatalf("RevokeContext exceeded authorization barrier: %s", elapsed)
+	}
+	for index, client := range clients {
+		if _, err := client.Write([]byte{byte(index)}); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("post-revocation client %d Write error=%v want=%v", index, err, net.ErrClosed)
 		}
 	}
 	select {
-	case <-entered:
-		t.Fatal("lifecycle callback exceeded the process budget")
-	case <-time.After(50 * time.Millisecond):
+	case <-runtime.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runtime did not finish maximum-capacity cleanup")
 	}
-	releaseOnce.Do(func() { close(release) })
-	for range callbacks {
-		err := <-errorsSeen
-		received++
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := maximum.Load(); got != int64(limit) {
-		t.Fatalf("maximum concurrent lifecycle callbacks=%d, want %d", got, limit)
-	}
-	if got := completed.Load(); got != int64(callbacks) {
-		t.Fatalf("completed lifecycle callbacks=%d, want %d", got, callbacks)
-	}
-	if got := len(permits); got != 0 {
-		t.Fatalf("lifecycle callback budget retained %d permits", got)
+	status := runtime.Status()
+	if status.ActiveClient != 0 || status.ActiveAccepted != 0 || status.PendingCleanup != 0 {
+		t.Fatalf("runtime did not quiesce after capacity revocation: %+v", status)
 	}
 }
 
@@ -741,8 +797,8 @@ func TestRuntimeRevocationInterruptsOpeningClientBeforeBlockedClose(t *testing.T
 	t.Cleanup(unblock)
 	entered := make(chan struct{})
 	blocking := &blockingCloseConn{Conn: left, release: release, entered: entered}
-	if !runtime.beginClientAttempt() {
-		t.Fatal("opening client attempt was rejected")
+	if err := runtime.beginClientAttempt(); err != nil {
+		t.Fatalf("opening client attempt was rejected: %v", err)
 	}
 	openRead := make(chan error, 1)
 	go func() {
@@ -1624,6 +1680,28 @@ type blockingCloseConn struct {
 	release   <-chan struct{}
 	entered   chan struct{}
 	enterOnce sync.Once
+}
+
+type blockingRendrLifecycleConn struct {
+	rendr.Conn
+	release   <-chan struct{}
+	entered   chan<- struct{}
+	enterOnce sync.Once
+}
+
+func (c *blockingRendrLifecycleConn) enter() {
+	c.enterOnce.Do(func() { c.entered <- struct{}{} })
+	<-c.release
+}
+
+func (c *blockingRendrLifecycleConn) Close() error {
+	c.enter()
+	return c.Conn.Close()
+}
+
+func (c *blockingRendrLifecycleConn) CloseWrite() error {
+	c.enter()
+	return nil
 }
 
 type blockingHalfCloseConn struct {
