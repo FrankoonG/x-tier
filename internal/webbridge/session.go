@@ -208,7 +208,10 @@ func (s *Server) validReadOrigin(r *http.Request) bool {
 		return origin == s.origin
 	}
 	fetchSite, ok := optionalExactHeader(r.Header, "Sec-Fetch-Site")
-	return ok && fetchSite == "same-origin"
+	// Chromium can omit Fetch Metadata on insecure private-network HTTP.
+	// Headerless reads still require both the scoped session cookie and its
+	// per-session CSRF proof; explicit non-same-origin metadata remains denied.
+	return ok && (fetchSite == "" || fetchSite == "same-origin")
 }
 
 func (s *Server) validMutationOrigin(r *http.Request) bool {

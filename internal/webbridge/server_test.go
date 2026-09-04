@@ -916,6 +916,42 @@ func TestBridgeRejectsHostOriginSessionAndCSRFAttacks(t *testing.T) {
 	}
 }
 
+func TestBridgeHeaderlessReadDefersToSessionProof(t *testing.T) {
+	upstream := newTestUpstream(t)
+	server := startTestBridge(t, upstream)
+	session, _ := bootstrapSession(t, server)
+	baseline := upstream.requests.Load()
+
+	request := func() *http.Request {
+		value := newBridgeRequest(t, server, http.MethodGet, controlapi.HealthPath, nil)
+		value.Header.Del("Origin")
+		value.Header.Del("Sec-Fetch-Site")
+		return value
+	}
+
+	assertSessionError(t, doBridgeRequest(t, request()), http.StatusUnauthorized, "webbridge.session_invalid")
+
+	authenticated := request()
+	authenticateBrowserRequest(authenticated, session)
+	result := doBridgeRequest(t, authenticated)
+	if result.status != http.StatusOK || result.header.Get(CSRFHeader) != session.csrf {
+		t.Fatalf("headerless authenticated read response=%d headers=%v body=%s", result.status, result.header, result.body)
+	}
+
+	missingProof := request()
+	missingProof.AddCookie(session.cookie)
+	assertSessionError(t, doBridgeRequest(t, missingProof), http.StatusForbidden, "webbridge.csrf_invalid")
+
+	crossSite := request()
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	authenticateBrowserRequest(crossSite, session)
+	assertSessionError(t, doBridgeRequest(t, crossSite), http.StatusForbidden, "webbridge.origin_forbidden")
+
+	if got := upstream.requests.Load(); got != baseline+1 {
+		t.Fatalf("headerless read upstream requests=%d, want %d", got, baseline+1)
+	}
+}
+
 func TestReadAcceptsDuplicateCopiesOfOneValidSession(t *testing.T) {
 	upstream := newTestUpstream(t)
 	server := startTestBridge(t, upstream)
