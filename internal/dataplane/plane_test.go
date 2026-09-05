@@ -904,7 +904,8 @@ func TestAddingInboundPeerDoesNotRotateRendrRuntime(t *testing.T) {
 }
 
 func TestCarrierAdmissionLimitsAreFailClosed(t *testing.T) {
-	if maxActiveCarriersPerPeer != rendradapter.CertifiedConcurrentStreams ||
+	const requiredCertifiedStreams = 256
+	if maxActiveCarriersPerPeer < requiredCertifiedStreams ||
 		maxActiveCarriersPerPeer*2 > rendradapter.MaxAcceptedSessions {
 		t.Fatalf(
 			"per-peer carrier limit=%d does not support certified concurrency within global limit=%d",
@@ -947,7 +948,7 @@ func TestCarrierAdmissionLimitsAreFailClosed(t *testing.T) {
 	}
 }
 
-func TestCarrierAdmissionCarriesCertifiedPeerLoadAndPreservesGlobalReserve(t *testing.T) {
+func TestCarrierAdmissionEnforcesPerPeerAndGlobalCaps(t *testing.T) {
 	runtime := newFakeRendrRuntime("running")
 	runtime.acceptCarrier = true
 	runtime.injected = make(chan net.Conn, rendradapter.MaxAcceptedSessions)

@@ -33,8 +33,8 @@ const rendrForceCloseAttemptTimeout = 250 * time.Millisecond
 
 const rendrRevocationTimeout = 2 * time.Second
 
-// One peer can consume the certified stream load, while the global carrier
-// pool retains the same capacity for all other peers combined.
+// No single peer can consume more than half of the global carrier pool. Slots
+// are shared by the remaining peers rather than reserved per peer.
 const maxActiveCarriersPerPeer = rendradapter.CertifiedConcurrentStreams
 
 var ErrCarrierAdmissionLimit = errors.New("dataplane: carrier admission limit reached")

@@ -979,7 +979,15 @@ function validateDaemonStatus(value: Record<string, unknown>): void {
   for (const key of ['instance_id_source', 'last_error', 'observed_at', 'stream_factory', 'stream_carrier', 'mobility_mode']) {
     optionalString(rendr, key);
   }
-  for (const key of ['active_client_sessions', 'active_accepted_sessions', 'accepted_flow_ids', 'total_client_sessions', 'total_accepted_sessions']) {
+  for (const key of [
+    'active_client_sessions',
+    'active_accepted_sessions',
+    'accepted_flow_ids',
+    'total_client_sessions',
+    'total_accepted_sessions',
+    'rejected_client_sessions',
+    'rejected_accepted_sessions',
+  ]) {
     optionalInteger(rendr, key);
   }
   if (instanceID && rendrState !== 'running') {

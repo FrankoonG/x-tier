@@ -13,13 +13,19 @@ import (
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
 
-func TestRuntimeStatusAlwaysPublishesPendingCleanup(t *testing.T) {
+func TestRuntimeStatusAlwaysPublishesOperationalCounters(t *testing.T) {
 	payload, err := json.Marshal(RuntimeStatus{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(payload), `"pending_cleanup_tasks":0`) {
-		t.Fatalf("runtime status omitted pending cleanup count: %s", payload)
+	for _, field := range []string{
+		`"pending_cleanup_tasks":0`,
+		`"rejected_client_sessions":0`,
+		`"rejected_accepted_sessions":0`,
+	} {
+		if !strings.Contains(string(payload), field) {
+			t.Fatalf("runtime status omitted %s: %s", field, payload)
+		}
 	}
 }
 

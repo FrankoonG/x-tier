@@ -3022,11 +3022,12 @@ func healthyRendrStatusForDaemonTest() rendradapter.RuntimeStatus {
 	}
 }
 
-func TestRendrStatusFromPreservesPendingCleanup(t *testing.T) {
+func TestRendrStatusFromPreservesOperationalCounters(t *testing.T) {
 	status := rendrStatusFrom(dataplane.Status{Rendr: rendradapter.RuntimeStatus{
-		State: "running", PendingCleanup: 7,
+		State: "running", PendingCleanup: 7, RejectedClient: 11, RejectedAccepted: 13,
 	}})
-	if status.State != controlapi.RuntimeStateRunning || status.PendingCleanup != 7 {
+	if status.State != controlapi.RuntimeStateRunning || status.PendingCleanup != 7 ||
+		status.RejectedClient != 11 || status.RejectedAccepted != 13 {
 		t.Fatalf("public rendr status=%+v", status)
 	}
 }

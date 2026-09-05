@@ -31,14 +31,18 @@ const (
 	maxClaimField        = 1024
 
 	// CertifiedConcurrentStreams is the regression-qualified load carried by
-	// one peer without reducing the reserve owned by all other peers.
+	// one peer.
 	CertifiedConcurrentStreams = 256
-	// MaxActiveSessions bounds the total revocation workload owned by one
-	// runtime across client and accepted directions.
-	MaxActiveSessions = 512
-	// MaxAcceptedSessions also bounds pending carrier claims and accepted-side
-	// admission before those sessions join the shared active limit.
-	MaxAcceptedSessions = MaxActiveSessions
+	// MaxClientSessions and MaxAcceptedSessions partition admission by trust
+	// direction so remote accepted traffic cannot starve local client dials.
+	MaxClientSessions   = 512
+	MaxAcceptedSessions = 512
+	// MaxActiveSessions bounds the aggregate revocation workload after both
+	// independently admitted directions reach capacity.
+	MaxActiveSessions = MaxClientSessions + MaxAcceptedSessions
+	// One extra reservation lets the accept loop consume and reject overflow
+	// sessions serially while all active accepted slots remain occupied.
+	acceptedAdmissionSlots = MaxAcceptedSessions + 1
 )
 
 const (
@@ -49,6 +53,7 @@ const (
 	RuntimeStatusErrorEgressUnavailable = "egress_unavailable"
 	RuntimeStatusErrorEgressTimeout     = "egress_timeout"
 	RuntimeStatusErrorStream            = "stream_failure"
+	RuntimeStatusErrorCapacity          = "capacity_exhausted"
 	RuntimeStatusErrorInternal          = "internal_failure"
 )
 
@@ -63,6 +68,7 @@ const (
 	runtimeErrorEgressUnavailable
 	runtimeErrorEgressTimeout
 	runtimeErrorStream
+	runtimeErrorCapacity
 )
 
 type ackCode byte
@@ -189,13 +195,15 @@ func (d Destination) Address() string {
 }
 
 type RuntimeStatus struct {
-	State           string `json:"state"`
-	ActiveClient    int64  `json:"active_client_sessions"`
-	ActiveAccepted  int64  `json:"active_accepted_sessions"`
-	PendingCleanup  int64  `json:"pending_cleanup_tasks"`
-	AcceptedFlowIDs int    `json:"accepted_flow_ids"`
-	TotalClient     uint64 `json:"total_client_sessions"`
-	TotalAccepted   uint64 `json:"total_accepted_sessions"`
+	State            string `json:"state"`
+	ActiveClient     int64  `json:"active_client_sessions"`
+	ActiveAccepted   int64  `json:"active_accepted_sessions"`
+	PendingCleanup   int64  `json:"pending_cleanup_tasks"`
+	AcceptedFlowIDs  int    `json:"accepted_flow_ids"`
+	TotalClient      uint64 `json:"total_client_sessions"`
+	TotalAccepted    uint64 `json:"total_accepted_sessions"`
+	RejectedClient   uint64 `json:"rejected_client_sessions"`
+	RejectedAccepted uint64 `json:"rejected_accepted_sessions"`
 	// LastError is empty or one of the RuntimeStatusError constants. It never
 	// contains an underlying transport, target, or credential-bearing error.
 	LastError        string    `json:"last_error,omitempty"`
@@ -221,10 +229,12 @@ type Runtime struct {
 	streamDialer StreamDialer
 	egressDialer EgressDialer
 
-	activeClient   atomic.Int64
-	activeAccepted atomic.Int64
-	totalClient    atomic.Uint64
-	totalAccepted  atomic.Uint64
+	activeClient     atomic.Int64
+	activeAccepted   atomic.Int64
+	totalClient      atomic.Uint64
+	totalAccepted    atomic.Uint64
+	rejectedClient   atomic.Uint64
+	rejectedAccepted atomic.Uint64
 
 	errMu     sync.RWMutex
 	lastError string
@@ -273,7 +283,7 @@ func NewRuntime(ctx context.Context) (*Runtime, error) {
 		closed:           make(chan struct{}),
 		clients:          make(map[*trackedConn]struct{}),
 		sessionsClosed:   make(chan struct{}),
-		acceptedSlots:    make(chan struct{}, MaxAcceptedSessions),
+		acceptedSlots:    make(chan struct{}, acceptedAdmissionSlots),
 		handshakeTimeout: openHandshakeTimeout,
 		pendingClaims:    make(map[string]OriginClaim),
 	}
@@ -497,7 +507,9 @@ func (r *Runtime) beginClientAttempt() error {
 	if r.closing.Load() {
 		return net.ErrClosed
 	}
-	if r.activeSessions >= MaxActiveSessions {
+	if r.activeClient.Load() >= MaxClientSessions || r.activeSessions >= MaxActiveSessions {
+		r.rejectedClient.Add(1)
+		r.recordError(runtimeErrorCapacity)
 		return ErrSessionCapacity
 	}
 	r.dialWG.Add(1)
@@ -707,6 +719,8 @@ func (r *Runtime) Status() RuntimeStatus {
 		AcceptedFlowIDs:  flows,
 		TotalClient:      r.totalClient.Load(),
 		TotalAccepted:    r.totalAccepted.Load(),
+		RejectedClient:   r.rejectedClient.Load(),
+		RejectedAccepted: r.rejectedAccepted.Load(),
 		LastError:        lastError,
 		ObservedAt:       time.Now().UTC(),
 		StreamFactory:    xrayStreamFactory,
@@ -950,6 +964,24 @@ func (r *Runtime) dialCarrier(ctx context.Context, peerTag string) (net.Conn, er
 	return dialer(ctx, peerTag, carrierTarget)
 }
 
+func (r *Runtime) beginAcceptedSession() error {
+	r.admissionMu.Lock()
+	defer r.admissionMu.Unlock()
+	if r.closing.Load() {
+		return net.ErrClosed
+	}
+	if r.activeAccepted.Load() >= MaxAcceptedSessions || r.activeSessions >= MaxActiveSessions {
+		r.rejectedAccepted.Add(1)
+		r.recordError(runtimeErrorCapacity)
+		return ErrSessionCapacity
+	}
+	r.activeAccepted.Add(1)
+	r.totalAccepted.Add(1)
+	r.wg.Add(1)
+	r.activeSessions++
+	return nil
+}
+
 func (r *Runtime) acceptLoop() {
 	defer r.wg.Done()
 	for {
@@ -978,24 +1010,14 @@ func (r *Runtime) acceptLoop() {
 			r.recordError(runtimeErrorProtocol)
 			continue
 		}
-		r.admissionMu.Lock()
-		if r.closing.Load() {
-			r.admissionMu.Unlock()
+		if err := r.beginAcceptedSession(); err != nil {
 			<-r.acceptedSlots
 			r.retireUnadmittedAccepted(conn)
-			return
-		}
-		if r.activeSessions >= MaxActiveSessions {
-			r.admissionMu.Unlock()
-			<-r.acceptedSlots
-			r.retireUnadmittedAccepted(conn)
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			continue
 		}
-		r.activeAccepted.Add(1)
-		r.totalAccepted.Add(1)
-		r.wg.Add(1)
-		r.activeSessions++
-		r.admissionMu.Unlock()
 		go func() {
 			defer r.wg.Done()
 			defer func() { <-r.acceptedSlots }()
@@ -1254,6 +1276,8 @@ func (category runtimeErrorCategory) statusMessage() string {
 		return RuntimeStatusErrorEgressTimeout
 	case runtimeErrorStream:
 		return RuntimeStatusErrorStream
+	case runtimeErrorCapacity:
+		return RuntimeStatusErrorCapacity
 	default:
 		return RuntimeStatusErrorInternal
 	}

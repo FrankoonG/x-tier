@@ -778,6 +778,8 @@ func rendrStatusFrom(planeStatus dataplane.Status) controlapi.RuntimeStatus {
 		AcceptedFlowIDs:  status.AcceptedFlowIDs,
 		TotalClient:      status.TotalClient,
 		TotalAccepted:    status.TotalAccepted,
+		RejectedClient:   status.RejectedClient,
+		RejectedAccepted: status.RejectedAccepted,
 		LastError:        status.LastError,
 		ObservedAt:       status.ObservedAt,
 		StreamFactory:    status.StreamFactory,

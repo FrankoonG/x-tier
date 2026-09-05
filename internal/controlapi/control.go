@@ -69,6 +69,8 @@ type RuntimeStatus struct {
 	AcceptedFlowIDs  int          `json:"accepted_flow_ids,omitempty"`
 	TotalClient      uint64       `json:"total_client_sessions,omitempty"`
 	TotalAccepted    uint64       `json:"total_accepted_sessions,omitempty"`
+	RejectedClient   uint64       `json:"rejected_client_sessions"`
+	RejectedAccepted uint64       `json:"rejected_accepted_sessions"`
 	LastError        string       `json:"last_error,omitempty"`
 	ObservedAt       time.Time    `json:"observed_at,omitempty"`
 	StreamFactory    string       `json:"stream_factory,omitempty"`
