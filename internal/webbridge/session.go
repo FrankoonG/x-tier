@@ -199,11 +199,6 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) validReadOrigin(r *http.Request) bool {
-	code, _ := s.readOriginFailure(r)
-	return code == ""
-}
-
 func (s *Server) readOriginFailure(r *http.Request) (string, string) {
 	origin, ok := optionalExactHeader(r.Header, "Origin")
 	if !ok {

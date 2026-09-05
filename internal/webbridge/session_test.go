@@ -69,8 +69,9 @@ func TestReadOriginPolicyScopesHeaderlessCompatibility(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, origin+controlapi.HealthPath, nil)
 			request.Header = test.headers.Clone()
 			server := &Server{origin: origin, allowHeaderlessReads: test.allowHeaderless}
-			if got := server.validReadOrigin(request); got != test.want {
-				t.Fatalf("validReadOrigin=%t want=%t headers=%v", got, test.want, test.headers)
+			code, _ := server.readOriginFailure(request)
+			if got := code == ""; got != test.want {
+				t.Fatalf("read origin accepted=%t want=%t code=%q headers=%v", got, test.want, code, test.headers)
 			}
 		})
 	}
