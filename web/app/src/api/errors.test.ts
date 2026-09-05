@@ -148,6 +148,7 @@ test('web session outcomes all have operator guidance', () => {
     'webbridge.session_changed',
     'webbridge.credential_unavailable',
     'webbridge.session_unavailable',
+    'webbridge.fetch_metadata_required',
   ]) {
     assert.notEqual(adviseCode(code).title, 'The command failed', code);
   }

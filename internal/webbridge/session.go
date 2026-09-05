@@ -78,8 +78,8 @@ func (s *Server) handleWebSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionRead(w http.ResponseWriter, r *http.Request) {
-	if !s.validReadOrigin(r) {
-		writeSessionError(w, http.StatusForbidden, "webbridge.origin_forbidden", "The request origin is not allowed.")
+	if code, message := s.readOriginFailure(r); code != "" {
+		writeSessionError(w, http.StatusForbidden, code, message)
 		return
 	}
 	if body, err := readBoundedBody(r.Body, 0); err != nil || len(body) != 0 {
@@ -200,24 +200,38 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) validReadOrigin(r *http.Request) bool {
+	code, _ := s.readOriginFailure(r)
+	return code == ""
+}
+
+func (s *Server) readOriginFailure(r *http.Request) (string, string) {
 	origin, ok := optionalExactHeader(r.Header, "Origin")
 	if !ok {
-		return false
+		return "webbridge.origin_forbidden", "The request origin is not allowed."
 	}
 	if origin != "" {
-		return origin == s.origin
+		if origin == s.origin {
+			return "", ""
+		}
+		return "webbridge.origin_forbidden", "The request origin is not allowed."
 	}
 	fetchSite, ok := optionalExactHeader(r.Header, "Sec-Fetch-Site")
 	if !ok {
-		return false
+		return "webbridge.origin_forbidden", "The request origin is not allowed."
 	}
 	if fetchSite == "same-origin" {
-		return true
+		return "", ""
 	}
 	// Chromium can omit Fetch Metadata on explicitly enabled insecure
 	// private-network HTTP. Headerless reads in that mode still require the
 	// scoped session cookie and its per-session CSRF proof.
-	return fetchSite == "" && s.allowHeaderlessReads
+	if fetchSite == "" {
+		if s.allowHeaderlessReads {
+			return "", ""
+		}
+		return "webbridge.fetch_metadata_required", "This browser did not identify the read as same-origin."
+	}
+	return "webbridge.origin_forbidden", "The request origin is not allowed."
 }
 
 func (s *Server) validMutationOrigin(r *http.Request) bool {

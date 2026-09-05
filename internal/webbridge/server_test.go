@@ -916,6 +916,20 @@ func TestBridgeRejectsHostOriginSessionAndCSRFAttacks(t *testing.T) {
 	}
 }
 
+func TestBridgeLoopbackOptInDoesNotEnableHeaderlessCompatibility(t *testing.T) {
+	upstream := newTestUpstream(t)
+	server := startTestBridge(t, upstream, func(cfg *Config) {
+		cfg.AllowInsecurePrivateNetwork = true
+	})
+	if !server.trustedWebOrigin || server.allowHeaderlessReads {
+		t.Fatalf(
+			"loopback listener trust/headerless policy=%t/%t",
+			server.trustedWebOrigin,
+			server.allowHeaderlessReads,
+		)
+	}
+}
+
 func TestBridgeLoopbackReadRequiresOriginOrFetchMetadata(t *testing.T) {
 	upstream := newTestUpstream(t)
 	server := startTestBridge(t, upstream)
@@ -929,15 +943,15 @@ func TestBridgeLoopbackReadRequiresOriginOrFetchMetadata(t *testing.T) {
 		return value
 	}
 
-	assertSessionError(t, doBridgeRequest(t, request()), http.StatusForbidden, "webbridge.origin_forbidden")
+	assertSessionError(t, doBridgeRequest(t, request()), http.StatusForbidden, "webbridge.fetch_metadata_required")
 
 	authenticated := request()
 	authenticateBrowserRequest(authenticated, session)
-	assertSessionError(t, doBridgeRequest(t, authenticated), http.StatusForbidden, "webbridge.origin_forbidden")
+	assertSessionError(t, doBridgeRequest(t, authenticated), http.StatusForbidden, "webbridge.fetch_metadata_required")
 
 	missingProof := request()
 	missingProof.AddCookie(session.cookie)
-	assertSessionError(t, doBridgeRequest(t, missingProof), http.StatusForbidden, "webbridge.origin_forbidden")
+	assertSessionError(t, doBridgeRequest(t, missingProof), http.StatusForbidden, "webbridge.fetch_metadata_required")
 
 	sameOrigin := request()
 	sameOrigin.Header.Set("Sec-Fetch-Site", "same-origin")

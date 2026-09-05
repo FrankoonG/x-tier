@@ -1154,6 +1154,14 @@ const CATALOGUE: Record<string, ErrorAdvice> = {
     severity: 'danger',
     blocked: false,
   },
+  'webbridge.fetch_metadata_required': {
+    title: 'This browser did not identify the read as same-origin',
+    guidance:
+      'The loopback panel requires Fetch Metadata on read requests. Use a '
+      + 'current supported browser and open the exact address served by the bridge.',
+    severity: 'danger',
+    blocked: false,
+  },
   'webbridge.host_forbidden': {
     title: 'The request named a host the bridge does not serve',
     guidance:

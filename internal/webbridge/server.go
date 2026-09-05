@@ -403,12 +403,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveStatic(w, r)
 		return
 	}
-	validOrigin := s.validReadOrigin(r)
+	originCode, originMessage := s.readOriginFailure(r)
 	if domainRouteOK && domainRoute.Method != http.MethodGet {
-		validOrigin = s.validMutationOrigin(r)
+		if s.validMutationOrigin(r) {
+			originCode, originMessage = "", ""
+		} else {
+			originCode, originMessage = "webbridge.origin_forbidden", "The request origin is not allowed."
+		}
 	}
-	if !validOrigin {
-		writeRouteSessionError(w, http.StatusForbidden, "webbridge.origin_forbidden", "The request origin is not allowed.", mutationRequest)
+	if originCode != "" {
+		writeRouteSessionError(w, http.StatusForbidden, originCode, originMessage, mutationRequest)
 		return
 	}
 	session, csrf, ok, err := s.uniqueValidSession(r)
