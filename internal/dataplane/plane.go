@@ -33,9 +33,9 @@ const rendrForceCloseAttemptTimeout = 250 * time.Millisecond
 
 const rendrRevocationTimeout = 2 * time.Second
 
-// No single peer can consume more than half of the global carrier pool. Slots
-// are shared by the remaining peers rather than reserved per peer.
-const maxActiveCarriersPerPeer = rendradapter.CertifiedConcurrentStreams
+// A peer may consume the entire certified carrier pool. This explicit quota
+// bounds accounting but does not promise cross-peer reservation or fairness.
+const maxActiveCarriersPerPeer = 256
 
 var ErrCarrierAdmissionLimit = errors.New("dataplane: carrier admission limit reached")
 

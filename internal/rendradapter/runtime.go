@@ -19,30 +19,40 @@ import (
 )
 
 const (
-	xrayStreamFactory    = "xray-stream"
-	carrierTarget        = "127.0.0.1:1"
-	openVersion          = 1
-	openNetworkTCP       = 1
-	maxTargetHost        = 253
-	maxOpenError         = 1024
-	openHandshakeTimeout = 15 * time.Second
-	ackWriteTimeout      = time.Second
-	runtimeCloseTimeout  = 5 * time.Second
-	maxClaimField        = 1024
+	xrayStreamFactory                    = "xray-stream"
+	carrierTarget                        = "127.0.0.1:1"
+	openVersion                          = 1
+	openNetworkTCP                       = 1
+	maxTargetHost                        = 253
+	maxOpenError                         = 1024
+	openHandshakeTimeout                 = 15 * time.Second
+	ackWriteTimeout                      = time.Second
+	runtimeCloseTimeout                  = 5 * time.Second
+	maxClaimField                        = 1024
+	maxConcurrentRendrWriteHalfCallbacks = 32
+	maxConcurrentRendrCloseCallbacks     = 32
 
 	// CertifiedConcurrentStreams is the regression-qualified load carried by
 	// one peer.
 	CertifiedConcurrentStreams = 256
 	// MaxClientSessions and MaxAcceptedSessions partition admission by trust
 	// direction so remote accepted traffic cannot starve local client dials.
-	MaxClientSessions   = 512
-	MaxAcceptedSessions = 512
-	// MaxActiveSessions bounds the aggregate revocation workload after both
-	// independently admitted directions reach capacity.
+	MaxClientSessions   = CertifiedConcurrentStreams
+	MaxAcceptedSessions = CertifiedConcurrentStreams
+	// MaxActiveSessions is the derived maximum after both independently
+	// enforced direction caps are full.
 	MaxActiveSessions = MaxClientSessions + MaxAcceptedSessions
 	// One extra reservation lets the accept loop consume and reject overflow
 	// sessions serially while all active accepted slots remain occupied.
 	acceptedAdmissionSlots = MaxAcceptedSessions + 1
+)
+
+// A high-level rendr close can fan out into an external path callback. Pace
+// only connections created by this adapter's pinned rendr Runtime; arbitrary
+// net.Conn or third-party rendr.Conn implementations never enter these gates.
+var (
+	rendrWriteHalfCallbacks = make(chan struct{}, maxConcurrentRendrWriteHalfCallbacks)
+	rendrCloseCallbacks     = make(chan struct{}, maxConcurrentRendrCloseCallbacks)
 )
 
 const (
@@ -53,7 +63,6 @@ const (
 	RuntimeStatusErrorEgressUnavailable = "egress_unavailable"
 	RuntimeStatusErrorEgressTimeout     = "egress_timeout"
 	RuntimeStatusErrorStream            = "stream_failure"
-	RuntimeStatusErrorCapacity          = "capacity_exhausted"
 	RuntimeStatusErrorInternal          = "internal_failure"
 )
 
@@ -68,7 +77,6 @@ const (
 	runtimeErrorEgressUnavailable
 	runtimeErrorEgressTimeout
 	runtimeErrorStream
-	runtimeErrorCapacity
 )
 
 type ackCode byte
@@ -468,14 +476,14 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 	}
 	var interruptOnce sync.Once
 	interrupt := func() {
-		interruptOnce.Do(func() { r.scheduleSessionConnInterrupt(conn) })
+		interruptOnce.Do(func() { r.scheduleSessionConnInterrupt(conn, true) })
 	}
 	if err := r.openSession(dialCtx, conn, target, interrupt); err != nil {
 		interrupt()
 		r.recordError(categoryOf(err))
 		return nil, err
 	}
-	tracked := &trackedConn{Conn: conn}
+	tracked := &trackedConn{Conn: conn, paceRendrLifecycle: true}
 	tracked.release = func() { r.releaseClient(tracked) }
 	tracked.finishApplication = func() { r.finishSession(&r.activeClient) }
 	tracked.interruptApplication = func() {
@@ -507,9 +515,8 @@ func (r *Runtime) beginClientAttempt() error {
 	if r.closing.Load() {
 		return net.ErrClosed
 	}
-	if r.activeClient.Load() >= MaxClientSessions || r.activeSessions >= MaxActiveSessions {
+	if r.activeClient.Load() >= MaxClientSessions {
 		r.rejectedClient.Add(1)
-		r.recordError(runtimeErrorCapacity)
 		return ErrSessionCapacity
 	}
 	r.dialWG.Add(1)
@@ -524,7 +531,7 @@ func (r *Runtime) openSession(ctx context.Context, conn net.Conn, target Destina
 	}
 	handshakeCtx, cancel := context.WithTimeout(ctx, r.handshakeTimeout)
 	defer cancel()
-	interrupt := func() { r.scheduleSessionConnInterrupt(conn) }
+	interrupt := func() { r.scheduleSessionConnInterrupt(conn, false) }
 	if len(interrupts) > 0 && interrupts[0] != nil {
 		interrupt = interrupts[0]
 	}
@@ -970,9 +977,8 @@ func (r *Runtime) beginAcceptedSession() error {
 	if r.closing.Load() {
 		return net.ErrClosed
 	}
-	if r.activeAccepted.Load() >= MaxAcceptedSessions || r.activeSessions >= MaxActiveSessions {
+	if r.activeAccepted.Load() >= MaxAcceptedSessions {
 		r.rejectedAccepted.Add(1)
-		r.recordError(runtimeErrorCapacity)
 		return ErrSessionCapacity
 	}
 	r.activeAccepted.Add(1)
@@ -1052,14 +1058,14 @@ func (r *Runtime) rejectUnsupportedPacketLoop() {
 	}
 }
 
-func (r *Runtime) retireUnadmittedAccepted(conn net.Conn) {
-	r.scheduleSessionConnClose(conn)
+func (r *Runtime) retireUnadmittedAccepted(conn rendr.Conn) {
+	r.scheduleSessionConnClose(conn, true)
 }
 
 func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
 	var carrierCloseOnce sync.Once
 	closeCarrier := func() {
-		carrierCloseOnce.Do(func() { r.scheduleSessionConnClose(conn) })
+		carrierCloseOnce.Do(func() { r.scheduleSessionConnClose(conn, true) })
 	}
 	defer closeCarrier()
 	handshakeCtx, cancel := context.WithTimeout(r.ctx, r.handshakeTimeout)
@@ -1122,7 +1128,7 @@ func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
 	}
 	var upstreamCloseOnce sync.Once
 	closeUpstream := func() {
-		upstreamCloseOnce.Do(func() { r.scheduleSessionConnClose(upstream) })
+		upstreamCloseOnce.Do(func() { r.scheduleSessionConnClose(upstream, false) })
 	}
 	defer closeUpstream()
 	if err := handshakeWatcher.Commit(); err != nil {
@@ -1133,7 +1139,7 @@ func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
 		return categorized(category, err)
 	}
 	cancel()
-	if err := r.writeSuccessAck(conn); err != nil {
+	if err := r.writeSuccessAck(conn, true); err != nil {
 		category := runtimeErrorCarrier
 		if errors.Is(err, context.DeadlineExceeded) {
 			category = runtimeErrorHandshakeTimeout
@@ -1145,17 +1151,17 @@ func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
 	return categorized(runtimeErrorStream, proxyStreamWithInterrupt(r.ctx, conn, upstream, func() {
 		closeCarrier()
 		closeUpstream()
-	}, r.scheduleSessionTask))
+	}, r.scheduleSessionTask, true, false))
 }
 
-func (r *Runtime) writeSuccessAck(conn net.Conn) error {
+func (r *Runtime) writeSuccessAck(conn net.Conn, paceRendrLifecycle bool) error {
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
 	ackCtx, cancel := context.WithTimeout(r.ctx, ackWriteTimeout)
 	defer cancel()
 	watcher := watchConnectionCancellation(ackCtx, nil, func() {
-		r.scheduleSessionConnClose(conn)
+		r.scheduleSessionConnClose(conn, paceRendrLifecycle)
 	})
 	err := writeAck(conn, ackOK)
 	watcher.Stop()
@@ -1172,19 +1178,19 @@ func (r *Runtime) writeSuccessAck(conn net.Conn) error {
 	return errors.Join(cause, err)
 }
 
-func (r *Runtime) scheduleSessionConnClose(conn net.Conn) {
+func (r *Runtime) scheduleSessionConnClose(conn net.Conn, paceRendrLifecycle bool) {
 	if conn == nil {
 		return
 	}
-	r.scheduleSessionTask(func() { _ = closeRendrConnection(conn) })
+	r.scheduleSessionTask(func() { _ = closeRendrConnection(conn, paceRendrLifecycle) })
 }
 
-func (r *Runtime) scheduleSessionConnInterrupt(conn net.Conn) {
+func (r *Runtime) scheduleSessionConnInterrupt(conn net.Conn, paceRendrLifecycle bool) {
 	if conn == nil {
 		return
 	}
 	r.scheduleSessionTask(func() { _ = conn.SetDeadline(time.Now()) })
-	r.scheduleSessionConnClose(conn)
+	r.scheduleSessionConnClose(conn, paceRendrLifecycle)
 }
 
 func (r *Runtime) scheduleSessionTask(task func()) {
@@ -1200,18 +1206,30 @@ func (r *Runtime) scheduleSessionTask(task func()) {
 	}()
 }
 
-func closeRendrConnection(conn net.Conn) error {
+func invokeRendrLifecycleCallback(pace bool, permits chan struct{}, callback func() error) error {
+	if callback == nil {
+		return nil
+	}
+	if !pace {
+		return callback()
+	}
+	permits <- struct{}{}
+	defer func() { <-permits }()
+	return callback()
+}
+
+func closeRendrConnection(conn net.Conn, pace bool) error {
 	if conn == nil {
 		return nil
 	}
-	return conn.Close()
+	return invokeRendrLifecycleCallback(pace, rendrCloseCallbacks, conn.Close)
 }
 
-func closeRendrWriteHalf(conn net.Conn, closer interface{ CloseWrite() error }) error {
+func closeRendrWriteHalf(closer interface{ CloseWrite() error }, pace bool) error {
 	if closer == nil {
 		return nil
 	}
-	return closer.CloseWrite()
+	return invokeRendrLifecycleCallback(pace, rendrWriteHalfCallbacks, closer.CloseWrite)
 }
 
 func (r *Runtime) recordError(category runtimeErrorCategory) {
@@ -1276,8 +1294,6 @@ func (category runtimeErrorCategory) statusMessage() string {
 		return RuntimeStatusErrorEgressTimeout
 	case runtimeErrorStream:
 		return RuntimeStatusErrorStream
-	case runtimeErrorCapacity:
-		return RuntimeStatusErrorCapacity
 	default:
 		return RuntimeStatusErrorInternal
 	}
@@ -1285,9 +1301,10 @@ func (category runtimeErrorCategory) statusMessage() string {
 
 type trackedConn struct {
 	net.Conn
-	closeOnce sync.Once
-	release   func()
-	closeErr  error
+	closeOnce          sync.Once
+	release            func()
+	closeErr           error
+	paceRendrLifecycle bool
 
 	applicationMu        sync.Mutex
 	applicationRevoked   bool
@@ -1300,7 +1317,7 @@ type trackedConn struct {
 func (c *trackedConn) Close() error {
 	c.revokeApplicationIO()
 	c.closeOnce.Do(func() {
-		c.closeErr = closeRendrConnection(c.Conn)
+		c.closeErr = closeRendrConnection(c.Conn, c.paceRendrLifecycle)
 		if c.release != nil {
 			c.release()
 		}
@@ -1332,7 +1349,7 @@ func (c *trackedConn) CloseWrite() error {
 		return net.ErrClosed
 	}
 	if closer, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return closeRendrWriteHalf(c.Conn, closer)
+		return closeRendrWriteHalf(closer, c.paceRendrLifecycle)
 	}
 	return ErrHalfCloseUnsupported
 }
@@ -1520,7 +1537,7 @@ func proxyStream(ctx context.Context, left, right net.Conn) error {
 	return proxyStreamWithInterrupt(ctx, left, right, func() {
 		schedule(func() { _ = left.Close() })
 		schedule(func() { _ = right.Close() })
-	}, schedule)
+	}, schedule, false, false)
 }
 
 func proxyStreamWithInterrupt(
@@ -1528,6 +1545,8 @@ func proxyStreamWithInterrupt(
 	left, right net.Conn,
 	closeBoth func(),
 	schedule func(func()),
+	paceLeftHalfClose bool,
+	paceRightHalfClose bool,
 ) error {
 	if schedule == nil {
 		schedule = func(task func()) { go task() }
@@ -1562,7 +1581,7 @@ func proxyStreamWithInterrupt(
 		})
 		return initiated
 	}
-	copyOne := func(dst, src net.Conn, half interface{ CloseWrite() error }) {
+	copyOne := func(dst, src net.Conn, half interface{ CloseWrite() error }, paceHalfClose bool) {
 		_, err := io.Copy(dst, src)
 		if err != nil {
 			initiated := interruptBoth()
@@ -1582,7 +1601,7 @@ func proxyStreamWithInterrupt(
 			return
 		}
 		halfClosed := make(chan error, 1)
-		schedule(func() { halfClosed <- closeRendrWriteHalf(dst, half) })
+		schedule(func() { halfClosed <- closeRendrWriteHalf(half, paceHalfClose) })
 		select {
 		case err = <-halfClosed:
 		case <-interruptedCh:
@@ -1600,8 +1619,8 @@ func proxyStreamWithInterrupt(
 		}
 		done <- err
 	}
-	go copyOne(left, right, leftHalf)
-	go copyOne(right, left, rightHalf)
+	go copyOne(left, right, leftHalf, paceLeftHalfClose)
+	go copyOne(right, left, rightHalf, paceRightHalfClose)
 
 	ctxDone := ctx.Done()
 	var contextErr error

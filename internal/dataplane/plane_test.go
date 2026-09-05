@@ -904,9 +904,8 @@ func TestAddingInboundPeerDoesNotRotateRendrRuntime(t *testing.T) {
 }
 
 func TestCarrierAdmissionLimitsAreFailClosed(t *testing.T) {
-	const requiredCertifiedStreams = 256
-	if maxActiveCarriersPerPeer < requiredCertifiedStreams ||
-		maxActiveCarriersPerPeer*2 > rendradapter.MaxAcceptedSessions {
+	if maxActiveCarriersPerPeer < rendradapter.CertifiedConcurrentStreams ||
+		maxActiveCarriersPerPeer > rendradapter.MaxAcceptedSessions {
 		t.Fatalf(
 			"per-peer carrier limit=%d does not support certified concurrency within global limit=%d",
 			maxActiveCarriersPerPeer,
@@ -1036,9 +1035,7 @@ func TestCarrierAdmissionEnforcesPerPeerAndGlobalCaps(t *testing.T) {
 		admit("account-b")
 	}
 	reject("account-b")
-	for range maxActiveCarriersPerPeer {
-		admit("account-a")
-	}
+	reject("account-a")
 	reject("account-c")
 
 	plane.carrierMu.Lock()
@@ -1047,7 +1044,7 @@ func TestCarrierAdmissionEnforcesPerPeerAndGlobalCaps(t *testing.T) {
 	bCount := plane.carrierCounts["node-b"]
 	plane.carrierMu.Unlock()
 	if active != rendradapter.MaxAcceptedSessions ||
-		aCount != maxActiveCarriersPerPeer || bCount != maxActiveCarriersPerPeer {
+		aCount != 0 || bCount != maxActiveCarriersPerPeer {
 		t.Fatalf("carrier accounting active=%d A=%d B=%d", active, aCount, bCount)
 	}
 
