@@ -439,7 +439,7 @@ export function Runtime() {
                     status:
                       daemon.rendr.rejected_client_sessions > 0
                       || daemon.rendr.rejected_accepted_sessions > 0
-                        ? 'degraded'
+                        ? 'info'
                         : 'ok',
                     note: 'Cumulative admissions refused by the client or accepted direction limits since start.',
                   },
