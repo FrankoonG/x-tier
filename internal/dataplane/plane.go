@@ -29,10 +29,6 @@ const planeShutdownTimeout = 5 * time.Second
 
 const rendrRestartMinimumInterval = time.Second
 
-// One pending retirement plus the current runtime fits the adapter's two
-// per-runtime lifecycle budgets inside its process-wide budget.
-const maxPendingRendrRetirements = 1
-
 const rendrForceCloseAttemptTimeout = 250 * time.Millisecond
 
 const rendrRevocationTimeout = 2 * time.Second
@@ -46,8 +42,6 @@ var ErrCarrierAdmissionLimit = errors.New("dataplane: carrier admission limit re
 var ErrRendrRevocationIncomplete = errors.New("dataplane: rendr session revocation incomplete")
 
 var ErrRendrAuthorizationUpdateFailStopped = errors.New("dataplane: rendr authorization update fail-stopped")
-
-var ErrRendrRetirementCapacity = errors.New("dataplane: previous rendr runtime is still retiring")
 
 type rendrRuntime interface {
 	SetDialers(rendradapter.StreamDialer, rendradapter.EgressDialer) error
@@ -329,10 +323,7 @@ func (p *Plane) ensureRendrRunning(ctx context.Context) error {
 		p.lifecycleMu.Unlock()
 		return nil
 	}
-	if err := p.ensureRendrRetirementCapacityLocked(); err != nil {
-		p.lifecycleMu.Unlock()
-		return err
-	}
+	p.collectCompletedRetirementsLocked()
 	if !p.lastRendrRestart.IsZero() && now.Sub(p.lastRendrRestart) < rendrRestartMinimumInterval {
 		next := p.lastRendrRestart.Add(rendrRestartMinimumInterval)
 		p.lifecycleMu.Unlock()
@@ -360,16 +351,12 @@ func (p *Plane) ensureRendrRunning(ctx context.Context) error {
 		return nil
 	}
 	retirement := &rendrRetirement{runtime: current, done: make(chan struct{})}
-	if err := p.ensureRendrRetirementCapacityLocked(); err != nil {
-		p.lifecycleMu.Unlock()
-		p.retireRendrRuntime(replacement)
-		return err
-	}
+	p.collectCompletedRetirementsLocked()
 	p.rendr = replacement
 	p.retirements = append(p.retirements, retirement)
 	p.lifecycleMu.Unlock()
-	p.revokeRuntimeCarriers(current)
 	current.BeginClose()
+	p.revokeRuntimeCarriers(current)
 	go func() {
 		retirement.err = closeRendrRuntime(current)
 		close(retirement.done)
@@ -931,14 +918,6 @@ func (p *Plane) rendrRetirementHealthError() error {
 	return healthError
 }
 
-func (p *Plane) ensureRendrRetirementCapacityLocked() error {
-	p.collectCompletedRetirementsLocked()
-	if len(p.retirements) >= maxPendingRendrRetirements {
-		return ErrRendrRetirementCapacity
-	}
-	return nil
-}
-
 func (p *Plane) collectCompletedRetirementsLocked() {
 	active := p.retirements[:0]
 	for _, retirement := range p.retirements {
@@ -1299,17 +1278,13 @@ func (p *Plane) prepareRendrRotation(
 	ctx context.Context,
 	egressAuthorization *egressAuthorizationSnapshot,
 ) (rendrRuntime, rendrRuntime, error) {
-	p.lifecycleMu.Lock()
+	p.lifecycleMu.RLock()
 	if p.closing || p.ctx == nil || p.ctx.Err() != nil {
-		p.lifecycleMu.Unlock()
+		p.lifecycleMu.RUnlock()
 		return nil, nil, net.ErrClosed
 	}
-	if err := p.ensureRendrRetirementCapacityLocked(); err != nil {
-		p.lifecycleMu.Unlock()
-		return nil, nil, err
-	}
 	current := p.rendr
-	p.lifecycleMu.Unlock()
+	p.lifecycleMu.RUnlock()
 	if current == nil {
 		return nil, nil, errors.New("dataplane: rendr runtime unavailable")
 	}
@@ -1333,17 +1308,14 @@ func (p *Plane) installRendrRotation(ctx context.Context, current, replacement r
 		p.lifecycleMu.Unlock()
 		return false, errors.New("dataplane: rendr runtime changed during rotation")
 	}
-	if err := p.ensureRendrRetirementCapacityLocked(); err != nil {
-		p.lifecycleMu.Unlock()
-		return false, err
-	}
 	retirement := &rendrRetirement{runtime: current, done: make(chan struct{})}
+	p.collectCompletedRetirementsLocked()
 	p.rendr = replacement
 	p.retirements = append(p.retirements, retirement)
 	p.lifecycleMu.Unlock()
 
-	p.revokeRuntimeCarriers(current)
 	current.BeginClose()
+	p.revokeRuntimeCarriers(current)
 	go func() {
 		retirement.err = closeRendrRuntime(current)
 		close(retirement.done)

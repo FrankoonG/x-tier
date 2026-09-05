@@ -1259,47 +1259,6 @@ func TestStatusSurfacesCompletedRendrRetirementFailure(t *testing.T) {
 	}
 }
 
-func TestRendrRotationRefusesWhilePreviousRetirementIsPending(t *testing.T) {
-	current := newFakeRendrRuntime("running")
-	replacement := newFakeRendrRuntime("running")
-	factoryCalls := 0
-	plane := &Plane{
-		ctx:   context.Background(),
-		rendr: current,
-		rendrFactory: func(context.Context) (rendrRuntime, error) {
-			factoryCalls++
-			return replacement, nil
-		},
-	}
-	pendingDone := make(chan struct{})
-	plane.retirements = append(plane.retirements, &rendrRetirement{
-		runtime: newFakeRendrRuntime("stopping"),
-		done:    pendingDone,
-	})
-
-	if _, _, err := plane.prepareRendrRotation(context.Background(), nil); !errors.Is(err, ErrRendrRetirementCapacity) {
-		t.Fatalf("prepareRendrRotation error=%v want=%v", err, ErrRendrRetirementCapacity)
-	}
-	if factoryCalls != 0 {
-		t.Fatalf("rotation capacity invoked factory %d times", factoryCalls)
-	}
-	installed, err := plane.installRendrRotation(context.Background(), current, replacement)
-	if installed || !errors.Is(err, ErrRendrRetirementCapacity) || plane.rendr != current {
-		t.Fatalf("install with pending retirement installed=%t err=%v current_changed=%t", installed, err, plane.rendr != current)
-	}
-
-	current.mu.Lock()
-	current.state = "failed"
-	current.mu.Unlock()
-	if err := plane.ensureRendrRunning(context.Background()); !errors.Is(err, ErrRendrRetirementCapacity) {
-		t.Fatalf("ensureRendrRunning error=%v want=%v", err, ErrRendrRetirementCapacity)
-	}
-	if factoryCalls != 0 {
-		t.Fatalf("restart capacity invoked factory %d times", factoryCalls)
-	}
-	close(pendingDone)
-}
-
 func TestStoppedRetirementClearsResolvedShutdownTimeout(t *testing.T) {
 	plane, err := Start(context.Background(), configstore.DefaultConfig())
 	if err != nil {

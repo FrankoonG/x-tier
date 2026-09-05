@@ -428,6 +428,7 @@ func TestRendrLifecyclePacingIsolatesRuntimeBudgets(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			retiring := newLifecycleBudgetRuntimeForTest()
+			retiring.closing.Store(true)
 			live := newLifecycleBudgetRuntimeForTest()
 			release := make(chan struct{})
 			entered := make(chan struct{}, test.limit)
@@ -524,15 +525,11 @@ func TestRejectedRendrCleanupHasIndependentBudget(t *testing.T) {
 	owner := newLifecycleBudgetRuntimeForTest()
 	release := make(chan struct{})
 	entered := make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks)
-	results := make(chan error, maxConcurrentRuntimeRendrRejectCallbacks)
-	connections := make([]net.Conn, 0, 2*(maxConcurrentRuntimeRendrRejectCallbacks+1))
+	connections := make([]net.Conn, 0, 2*(maxConcurrentRuntimeRendrRejectCallbacks+2))
+	var releaseOnce sync.Once
 	defer func() {
-		close(release)
-		for range maxConcurrentRuntimeRendrRejectCallbacks {
-			if err := <-results; err != nil {
-				t.Errorf("rejected cleanup callback: %v", err)
-			}
-		}
+		releaseOnce.Do(func() { close(release) })
+		owner.sessionCloseWG.Wait()
 		for _, conn := range connections {
 			_ = conn.Close()
 		}
@@ -544,7 +541,7 @@ func TestRejectedRendrCleanupHasIndependentBudget(t *testing.T) {
 		conn := &blockingRendrLifecycleConn{
 			Conn: fakeRendrConn{Conn: left}, release: release, entered: entered,
 		}
-		go func() { results <- closeRejectedRendrConnection(conn, owner) }()
+		owner.retireUnadmittedAccepted(conn)
 	}
 	for range maxConcurrentRuntimeRendrRejectCallbacks {
 		select {
@@ -553,8 +550,23 @@ func TestRejectedRendrCleanupHasIndependentBudget(t *testing.T) {
 			t.Fatal("rejected cleanup callback did not enter")
 		}
 	}
-
 	left, right := net.Pipe()
+	connections = append(connections, left, right)
+	overflow := &blockingRendrLifecycleConn{
+		Conn: fakeRendrConn{Conn: left}, release: release, entered: entered,
+	}
+	overflowScheduled := make(chan struct{})
+	go func() {
+		owner.retireUnadmittedAccepted(overflow)
+		close(overflowScheduled)
+	}()
+	select {
+	case <-overflowScheduled:
+		t.Fatal("rejected cleanup producer bypassed its bounded budget")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	left, right = net.Pipe()
 	connections = append(connections, left, right)
 	promptRelease := make(chan struct{})
 	close(promptRelease)
@@ -571,10 +583,17 @@ func TestRejectedRendrCleanupHasIndependentBudget(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("rejected cleanup budget blocked admitted-session lifecycle work")
 	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case <-overflowScheduled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bounded rejected cleanup did not resume after capacity released")
+	}
 }
 
 func newLifecycleBudgetRuntimeForTest() *Runtime {
 	return &Runtime{
+		ctx:                     context.Background(),
 		rendrWriteHalfCallbacks: make(chan struct{}, maxConcurrentRuntimeRendrWriteHalfCallbacks),
 		rendrCloseCallbacks:     make(chan struct{}, maxConcurrentRuntimeRendrCloseCallbacks),
 		rendrRejectCallbacks:    make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks),

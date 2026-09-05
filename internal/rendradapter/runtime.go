@@ -19,22 +19,24 @@ import (
 )
 
 const (
-	xrayStreamFactory                           = "xray-stream"
-	carrierTarget                               = "127.0.0.1:1"
-	openVersion                                 = 1
-	openNetworkTCP                              = 1
-	maxTargetHost                               = 253
-	maxOpenError                                = 1024
-	openHandshakeTimeout                        = 15 * time.Second
-	ackWriteTimeout                             = time.Second
-	runtimeCloseTimeout                         = 5 * time.Second
-	maxClaimField                               = 1024
-	maxConcurrentRuntimeRendrWriteHalfCallbacks = 24
-	maxConcurrentRuntimeRendrCloseCallbacks     = 24
-	maxConcurrentProcessRendrWriteHalfCallbacks = 48
-	maxConcurrentProcessRendrCloseCallbacks     = 48
-	maxConcurrentRuntimeRendrRejectCallbacks    = 4
-	maxConcurrentProcessRendrRejectCallbacks    = 8
+	xrayStreamFactory                            = "xray-stream"
+	carrierTarget                                = "127.0.0.1:1"
+	openVersion                                  = 1
+	openNetworkTCP                               = 1
+	maxTargetHost                                = 253
+	maxOpenError                                 = 1024
+	openHandshakeTimeout                         = 15 * time.Second
+	ackWriteTimeout                              = time.Second
+	runtimeCloseTimeout                          = 5 * time.Second
+	maxClaimField                                = 1024
+	maxConcurrentRuntimeRendrWriteHalfCallbacks  = 24
+	maxConcurrentRuntimeRendrCloseCallbacks      = 24
+	maxConcurrentLiveRendrWriteHalfCallbacks     = 16
+	maxConcurrentRetiringRendrWriteHalfCallbacks = 32
+	maxConcurrentLiveRendrCloseCallbacks         = 16
+	maxConcurrentRetiringRendrCloseCallbacks     = 32
+	maxConcurrentRuntimeRendrRejectCallbacks     = 4
+	maxConcurrentProcessRendrRejectCallbacks     = 8
 
 	// CertifiedConcurrentStreams is the regression-qualified load carried by
 	// one peer.
@@ -51,14 +53,16 @@ const (
 	acceptedAdmissionSlots = MaxAcceptedSessions + 1
 )
 
-// A high-level rendr close can fan out into an external path callback. The
-// process gates stay below rendr's process-wide callback authority, while each
-// Runtime's smaller gate prevents one retiring generation from monopolizing
-// that process budget. Unowned net.Conn values bypass both layers.
+// A high-level rendr close can fan out into an external path callback. Live
+// and retiring process lanes stay below rendr's process-wide authority while
+// preventing any number of old generations from consuming the live lane.
+// Unowned net.Conn values bypass these adapter budgets.
 var (
-	processRendrWriteHalfCallbacks = make(chan struct{}, maxConcurrentProcessRendrWriteHalfCallbacks)
-	processRendrCloseCallbacks     = make(chan struct{}, maxConcurrentProcessRendrCloseCallbacks)
-	processRendrRejectCallbacks    = make(chan struct{}, maxConcurrentProcessRendrRejectCallbacks)
+	liveRendrWriteHalfCallbacks     = make(chan struct{}, maxConcurrentLiveRendrWriteHalfCallbacks)
+	retiringRendrWriteHalfCallbacks = make(chan struct{}, maxConcurrentRetiringRendrWriteHalfCallbacks)
+	liveRendrCloseCallbacks         = make(chan struct{}, maxConcurrentLiveRendrCloseCallbacks)
+	retiringRendrCloseCallbacks     = make(chan struct{}, maxConcurrentRetiringRendrCloseCallbacks)
+	processRendrRejectCallbacks     = make(chan struct{}, maxConcurrentProcessRendrRejectCallbacks)
 )
 
 const (
@@ -1023,14 +1027,14 @@ func (r *Runtime) acceptLoop() {
 		}
 		claim, claimErr := r.consumeCarrierClaim(conn)
 		if claimErr != nil {
-			<-r.acceptedSlots
 			r.retireUnadmittedAccepted(conn)
+			<-r.acceptedSlots
 			r.recordError(runtimeErrorProtocol)
 			continue
 		}
 		if err := r.beginAcceptedSession(); err != nil {
-			<-r.acceptedSlots
 			r.retireUnadmittedAccepted(conn)
+			<-r.acceptedSlots
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
@@ -1074,7 +1078,36 @@ func (r *Runtime) retireUnadmittedAccepted(conn rendr.Conn) {
 	if conn == nil {
 		return
 	}
-	r.scheduleSessionTask(func() { _ = closeRejectedRendrConnection(conn, r) })
+	if r.rendrRejectCallbacks == nil {
+		r.scheduleSessionTask(func() { _ = conn.Close() })
+		return
+	}
+	var done <-chan struct{}
+	if r.ctx != nil {
+		done = r.ctx.Done()
+	}
+	select {
+	case r.rendrRejectCallbacks <- struct{}{}:
+	case <-done:
+		r.scheduleSessionConnClose(conn, r)
+		return
+	}
+	select {
+	case processRendrRejectCallbacks <- struct{}{}:
+	case <-done:
+		<-r.rendrRejectCallbacks
+		r.scheduleSessionConnClose(conn, r)
+		return
+	}
+	r.pendingCleanup.Add(1)
+	r.sessionCloseWG.Add(1)
+	go func() {
+		defer r.sessionCloseWG.Done()
+		defer r.pendingCleanup.Add(-1)
+		defer func() { <-processRendrRejectCallbacks }()
+		defer func() { <-r.rendrRejectCallbacks }()
+		_ = conn.Close()
+	}()
 }
 
 func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
@@ -1221,7 +1254,7 @@ func (r *Runtime) scheduleSessionTask(task func()) {
 	}()
 }
 
-func invokeRendrLifecycleCallback(
+func invokeBoundedRendrCallback(
 	runtimePermits chan struct{},
 	processPermits chan struct{},
 	callback func() error,
@@ -1239,6 +1272,23 @@ func invokeRendrLifecycleCallback(
 	return callback()
 }
 
+func invokeRendrLifecycleCallback(
+	owner *Runtime,
+	runtimePermits chan struct{},
+	livePermits chan struct{},
+	retiringPermits chan struct{},
+	callback func() error,
+) error {
+	if owner == nil {
+		return callback()
+	}
+	processPermits := livePermits
+	if owner.closing.Load() {
+		processPermits = retiringPermits
+	}
+	return invokeBoundedRendrCallback(runtimePermits, processPermits, callback)
+}
+
 func closeRendrConnection(conn net.Conn, owner *Runtime) error {
 	if conn == nil {
 		return nil
@@ -1246,17 +1296,13 @@ func closeRendrConnection(conn net.Conn, owner *Runtime) error {
 	if owner == nil {
 		return conn.Close()
 	}
-	return invokeRendrLifecycleCallback(owner.rendrCloseCallbacks, processRendrCloseCallbacks, conn.Close)
-}
-
-func closeRejectedRendrConnection(conn net.Conn, owner *Runtime) error {
-	if conn == nil {
-		return nil
-	}
-	if owner == nil {
-		return conn.Close()
-	}
-	return invokeRendrLifecycleCallback(owner.rendrRejectCallbacks, processRendrRejectCallbacks, conn.Close)
+	return invokeRendrLifecycleCallback(
+		owner,
+		owner.rendrCloseCallbacks,
+		liveRendrCloseCallbacks,
+		retiringRendrCloseCallbacks,
+		conn.Close,
+	)
 }
 
 func closeRendrWriteHalf(closer interface{ CloseWrite() error }, owner *Runtime) error {
@@ -1267,8 +1313,10 @@ func closeRendrWriteHalf(closer interface{ CloseWrite() error }, owner *Runtime)
 		return closer.CloseWrite()
 	}
 	return invokeRendrLifecycleCallback(
+		owner,
 		owner.rendrWriteHalfCallbacks,
-		processRendrWriteHalfCallbacks,
+		liveRendrWriteHalfCallbacks,
+		retiringRendrWriteHalfCallbacks,
 		closer.CloseWrite,
 	)
 }
