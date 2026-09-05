@@ -406,20 +406,22 @@ func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 	}
 }
 
-func TestRuntimeOwnedRendrLifecycleCallbacksArePaced(t *testing.T) {
+func TestRendrLifecyclePacingIsolatesRuntimeBudgets(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		limit  int
-		invoke func(*blockingRendrLifecycleConn) error
+		invoke func(*blockingRendrLifecycleConn, *Runtime) error
 	}{
-		{name: "write half", limit: maxConcurrentRendrWriteHalfCallbacks, invoke: func(conn *blockingRendrLifecycleConn) error {
-			return closeRendrWriteHalf(conn, true)
+		{name: "write half", limit: maxConcurrentRuntimeRendrWriteHalfCallbacks, invoke: func(conn *blockingRendrLifecycleConn, owner *Runtime) error {
+			return closeRendrWriteHalf(conn, owner)
 		}},
-		{name: "full close", limit: maxConcurrentRendrCloseCallbacks, invoke: func(conn *blockingRendrLifecycleConn) error {
-			return closeRendrConnection(conn, true)
+		{name: "full close", limit: maxConcurrentRuntimeRendrCloseCallbacks, invoke: func(conn *blockingRendrLifecycleConn, owner *Runtime) error {
+			return closeRendrConnection(conn, owner)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			retiring := newLifecycleBudgetRuntimeForTest()
+			live := newLifecycleBudgetRuntimeForTest()
 			release := make(chan struct{})
 			entered := make(chan struct{}, test.limit)
 			results := make(chan error, test.limit)
@@ -447,7 +449,7 @@ func TestRuntimeOwnedRendrLifecycleCallbacksArePaced(t *testing.T) {
 					release: release,
 					entered: entered,
 				}
-				go func() { results <- test.invoke(conn) }()
+				go func() { results <- test.invoke(conn, retiring) }()
 			}
 			for range test.limit {
 				select {
@@ -461,18 +463,37 @@ func TestRuntimeOwnedRendrLifecycleCallbacksArePaced(t *testing.T) {
 			connections = append(connections, left, right)
 			promptRelease := make(chan struct{})
 			close(promptRelease)
-			prompt := &blockingRendrLifecycleConn{
+			extraRetiring := &blockingRendrLifecycleConn{
 				Conn:    fakeRendrConn{Conn: left},
 				release: promptRelease,
 				entered: make(chan struct{}, 1),
 			}
-			promptResult := make(chan error, 1)
-			go func() { promptResult <- test.invoke(prompt) }()
+			extraRetiringResult := make(chan error, 1)
+			go func() { extraRetiringResult <- test.invoke(extraRetiring, retiring) }()
 			select {
-			case <-promptResult:
+			case <-extraRetiringResult:
 				t.Fatal("runtime-owned lifecycle callback exceeded its adapter budget")
 			case <-time.After(50 * time.Millisecond):
 			}
+
+			liveLeft, liveRight := net.Pipe()
+			connections = append(connections, liveLeft, liveRight)
+			livePrompt := &blockingRendrLifecycleConn{
+				Conn:    fakeRendrConn{Conn: liveLeft},
+				release: promptRelease,
+				entered: make(chan struct{}, 1),
+			}
+			liveResult := make(chan error, 1)
+			go func() { liveResult <- test.invoke(livePrompt, live) }()
+			select {
+			case err := <-liveResult:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("retiring runtime lifecycle work blocked an independent live runtime")
+			}
+
 			releaseOnce.Do(func() { close(release) })
 			for received < test.limit {
 				if err := <-results; err != nil {
@@ -481,7 +502,7 @@ func TestRuntimeOwnedRendrLifecycleCallbacksArePaced(t *testing.T) {
 				received++
 			}
 			select {
-			case err := <-promptResult:
+			case err := <-extraRetiringResult:
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -489,6 +510,13 @@ func TestRuntimeOwnedRendrLifecycleCallbacksArePaced(t *testing.T) {
 				t.Fatal("paced runtime-owned lifecycle callback did not resume")
 			}
 		})
+	}
+}
+
+func newLifecycleBudgetRuntimeForTest() *Runtime {
+	return &Runtime{
+		rendrWriteHalfCallbacks: make(chan struct{}, maxConcurrentRuntimeRendrWriteHalfCallbacks),
+		rendrCloseCallbacks:     make(chan struct{}, maxConcurrentRuntimeRendrCloseCallbacks),
 	}
 }
 
@@ -536,17 +564,17 @@ func TestRuntimeDirectionAdmissionPreservesCertifiedOppositeCapacity(t *testing.
 				t.Fatalf("partitioned capacity status=%+v active_sessions=%d", status, runtime.activeSessions)
 			}
 			finishPrimary()
-			if err := beginPrimary(); err != nil {
-				t.Fatalf("primary admission did not use its released direction slot: %v", err)
+			if err := beginSecondary(); err != nil {
+				t.Fatalf("secondary admission did not use the released aggregate slot: %v", err)
 			}
-			if err := beginPrimary(); !errors.Is(err, ErrSessionCapacity) {
-				t.Fatalf("primary direction cap did not reassert: %v", err)
+			if err := beginSecondary(); !errors.Is(err, ErrSessionCapacity) {
+				t.Fatalf("aggregate cap did not reassert: %v", err)
 			}
 
-			for range primaryLimit {
+			for range primaryLimit - 1 {
 				finishPrimary()
 			}
-			for range CertifiedConcurrentStreams {
+			for range CertifiedConcurrentStreams + 1 {
 				finishSecondary()
 			}
 			if runtime.activeSessions != 0 || runtime.activeClient.Load() != 0 || runtime.activeAccepted.Load() != 0 {
@@ -601,6 +629,44 @@ func TestRuntimeRevokesMaximumClientCapacityWithinAuthorizationBarrier(t *testin
 	status := runtime.Status()
 	if status.ActiveClient != 0 || status.ActiveAccepted != 0 || status.PendingCleanup != 0 {
 		t.Fatalf("runtime did not quiesce after capacity revocation: %+v", status)
+	}
+}
+
+func TestRuntimeCloseBudgetCoversMaximumPacedCleanup(t *testing.T) {
+	runtime, err := NewRuntime(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers := make([]net.Conn, 0, MaxActiveSessions)
+	defer func() {
+		for _, peer := range peers {
+			_ = peer.Close()
+		}
+		_ = runtime.Close()
+	}()
+	for range MaxActiveSessions {
+		left, right := net.Pipe()
+		peers = append(peers, right)
+		tracked := admitTrackedClientForTest(runtime, &delayedRendrCloseConn{
+			Conn:  fakeRendrConn{Conn: left},
+			delay: 10 * time.Millisecond,
+		})
+		tracked.rendrOwner = runtime
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), runtimeCloseTimeout)
+	started := time.Now()
+	err = runtime.CloseContext(ctx)
+	cancel()
+	if err != nil {
+		t.Fatalf("maximum paced cleanup: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed >= runtimeCloseTimeout {
+		t.Fatalf("maximum paced cleanup exceeded close budget: %s", elapsed)
+	}
+	status := runtime.Status()
+	if status.State != "stopped" || status.ActiveClient != 0 || status.PendingCleanup != 0 {
+		t.Fatalf("maximum paced cleanup status=%+v", status)
 	}
 }
 
@@ -980,7 +1046,7 @@ func TestRuntimeClientRevocationDoesNotWaitForTransportClose(t *testing.T) {
 	entered := make(chan struct{})
 	blocking := &blockingRendrLifecycleConn{Conn: fakeRendrConn{Conn: left}, release: release, entered: entered}
 	tracked := admitTrackedClientForTest(runtime, blocking)
-	tracked.paceRendrLifecycle = true
+	tracked.rendrOwner = runtime
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	started := time.Now()
@@ -1042,7 +1108,7 @@ func TestRuntimeRevocationInterruptsOpeningClientBeforeBlockedClose(t *testing.T
 		defer runtime.finishSession(&runtime.activeClient)
 		var interruptOnce sync.Once
 		interrupt := func() {
-			interruptOnce.Do(func() { runtime.scheduleSessionConnInterrupt(blocking, true) })
+			interruptOnce.Do(func() { runtime.scheduleSessionConnInterrupt(blocking, runtime) })
 		}
 		openErr := runtime.openSession(context.Background(), blocking, Destination{Host: "pending.test", Port: 443}, interrupt)
 		interrupt()
@@ -1217,7 +1283,7 @@ func TestRuntimeCloseContextBoundsBrokenConnectionClose(t *testing.T) {
 	entered := make(chan struct{})
 	blocking := &blockingRendrLifecycleConn{Conn: fakeRendrConn{Conn: left}, release: release, entered: entered}
 	tracked := admitTrackedClientForTest(runtime, blocking)
-	tracked.paceRendrLifecycle = true
+	tracked.rendrOwner = runtime
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	started := time.Now()
@@ -1361,7 +1427,7 @@ func TestSuccessAckWriteIsTheCancellationLinearizationPoint(t *testing.T) {
 		}
 		readDone <- err
 	}()
-	if err := runtime.writeSuccessAck(conn, false); err != nil {
+	if err := runtime.writeSuccessAck(conn, nil); err != nil {
 		t.Fatalf("writeSuccessAck after complete delivery: %v", err)
 	}
 	if err := <-readDone; err != nil {
@@ -1374,7 +1440,7 @@ func TestSuccessAckTimeoutPreservesDeadlineClassification(t *testing.T) {
 	runtime := &Runtime{ctx: context.Background()}
 	conn := newBlockingAckConn()
 	started := time.Now()
-	err := runtime.writeSuccessAck(conn, false)
+	err := runtime.writeSuccessAck(conn, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("writeSuccessAck error = %v, want deadline exceeded", err)
 	}
@@ -1919,6 +1985,16 @@ type blockingRendrLifecycleConn struct {
 	release   <-chan struct{}
 	entered   chan<- struct{}
 	enterOnce sync.Once
+}
+
+type delayedRendrCloseConn struct {
+	rendr.Conn
+	delay time.Duration
+}
+
+func (c *delayedRendrCloseConn) Close() error {
+	time.Sleep(c.delay)
+	return c.Conn.Close()
 }
 
 func (c *blockingRendrLifecycleConn) enter() {

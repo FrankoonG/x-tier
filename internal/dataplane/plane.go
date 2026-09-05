@@ -33,8 +33,8 @@ const rendrForceCloseAttemptTimeout = 250 * time.Millisecond
 
 const rendrRevocationTimeout = 2 * time.Second
 
-// A peer may consume the entire certified carrier pool. This explicit quota
-// bounds accounting but does not promise cross-peer reservation or fairness.
+// No single peer can consume more than half of the global carrier pool. Two
+// peers can still exhaust it; there is no per-peer reservation or fairness.
 const maxActiveCarriersPerPeer = 256
 
 var ErrCarrierAdmissionLimit = errors.New("dataplane: carrier admission limit reached")
