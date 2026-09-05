@@ -973,7 +973,12 @@ function validateDaemonStatus(value: Record<string, unknown>): void {
   }
 
   const rendr = recordField(value, 'rendr');
-  requireStatusFields(rendr, [], ['endpoint_owned', 'packet_supported'], []);
+  requireStatusFields(
+    rendr,
+    [],
+    ['endpoint_owned', 'packet_supported'],
+    ['rejected_client_sessions', 'rejected_accepted_sessions'],
+  );
   const rendrState = requireEnum(rendr, 'state', RUNTIME_STATES);
   const instanceID = optionalString(rendr, 'instance_id');
   for (const key of ['instance_id_source', 'last_error', 'observed_at', 'stream_factory', 'stream_carrier', 'mobility_mode']) {
@@ -985,8 +990,6 @@ function validateDaemonStatus(value: Record<string, unknown>): void {
     'accepted_flow_ids',
     'total_client_sessions',
     'total_accepted_sessions',
-    'rejected_client_sessions',
-    'rejected_accepted_sessions',
   ]) {
     optionalInteger(rendr, key);
   }

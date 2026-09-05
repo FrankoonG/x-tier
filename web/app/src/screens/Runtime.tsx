@@ -430,6 +430,20 @@ export function Runtime() {
                     note: `${daemon.rendr.total_client_sessions ?? 0} client and ${daemon.rendr.total_accepted_sessions ?? 0} accepted sessions observed since start.`,
                   },
                   {
+                    key: 'capacity_rejections',
+                    label: 'Capacity rejections',
+                    value:
+                      daemon.rendr.state === 'unavailable'
+                        ? null
+                        : `${daemon.rendr.rejected_client_sessions} client · ${daemon.rendr.rejected_accepted_sessions} accepted`,
+                    status:
+                      daemon.rendr.rejected_client_sessions > 0
+                      || daemon.rendr.rejected_accepted_sessions > 0
+                        ? 'degraded'
+                        : 'ok',
+                    note: 'Cumulative admissions refused by the client or accepted direction limits since start.',
+                  },
+                  {
                     key: 'carrier',
                     label: 'Stream carrier',
                     value: daemon.rendr.stream_carrier ?? null,

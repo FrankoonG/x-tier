@@ -76,6 +76,7 @@ function validDaemonStatus(): Record<string, unknown> {
     rendr: {
       state: 'running', stream_factory: 'xray-stream', stream_carrier: 'unknown',
       mobility_mode: 'redial_attach', endpoint_owned: false, packet_supported: false,
+      rejected_client_sessions: 0, rejected_accepted_sessions: 0,
     },
     xray: {
       state: 'running', fail_stopped: false, draining: [], inbounds: [],

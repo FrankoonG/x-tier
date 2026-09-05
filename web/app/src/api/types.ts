@@ -261,6 +261,8 @@ export interface RuntimeStatus {
   accepted_flow_ids?: number;
   total_client_sessions?: number;
   total_accepted_sessions?: number;
+  rejected_client_sessions: number;
+  rejected_accepted_sessions: number;
   last_error?: string;
   observed_at?: string;
   stream_factory?: string;
