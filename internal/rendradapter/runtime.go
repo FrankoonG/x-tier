@@ -29,21 +29,23 @@ const (
 	ackWriteTimeout                             = time.Second
 	runtimeCloseTimeout                         = 5 * time.Second
 	maxClaimField                               = 1024
-	maxConcurrentRuntimeRendrWriteHalfCallbacks = 16
-	maxConcurrentRuntimeRendrCloseCallbacks     = 16
+	maxConcurrentRuntimeRendrWriteHalfCallbacks = 24
+	maxConcurrentRuntimeRendrCloseCallbacks     = 24
 	maxConcurrentProcessRendrWriteHalfCallbacks = 48
 	maxConcurrentProcessRendrCloseCallbacks     = 48
+	maxConcurrentRuntimeRendrRejectCallbacks    = 4
+	maxConcurrentProcessRendrRejectCallbacks    = 8
 
 	// CertifiedConcurrentStreams is the regression-qualified load carried by
 	// one peer.
 	CertifiedConcurrentStreams = 256
 	// MaxClientSessions and MaxAcceptedSessions partition admission by trust
 	// direction so remote accepted traffic cannot starve local client dials.
-	MaxClientSessions   = 512
+	MaxClientSessions   = CertifiedConcurrentStreams
 	MaxAcceptedSessions = 512
-	// MaxActiveSessions lets either direction reach its full cap while
-	// preserving the certified load for the opposite direction.
-	MaxActiveSessions = MaxAcceptedSessions + CertifiedConcurrentStreams
+	// MaxActiveSessions is the derived maximum after both independently
+	// enforced direction caps are full.
+	MaxActiveSessions = MaxClientSessions + MaxAcceptedSessions
 	// One extra reservation lets the accept loop consume and reject overflow
 	// sessions serially while all active accepted slots remain occupied.
 	acceptedAdmissionSlots = MaxAcceptedSessions + 1
@@ -56,6 +58,7 @@ const (
 var (
 	processRendrWriteHalfCallbacks = make(chan struct{}, maxConcurrentProcessRendrWriteHalfCallbacks)
 	processRendrCloseCallbacks     = make(chan struct{}, maxConcurrentProcessRendrCloseCallbacks)
+	processRendrRejectCallbacks    = make(chan struct{}, maxConcurrentProcessRendrRejectCallbacks)
 )
 
 const (
@@ -265,6 +268,7 @@ type Runtime struct {
 	acceptedSlots           chan struct{}
 	rendrWriteHalfCallbacks chan struct{}
 	rendrCloseCallbacks     chan struct{}
+	rendrRejectCallbacks    chan struct{}
 	handshakeTimeout        time.Duration
 	claimMu                 sync.Mutex
 	pendingClaims           map[string]OriginClaim
@@ -299,6 +303,7 @@ func NewRuntime(ctx context.Context) (*Runtime, error) {
 		acceptedSlots:           make(chan struct{}, acceptedAdmissionSlots),
 		rendrWriteHalfCallbacks: make(chan struct{}, maxConcurrentRuntimeRendrWriteHalfCallbacks),
 		rendrCloseCallbacks:     make(chan struct{}, maxConcurrentRuntimeRendrCloseCallbacks),
+		rendrRejectCallbacks:    make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks),
 		handshakeTimeout:        openHandshakeTimeout,
 		pendingClaims:           make(map[string]OriginClaim),
 	}
@@ -522,7 +527,7 @@ func (r *Runtime) beginClientAttempt() error {
 	if r.closing.Load() {
 		return net.ErrClosed
 	}
-	if r.activeClient.Load() >= MaxClientSessions || r.activeSessions >= MaxActiveSessions {
+	if r.activeClient.Load() >= MaxClientSessions {
 		r.rejectedClient.Add(1)
 		return ErrSessionCapacity
 	}
@@ -984,7 +989,7 @@ func (r *Runtime) beginAcceptedSession() error {
 	if r.closing.Load() {
 		return net.ErrClosed
 	}
-	if r.activeAccepted.Load() >= MaxAcceptedSessions || r.activeSessions >= MaxActiveSessions {
+	if r.activeAccepted.Load() >= MaxAcceptedSessions {
 		r.rejectedAccepted.Add(1)
 		return ErrSessionCapacity
 	}
@@ -1066,7 +1071,10 @@ func (r *Runtime) rejectUnsupportedPacketLoop() {
 }
 
 func (r *Runtime) retireUnadmittedAccepted(conn rendr.Conn) {
-	r.scheduleSessionConnClose(conn, r)
+	if conn == nil {
+		return
+	}
+	r.scheduleSessionTask(func() { _ = closeRejectedRendrConnection(conn, r) })
 }
 
 func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
@@ -1239,6 +1247,16 @@ func closeRendrConnection(conn net.Conn, owner *Runtime) error {
 		return conn.Close()
 	}
 	return invokeRendrLifecycleCallback(owner.rendrCloseCallbacks, processRendrCloseCallbacks, conn.Close)
+}
+
+func closeRejectedRendrConnection(conn net.Conn, owner *Runtime) error {
+	if conn == nil {
+		return nil
+	}
+	if owner == nil {
+		return conn.Close()
+	}
+	return invokeRendrLifecycleCallback(owner.rendrRejectCallbacks, processRendrRejectCallbacks, conn.Close)
 }
 
 func closeRendrWriteHalf(closer interface{ CloseWrite() error }, owner *Runtime) error {

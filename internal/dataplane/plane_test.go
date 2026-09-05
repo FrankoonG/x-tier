@@ -905,7 +905,8 @@ func TestAddingInboundPeerDoesNotRotateRendrRuntime(t *testing.T) {
 
 func TestCarrierAdmissionLimitsAreFailClosed(t *testing.T) {
 	if maxActiveCarriersPerPeer < rendradapter.CertifiedConcurrentStreams ||
-		maxActiveCarriersPerPeer*2 > rendradapter.MaxAcceptedSessions {
+		maxActiveCarriersPerPeer*2 > rendradapter.MaxAcceptedSessions ||
+		rendradapter.MaxAcceptedSessions > rendradapter.MaxActiveSessions-rendradapter.MaxClientSessions {
 		t.Fatalf(
 			"per-peer carrier limit=%d does not support certified concurrency within global limit=%d",
 			maxActiveCarriersPerPeer,
@@ -963,16 +964,22 @@ func TestCarrierAdmissionEnforcesPerPeerAndGlobalCaps(t *testing.T) {
 	}})
 
 	type admittedCarrier struct {
-		peer net.Conn
-		done <-chan error
+		peer  net.Conn
+		owned net.Conn
+		done  <-chan error
 	}
 	admitted := make([]admittedCarrier, 0, rendradapter.MaxAcceptedSessions)
 	cleanup := func() {
 		plane.revokeAllCarriers()
 		for _, carrier := range admitted {
-			_ = carrier.peer.Close()
+			if carrier.peer != nil {
+				_ = carrier.peer.Close()
+			}
 		}
 		for _, carrier := range admitted {
+			if carrier.done == nil {
+				continue
+			}
 			select {
 			case <-carrier.done:
 			case <-time.After(5 * time.Second):
@@ -992,8 +999,8 @@ func TestCarrierAdmissionEnforcesPerPeerAndGlobalCaps(t *testing.T) {
 			}, left)
 		}()
 		select {
-		case <-runtime.injected:
-			admitted = append(admitted, admittedCarrier{peer: right, done: done})
+		case owned := <-runtime.injected:
+			admitted = append(admitted, admittedCarrier{peer: right, owned: owned, done: done})
 		case err := <-done:
 			_ = right.Close()
 			t.Fatalf("carrier %s was rejected before admission: %v", account, err)
@@ -1049,6 +1056,35 @@ func TestCarrierAdmissionEnforcesPerPeerAndGlobalCaps(t *testing.T) {
 		aCount != maxActiveCarriersPerPeer || bCount != maxActiveCarriersPerPeer {
 		t.Fatalf("carrier accounting active=%d A=%d B=%d", active, aCount, bCount)
 	}
+
+	releasedIndex := maxActiveCarriersPerPeer
+	released := admitted[releasedIndex]
+	if err := released.owned.Close(); err != nil {
+		t.Fatalf("release account-a carrier: %v", err)
+	}
+	_ = released.peer.Close()
+	select {
+	case <-released.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("released account-a carrier did not return from Handoff")
+	}
+	admitted[releasedIndex] = admittedCarrier{}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		plane.carrierMu.Lock()
+		active = len(plane.activeCarriers)
+		aCount = plane.carrierCounts["node-a"]
+		plane.carrierMu.Unlock()
+		if active == rendradapter.MaxAcceptedSessions-1 && aCount == maxActiveCarriersPerPeer-1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("released carrier accounting active=%d A=%d", active, aCount)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	admit("account-a")
+	reject("account-c")
 
 	cleanup()
 	admitted = nil
@@ -1221,6 +1257,47 @@ func TestStatusSurfacesCompletedRendrRetirementFailure(t *testing.T) {
 	if err := plane.Close(); !errors.Is(err, hardRetirementErr) || errors.Is(err, rendradapter.ErrShutdownIncomplete) {
 		t.Fatalf("Close error=%v, want only completed hard retirement failure", err)
 	}
+}
+
+func TestRendrRotationRefusesWhilePreviousRetirementIsPending(t *testing.T) {
+	current := newFakeRendrRuntime("running")
+	replacement := newFakeRendrRuntime("running")
+	factoryCalls := 0
+	plane := &Plane{
+		ctx:   context.Background(),
+		rendr: current,
+		rendrFactory: func(context.Context) (rendrRuntime, error) {
+			factoryCalls++
+			return replacement, nil
+		},
+	}
+	pendingDone := make(chan struct{})
+	plane.retirements = append(plane.retirements, &rendrRetirement{
+		runtime: newFakeRendrRuntime("stopping"),
+		done:    pendingDone,
+	})
+
+	if _, _, err := plane.prepareRendrRotation(context.Background(), nil); !errors.Is(err, ErrRendrRetirementCapacity) {
+		t.Fatalf("prepareRendrRotation error=%v want=%v", err, ErrRendrRetirementCapacity)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("rotation capacity invoked factory %d times", factoryCalls)
+	}
+	installed, err := plane.installRendrRotation(context.Background(), current, replacement)
+	if installed || !errors.Is(err, ErrRendrRetirementCapacity) || plane.rendr != current {
+		t.Fatalf("install with pending retirement installed=%t err=%v current_changed=%t", installed, err, plane.rendr != current)
+	}
+
+	current.mu.Lock()
+	current.state = "failed"
+	current.mu.Unlock()
+	if err := plane.ensureRendrRunning(context.Background()); !errors.Is(err, ErrRendrRetirementCapacity) {
+		t.Fatalf("ensureRendrRunning error=%v want=%v", err, ErrRendrRetirementCapacity)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("restart capacity invoked factory %d times", factoryCalls)
+	}
+	close(pendingDone)
 }
 
 func TestStoppedRetirementClearsResolvedShutdownTimeout(t *testing.T) {

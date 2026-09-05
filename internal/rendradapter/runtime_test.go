@@ -233,13 +233,15 @@ func TestRuntimeSupportsCertifiedConcurrentStreams(t *testing.T) {
 
 func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 	echo := startEcho(t)
-	source := newTestRuntime(t)
+	sourceA := newTestRuntime(t)
+	sourceB := newTestRuntime(t)
 	middle := newTestRuntime(t)
 	target := newTestRuntime(t)
 	egress := func(ctx context.Context, _ EgressRequest) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", echo.Addr().String())
 	}
-	wireRuntimes(t, source, middle, egress)
+	wireRuntimes(t, sourceA, middle, egress)
+	wireRuntimes(t, sourceB, middle, egress)
 
 	connections := make([]net.Conn, MaxAcceptedSessions)
 	cancels := make([]context.CancelFunc, MaxAcceptedSessions)
@@ -254,7 +256,11 @@ func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 		}
 	}()
 	for index := range MaxAcceptedSessions {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		source := sourceA
+		if index >= CertifiedConcurrentStreams {
+			source = sourceB
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		conn, err := source.Dial(ctx, "middle", Destination{Host: "accepted-capacity.test", Port: 443})
 		if err != nil {
 			cancel()
@@ -292,7 +298,7 @@ func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 	waitRuntimeStatus(t, middle, func(status RuntimeStatus) bool {
 		return status.ActiveAccepted == MaxAcceptedSessions-1
 	})
-	recoveredCtx, cancelRecovered := context.WithTimeout(context.Background(), 30*time.Second)
+	recoveredCtx, cancelRecovered := context.WithTimeout(context.Background(), 2*time.Minute)
 	recovered, err := overflow.Dial(recoveredCtx, "middle", Destination{Host: "accepted-recovery.test", Port: 443})
 	if err != nil {
 		cancelRecovered()
@@ -313,8 +319,8 @@ func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 	if err := target.SetDialers(streamToTarget, egress); err != nil {
 		t.Fatal(err)
 	}
-	localConnections := make([]net.Conn, CertifiedConcurrentStreams)
-	localCancels := make([]context.CancelFunc, CertifiedConcurrentStreams)
+	localConnections := make([]net.Conn, MaxClientSessions)
+	localCancels := make([]context.CancelFunc, MaxClientSessions)
 	defer func() {
 		for index, conn := range localConnections {
 			if conn != nil {
@@ -325,12 +331,12 @@ func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 			}
 		}
 	}()
-	for index := range CertifiedConcurrentStreams {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	for index := range MaxClientSessions {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		conn, err := middle.Dial(ctx, "target", Destination{Host: "local-client.test", Port: 443})
 		if err != nil {
 			cancel()
-			t.Fatalf("local client dial %d/%d was starved by accepted capacity: %v", index+1, CertifiedConcurrentStreams, err)
+			t.Fatalf("local client dial %d/%d was starved by accepted capacity: %v", index+1, MaxClientSessions, err)
 		}
 		localConnections[index] = conn
 		localCancels[index] = cancel
@@ -347,12 +353,12 @@ func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 	if _, err := io.ReadFull(localConnections[0], response); err != nil || !bytes.Equal(response, payload) {
 		t.Fatalf("local client echo response=%q err=%v", response, err)
 	}
-	if _, err := middle.Dial(context.Background(), "target", Destination{Host: "aggregate-overflow.test", Port: 443}); !errors.Is(err, ErrSessionCapacity) {
-		t.Fatalf("aggregate overflow client dial error=%v want=%v", err, ErrSessionCapacity)
+	if _, err := middle.Dial(context.Background(), "target", Destination{Host: "client-overflow.test", Port: 443}); !errors.Is(err, ErrSessionCapacity) {
+		t.Fatalf("client direction overflow error=%v want=%v", err, ErrSessionCapacity)
 	}
 	middleStatus = middle.Status()
 	if middleStatus.ActiveAccepted != MaxAcceptedSessions ||
-		middleStatus.ActiveClient != CertifiedConcurrentStreams ||
+		middleStatus.ActiveClient != MaxClientSessions ||
 		middleStatus.RejectedAccepted != 1 || middleStatus.RejectedClient != 1 ||
 		middleStatus.LastError != "" {
 		t.Fatalf("partitioned runtime status=%+v", middleStatus)
@@ -393,7 +399,8 @@ func TestRuntimeAcceptedCapacityCannotStarveClientDial(t *testing.T) {
 		t.Fatalf("close accepted source set: %v", err)
 	}
 	for name, runtime := range map[string]*Runtime{
-		"source":   source,
+		"source-a": sourceA,
+		"source-b": sourceB,
 		"target":   target,
 		"overflow": overflow,
 	} {
@@ -513,14 +520,68 @@ func TestRendrLifecyclePacingIsolatesRuntimeBudgets(t *testing.T) {
 	}
 }
 
+func TestRejectedRendrCleanupHasIndependentBudget(t *testing.T) {
+	owner := newLifecycleBudgetRuntimeForTest()
+	release := make(chan struct{})
+	entered := make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks)
+	results := make(chan error, maxConcurrentRuntimeRendrRejectCallbacks)
+	connections := make([]net.Conn, 0, 2*(maxConcurrentRuntimeRendrRejectCallbacks+1))
+	defer func() {
+		close(release)
+		for range maxConcurrentRuntimeRendrRejectCallbacks {
+			if err := <-results; err != nil {
+				t.Errorf("rejected cleanup callback: %v", err)
+			}
+		}
+		for _, conn := range connections {
+			_ = conn.Close()
+		}
+	}()
+
+	for range maxConcurrentRuntimeRendrRejectCallbacks {
+		left, right := net.Pipe()
+		connections = append(connections, left, right)
+		conn := &blockingRendrLifecycleConn{
+			Conn: fakeRendrConn{Conn: left}, release: release, entered: entered,
+		}
+		go func() { results <- closeRejectedRendrConnection(conn, owner) }()
+	}
+	for range maxConcurrentRuntimeRendrRejectCallbacks {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("rejected cleanup callback did not enter")
+		}
+	}
+
+	left, right := net.Pipe()
+	connections = append(connections, left, right)
+	promptRelease := make(chan struct{})
+	close(promptRelease)
+	prompt := &blockingRendrLifecycleConn{
+		Conn: fakeRendrConn{Conn: left}, release: promptRelease, entered: make(chan struct{}, 1),
+	}
+	promptResult := make(chan error, 1)
+	go func() { promptResult <- closeRendrConnection(prompt, owner) }()
+	select {
+	case err := <-promptResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("rejected cleanup budget blocked admitted-session lifecycle work")
+	}
+}
+
 func newLifecycleBudgetRuntimeForTest() *Runtime {
 	return &Runtime{
 		rendrWriteHalfCallbacks: make(chan struct{}, maxConcurrentRuntimeRendrWriteHalfCallbacks),
 		rendrCloseCallbacks:     make(chan struct{}, maxConcurrentRuntimeRendrCloseCallbacks),
+		rendrRejectCallbacks:    make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks),
 	}
 }
 
-func TestRuntimeDirectionAdmissionPreservesCertifiedOppositeCapacity(t *testing.T) {
+func TestRuntimeDirectionAdmissionCapsAreIndependent(t *testing.T) {
 	for _, primary := range []string{"accepted", "client"} {
 		t.Run(primary+" full", func(t *testing.T) {
 			runtime := &Runtime{}
@@ -549,13 +610,17 @@ func TestRuntimeDirectionAdmissionPreservesCertifiedOppositeCapacity(t *testing.
 			if err := beginPrimary(); !errors.Is(err, ErrSessionCapacity) {
 				t.Fatalf("over-capacity primary admission error=%v want=%v", err, ErrSessionCapacity)
 			}
-			for index := range CertifiedConcurrentStreams {
+			secondaryLimit := MaxClientSessions
+			if primary == "client" {
+				secondaryLimit = MaxAcceptedSessions
+			}
+			for index := range secondaryLimit {
 				if err := beginSecondary(); err != nil {
-					t.Fatalf("secondary admission %d/%d: %v", index+1, CertifiedConcurrentStreams, err)
+					t.Fatalf("secondary admission %d/%d: %v", index+1, secondaryLimit, err)
 				}
 			}
 			if err := beginSecondary(); !errors.Is(err, ErrSessionCapacity) {
-				t.Fatalf("aggregate-cap secondary admission error=%v want=%v", err, ErrSessionCapacity)
+				t.Fatalf("over-capacity secondary admission error=%v want=%v", err, ErrSessionCapacity)
 			}
 
 			status := runtime.Status()
@@ -564,17 +629,17 @@ func TestRuntimeDirectionAdmissionPreservesCertifiedOppositeCapacity(t *testing.
 				t.Fatalf("partitioned capacity status=%+v active_sessions=%d", status, runtime.activeSessions)
 			}
 			finishPrimary()
-			if err := beginSecondary(); err != nil {
-				t.Fatalf("secondary admission did not use the released aggregate slot: %v", err)
+			if err := beginPrimary(); err != nil {
+				t.Fatalf("primary admission did not use its released direction slot: %v", err)
 			}
-			if err := beginSecondary(); !errors.Is(err, ErrSessionCapacity) {
-				t.Fatalf("aggregate cap did not reassert: %v", err)
+			if err := beginPrimary(); !errors.Is(err, ErrSessionCapacity) {
+				t.Fatalf("primary direction cap did not reassert: %v", err)
 			}
 
-			for range primaryLimit - 1 {
+			for range primaryLimit {
 				finishPrimary()
 			}
-			for range CertifiedConcurrentStreams + 1 {
+			for range secondaryLimit {
 				finishSecondary()
 			}
 			if runtime.activeSessions != 0 || runtime.activeClient.Load() != 0 || runtime.activeAccepted.Load() != 0 {
@@ -633,6 +698,14 @@ func TestRuntimeRevokesMaximumClientCapacityWithinAuthorizationBarrier(t *testin
 }
 
 func TestRuntimeCloseBudgetCoversMaximumPacedCleanup(t *testing.T) {
+	headroom := time.Duration(
+		int64(runtimeCloseTimeout) * int64(maxConcurrentRuntimeRendrCloseCallbacks) / int64(MaxActiveSessions),
+	)
+	const minimumPerCloseHeadroom = 100 * time.Millisecond
+	if headroom < minimumPerCloseHeadroom {
+		t.Fatalf("paced close headroom=%s want>=%s", headroom, minimumPerCloseHeadroom)
+	}
+	closeDelay := headroom / 10
 	runtime, err := NewRuntime(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -649,7 +722,7 @@ func TestRuntimeCloseBudgetCoversMaximumPacedCleanup(t *testing.T) {
 		peers = append(peers, right)
 		tracked := admitTrackedClientForTest(runtime, &delayedRendrCloseConn{
 			Conn:  fakeRendrConn{Conn: left},
-			delay: 10 * time.Millisecond,
+			delay: closeDelay,
 		})
 		tracked.rendrOwner = runtime
 	}
