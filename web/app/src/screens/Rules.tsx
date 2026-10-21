@@ -134,7 +134,7 @@ export function Rules() {
           </div>
         )}
         {visible.length || (read.pristine && read.loading)
-          ? <CardBody padding="none" scrollOrientation="both">
+          ? <CardBody padding="none" scroll scrollOrientation="both">
               <Table data={visible} columns={columns} rowKey={(rule) => rule.id} density="default" stickyHeader
                 loading={read.pristine && read.loading} aria-label={t('rules.table')} />
             </CardBody>

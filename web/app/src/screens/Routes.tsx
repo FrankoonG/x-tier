@@ -182,7 +182,7 @@ export function Routes() {
       <Card variant="outlined" padding="none">
         <CardHeader title={t('nav.routes')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
           loading={read.loading} onClick={() => { void read.reload(); void refresh(); }}>{t('routes.refresh')}</Button>} />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={routes ?? []} columns={columns} rowKey={(route) => route.id} density="default" stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('routes.caption')}
             emptyState={<EmptyState headingLevel={3} title={routes === null ? t('routes.empty.notRead') : t('routes.empty.none')}
@@ -193,7 +193,7 @@ export function Routes() {
 
       <Card variant="outlined" padding="none">
         <CardHeader title={t('routes.exits')} headingLevel={2} padding="sm" description={t('routes.exitsHelp')} />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={read.data?.user_inbounds ?? []} columns={inboundColumns} rowKey={(inbound) => inbound.id} density="default"
             loading={read.pristine && read.loading} captionHidden caption={t('routes.exitsCaption')}
             emptyState={<EmptyState headingLevel={3} size="sm" title={t('routes.exits.none')} description={t('routes.exits.noneHelp')} />} />

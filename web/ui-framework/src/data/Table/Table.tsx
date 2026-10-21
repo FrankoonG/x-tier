@@ -364,7 +364,7 @@ const TableRoot = forwardRef(function Table<T>(
         {showEmpty && (
           <tr className="stratum-table__row stratum-table__row--empty">
             <td className="stratum-table__cell stratum-table__empty" colSpan={totalColumns}>
-              {emptyState}
+              <div className="stratum-table__empty-inner">{emptyState}</div>
             </td>
           </tr>
         )}

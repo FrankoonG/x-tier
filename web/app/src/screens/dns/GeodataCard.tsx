@@ -86,7 +86,7 @@ export function GeodataCard({ read, current, onUnbind }: Props) {
         <InlineMessage variant="warning" size="sm">{t('geodata.inventoryUnreadable')}</InlineMessage>
       </div>}
       {bindings?.length || (read.pristine && read.loading)
-        ? <CardBody padding="none" scrollOrientation="both">
+        ? <CardBody padding="none" scroll scrollOrientation="both">
             <Table data={bindings ?? []} columns={columns} rowKey={(binding) => binding.name} density="compact"
               loading={read.pristine && read.loading} aria-label={t('geodata.table')} />
           </CardBody>

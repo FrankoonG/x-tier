@@ -212,7 +212,7 @@ export function Users() {
         {runtime.failure && !daemonError && <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
           <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>
         </div>}
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={visible} columns={columns} rowKey={(user) => user.id} density="default" stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('users.caption')}
             emptyState={<EmptyState headingLevel={3}
@@ -232,7 +232,7 @@ export function Users() {
             </label>
             <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={runtime.loading} onClick={() => void runtime.reload()}>{t('users.refresh')}</Button>
           </Row>} />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={sessions ?? []} columns={sessionColumns} rowKey={(session) => session.id} density="compact" stickyHeader
             loading={runtime.pristine && runtime.loading} captionHidden caption={t('users.sessionsCaption')}
             emptyState={<EmptyState headingLevel={3} size="sm"

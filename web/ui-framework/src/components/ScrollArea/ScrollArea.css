@@ -32,6 +32,14 @@
     overscroll-behavior: contain;
   }
 
+  /* A table that scrolls sideways measures its visible width against this
+   * container (see the Table empty state). Only for tables: size containment
+   * would collapse a ScrollArea whose width comes from its content. */
+  .stratum-scroll-area:not([data-orientation='vertical'])
+    > .stratum-scroll-area__viewport:has(> .stratum-scroll-area__content > .stratum-table) {
+    container: stratum-scrollport / inline-size;
+  }
+
   .stratum-scroll-area[data-orientation='vertical'] > .stratum-scroll-area__viewport {
     position: relative; /* containing block — keeps abspos children (a11y labels) inside this scroller */
     overflow-x: hidden;

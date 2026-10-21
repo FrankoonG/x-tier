@@ -734,7 +734,7 @@ export function Peers() {
           * card's own title — two nested scroll boxes would put two tab stops
           * around one table. The sticky header still pins, because it pins to
           * the nearest scrollport and that is now the body's. */}
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table
             data={visible}
             columns={columns}

@@ -127,7 +127,7 @@ export function Flows() {
             <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading} onClick={() => void read.reload()}>{t('flows.refresh')}</Button>
           </Row>} />
         {page?.items.length || (read.pristine && read.loading)
-          ? <CardBody padding="none" scrollOrientation="both">
+          ? <CardBody padding="none" scroll scrollOrientation="both">
               <Table data={page?.items ?? []} columns={columns} rowKey={(flow) => `${flow.direction}:${flow.id}`} density="compact" stickyHeader
                 loading={read.pristine && read.loading} aria-label={t('flows.table')} />
             </CardBody>

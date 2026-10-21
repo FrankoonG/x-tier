@@ -507,7 +507,7 @@ export function Profiles() {
           headingLevel={2}
           title={t('profiles.stored')}
         />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table
             data={profiles ?? []}
             columns={columns}

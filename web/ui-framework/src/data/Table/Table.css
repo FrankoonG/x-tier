@@ -529,6 +529,19 @@
     text-align: center;
   }
 
+  /* In a horizontally scrolling table the empty cell spans every column, so
+   * its centred message sat mid-table and off a phone screen. Pin it to the
+   * visible scrollport instead; ScrollArea names that container. */
+  @container stratum-scrollport (min-width: 0) {
+    .stratum-table__empty-inner {
+      position: sticky;
+      inset-inline-start: 0;
+      box-sizing: border-box;
+      inline-size: 100cqi;
+      padding-inline: var(--stratum-space-6);
+    }
+  }
+
   /* -- Skeleton -------------------------------------------------------------
    * The sheen sweeps in one direction in both themes because the sheen token
    * is always the lighter of the pair. Duration is derived from the motion
