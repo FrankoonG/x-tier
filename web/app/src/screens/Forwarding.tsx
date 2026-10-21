@@ -8,6 +8,7 @@ import {
   forwardingMutations, getForwarding, getForwardingStatus, type ForwardIntent, type ForwardLease, type ForwardingResponse,
   type ForwardingStatusResponse,
 } from '../api/forwarding';
+import { useT } from '../i18n';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
@@ -29,6 +30,7 @@ function useNow(active: boolean) {
 }
 
 export function Forwarding() {
+  const { t } = useT();
   const { revision, revisionRead, epoch, refresh, local, daemon, daemonError } = useControl();
   const read = useDomainRead<ForwardingResponse>('forwarding', getForwarding, [revision, epoch]);
   const status = useDomainRead<ForwardingStatusResponse>('forwarding-status', getForwardingStatus, [revision, epoch]);
@@ -63,12 +65,12 @@ export function Forwarding() {
 
   const reviewState = (intent: ForwardIntent, enabled: boolean) => review({
     operation: forwardingMutations.state(intent.spec.id, enabled), expectedRevision: read.data!.revision,
-    title: `${enabled ? 'Enable' : 'Disable'} ${intent.spec.id}`, confirmLabel: enabled ? 'Enable' : 'Disable',
-    description: enabled ? 'The daemon verifies the signature before it opens the listener.' : 'The listener closes and its flows end.',
+    title: t(enabled ? 'net.enableTitle' : 'net.disableTitle', { name: intent.spec.id }), confirmLabel: t(enabled ? 'net.enable' : 'net.disable'),
+    description: t(enabled ? 'forwarding.enableDesc' : 'forwarding.disableDesc'),
   });
   const reviewRemove = (intent: ForwardIntent) => review({
     operation: forwardingMutations.remove(intent.spec.id), expectedRevision: read.data!.revision, destructive: true,
-    title: `Delete ${intent.spec.id}`, confirmLabel: 'Delete intent', description: 'The listener closes. The origin node must sign a new intent to restore it.',
+    title: t('net.deleteTitle', { name: intent.spec.id }), confirmLabel: t('forwarding.delete'), description: t('forwarding.deleteDesc'),
   });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -79,48 +81,49 @@ export function Forwarding() {
       const exists = intents?.some((intent) => intent.spec.id === value.id) ?? false;
       mutation.open({
         operation: forwardingMutations.put(value.id, value.intent, !exists), expectedRevision: editing.revision,
-        title: exists ? `Replace ${value.id}` : `Add ${value.id}`, confirmLabel: exists ? 'Replace intent' : 'Add intent',
-        description: `${specSummary(value.spec)}. Signed by ${shortNode(String(value.spec.origin ?? ''))}; the daemon checks the signature when it installs it.`,
+        title: exists ? t('forwarding.replaceTitle', { id: value.id }) : t('net.addTitle', { name: value.id }),
+        confirmLabel: t(exists ? 'forwarding.replaceConfirm' : 'forwarding.addConfirm'),
+        description: t('forwarding.reviewDesc', { summary: specSummary(value.spec), origin: shortNode(String(value.spec.origin ?? '')) }),
       });
       setFormError(null);
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'Check the intent.');
+      setFormError(error instanceof Error ? error.message : t('forwarding.checkIntent'));
     }
   };
 
   const leaseCell = (intent: ForwardIntent) => {
     if (!runtimeObserved) return <NotObserved failure={status.failure} />;
-    if (ownerUnavailable) return <NotObserved label="Owner unavailable" />;
+    if (ownerUnavailable) return <NotObserved label={t('forwarding.ownerUnavailable')} />;
     const lease: ForwardLease | undefined = leases.get(intent.spec.id);
     const failure = failures?.[intent.spec.id];
     if (lease) {
       return <Stack main={<StateBadge state={lease.state} />}
-        detail={lease.counters_available ? <>{lease.active_flows} flows · <ByteSize bytes={lease.bytes} base="decimal" size="sm" /></> : `${lease.active_flows} flows`} />;
+        detail={lease.counters_available ? <>{t('forwarding.flows', { count: lease.active_flows })} · <ByteSize bytes={lease.bytes} base="decimal" size="sm" /></> : t('forwarding.flows', { count: lease.active_flows })} />;
     }
     if (failure) return <StateBadge state="failed" note={failure.replaceAll('_', ' ')} />;
-    return <Muted>{intent.enabled ? 'No lease' : 'Off'}</Muted>;
+    return <Muted>{t(intent.enabled ? 'forwarding.noLease' : 'forwarding.off')}</Muted>;
   };
 
   const columns: TableColumn<ForwardIntent>[] = [
-    { key: 'intent', header: 'Intent', cell: (intent) => <Stack main={<strong>{intent.spec.id}</strong>}
-      detail={<Tooltip trigger={<span tabIndex={0}>from {shortNode(String(intent.spec.origin ?? ''))}</span>}>{String(intent.spec.origin ?? '')}</Tooltip>} /> },
-    { key: 'spec', header: 'Forwards', cell: (intent) => <Stack main={<Code variant="plain">{specSummary(intent.spec)}</Code>}
-      detail={intent.spec.target_node ? `to ${shortNode(String(intent.spec.target_node))}` : undefined} /> },
-    { key: 'expires', header: 'Expires', width: 150, cell: (intent) => {
+    { key: 'intent', header: t('forwarding.col.intent'), cell: (intent) => <Stack main={<strong>{intent.spec.id}</strong>}
+      detail={<Tooltip trigger={<span tabIndex={0}>{t('forwarding.from', { node: shortNode(String(intent.spec.origin ?? '')) })}</span>}>{String(intent.spec.origin ?? '')}</Tooltip>} /> },
+    { key: 'spec', header: t('forwarding.col.forwards'), cell: (intent) => <Stack main={<Code variant="plain">{specSummary(intent.spec)}</Code>}
+      detail={intent.spec.target_node ? t('forwarding.to', { node: shortNode(String(intent.spec.target_node)) }) : undefined} /> },
+    { key: 'expires', header: t('net.expires'), width: 150, cell: (intent) => {
       const at = Date.parse(String(intent.spec.expires_at ?? ''));
-      if (!Number.isFinite(at)) return <Muted>Unknown</Muted>;
+      if (!Number.isFinite(at)) return <Muted>{t('net.unknown')}</Muted>;
       return at <= Date.now()
-        ? <Tooltip trigger={<Badge size="sm" variant="danger" tabIndex={0}>Expired</Badge>}><Timestamp value={at} size="sm" /></Tooltip>
+        ? <Tooltip trigger={<Badge size="sm" variant="danger" tabIndex={0}>{t('net.expired')}</Badge>}><Timestamp value={at} size="sm" /></Tooltip>
         : <Timestamp value={at} display="relative" size="sm" />;
     } },
-    { key: 'lease', header: 'Lease', width: 170, cell: leaseCell },
-    { key: 'enabled', header: 'Enabled', width: 90, cell: (intent) => <Switch checked={intent.enabled} aria-label={`Enable ${intent.spec.id}`}
+    { key: 'lease', header: t('forwarding.col.lease'), width: 170, cell: leaseCell },
+    { key: 'enabled', header: t('net.enabled'), width: 90, cell: (intent) => <Switch checked={intent.enabled} aria-label={t('net.enableAria', { name: intent.spec.id })}
       disabled={!current} onCheckedChange={(enabled) => reviewState(intent, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: 'Intent actions', width: 58, align: 'end', cell: (intent) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={`Actions for ${intent.spec.id}`} />}>
-        <MenuItem disabled={!current} onSelect={openEditor}>Replace with a new signed intent</MenuItem>
+    { key: 'actions', header: '', headerLabel: t('forwarding.actions'), width: 58, align: 'end', cell: (intent) => (
+      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: intent.spec.id })} />}>
+        <MenuItem disabled={!current} onSelect={openEditor}>{t('forwarding.replace')}</MenuItem>
         <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(intent)}>Delete intent</MenuItem>
+        <MenuItem disabled={!current} onSelect={() => reviewRemove(intent)}>{t('forwarding.delete')}</MenuItem>
       </Menu>
     ) },
   ];
@@ -130,55 +133,55 @@ export function Forwarding() {
   const replaces = value ? intents?.some((intent) => intent.spec.id === value.id) : false;
 
   return (
-    <Screen header={<PageHeader title="Forwarding" description="Ports this node forwards on behalf of other nodes."
-      meta={intents ? <Badge size="sm">{total} {total === 1 ? 'intent' : 'intents'}</Badge> : <Badge variant="unknown" size="sm">Not read</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={openEditor}>Add intent</Button>} />}>
-      {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>Try again</Button>} />}
+    <Screen header={<PageHeader title={t('nav.forwarding')} description={t('forwarding.description')}
+      meta={intents ? <Badge size="sm">{total === 1 ? t('forwarding.countOne') : t('forwarding.count', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
+      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={openEditor}>{t('forwarding.add')}</Button>} />}>
+      {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
 
       <Card variant="outlined" padding="none">
-        <CardHeader title="Intents" headingLevel={2} padding="sm" description={<Observed at={status.data?.observed_at} fallback="Leases are read from the running daemon." />}
+        <CardHeader title={t('forwarding.intents')} headingLevel={2} padding="sm" description={<Observed at={status.data?.observed_at} fallback={t('forwarding.leasesFallback')} />}
           actions={<Row gap="var(--stratum-space-6)" wrap={false}>
-            <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what="leases" />
+            <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('forwarding.liveWhat')} />
             <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading || status.loading}
-              onClick={() => { void read.reload(); void status.reload(); void refresh(); }}>Refresh</Button>
+              onClick={() => { void read.reload(); void status.reload(); void refresh(); }}>{t('shell.refresh')}</Button>
           </Row>} />
         <CardBody padding="none" scrollOrientation="both">
           <Table data={intents ?? []} columns={columns} rowKey={(intent) => intent.spec.id} density="default" stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption="Forwarding intents"
-            emptyState={<EmptyState headingLevel={3} title={intents === null ? 'Intents not read' : 'No forwarding intents'}
-              description={intents === null ? 'The intent list is unknown.' : 'An origin node signs an intent; paste it here to forward for it.'}
-              actions={intents !== null && !intents.length ? <Button variant="primary" disabled={!current} onClick={openEditor}>Add intent</Button> : undefined} />} />
+            loading={read.pristine && read.loading} captionHidden caption={t('forwarding.caption')}
+            emptyState={<EmptyState headingLevel={3} title={t(intents === null ? 'forwarding.notReadTitle' : 'forwarding.emptyTitle')}
+              description={t(intents === null ? 'net.listUnknown' : 'forwarding.emptyBody')}
+              actions={intents !== null && !intents.length ? <Button variant="primary" disabled={!current} onClick={openEditor}>{t('forwarding.add')}</Button> : undefined} />} />
         </CardBody>
       </Card>
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
-        title="Add signed intent"
+        title={t('forwarding.drawerTitle')}
         footer={<div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
           {formError && <InlineMessage variant="danger" role="alert">{formError}</InlineMessage>}
-          <FormActions><Button type="button" variant="subtle" onClick={closeEditor}>Cancel</Button>
-          <Button type="submit" form="forward-editor" variant="primary" disabled={!editorCurrent || !value}>Review change</Button></FormActions>
+          <FormActions><Button type="button" variant="subtle" onClick={closeEditor}>{t('net.cancel')}</Button>
+          <Button type="submit" form="forward-editor" variant="primary" disabled={!editorCurrent || !value}>{t('net.reviewChange')}</Button></FormActions>
         </div>}>
         {editing && <form id="forward-editor" onSubmit={submit} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
-          {!editorCurrent && <InlineMessage variant="warning">The intents changed. Close and reopen the editor.</InlineMessage>}
-          <InlineMessage variant="info">Intents are signed by the origin node and expire within a minute. Paste and apply right away.</InlineMessage>
-          <Field label="Signed intent" required description="The JSON document from the origin node, unchanged." error={parsed.error ?? undefined}>
-            <Textarea value={editing.text} monospace rows={12} fullWidth spellCheck={false} aria-label="Signed intent"
+          {!editorCurrent && <InlineMessage variant="warning">{t('forwarding.changed')}</InlineMessage>}
+          <InlineMessage variant="info">{t('forwarding.hint')}</InlineMessage>
+          <Field label={t('forwarding.field')} required description={t('forwarding.fieldDesc')} error={parsed.error ?? undefined}>
+            <Textarea value={editing.text} monospace rows={12} fullWidth spellCheck={false} aria-label={t('forwarding.field')}
               placeholder={'{"enabled": true, "spec": {…}, "manifest": {…}}'}
               onChange={(event) => { setEditing({ ...editing, text: event.currentTarget.value }); setFormError(null); }} />
           </Field>
           {value && (
             <div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
-              <StateMatrix layout="stack" size="sm" label="Intent contents" dimensions={[
-                { key: 'id', label: 'ID', value: <Row gap="var(--stratum-space-3)" wrap={false}><Code variant="plain">{value.id}</Code>{replaces && <Badge size="xs" variant="warning">Replaces saved</Badge>}</Row> },
-                { key: 'forward', label: 'Forwards', value: specSummary(value.spec) },
-                { key: 'origin', label: 'Origin', value: <Code variant="plain">{String(value.spec.origin ?? '')}</Code> },
-                { key: 'target', label: 'Target node', value: value.spec.target_node ? <Code variant="plain">{String(value.spec.target_node)}</Code> : null },
-                { key: 'enabled', label: 'Enabled', value: value.enabled ? 'Yes' : 'No' },
-                { key: 'expires', label: 'Expires', status: value.expiresIn !== null && value.expiresIn <= 10 ? 'failed' : undefined,
-                  value: value.expiresIn === null ? null : value.expiresIn > 0 ? `in ${value.expiresIn} s` : 'Expired' },
+              <StateMatrix layout="stack" size="sm" label={t('forwarding.contents')} dimensions={[
+                { key: 'id', label: t('net.id'), value: <Row gap="var(--stratum-space-3)" wrap={false}><Code variant="plain">{value.id}</Code>{replaces && <Badge size="xs" variant="warning">{t('forwarding.replacesSaved')}</Badge>}</Row> },
+                { key: 'forward', label: t('forwarding.col.forwards'), value: specSummary(value.spec) },
+                { key: 'origin', label: t('forwarding.origin'), value: <Code variant="plain">{String(value.spec.origin ?? '')}</Code> },
+                { key: 'target', label: t('forwarding.targetNode'), value: value.spec.target_node ? <Code variant="plain">{String(value.spec.target_node)}</Code> : null },
+                { key: 'enabled', label: t('net.enabled'), value: t(value.enabled ? 'net.yes' : 'net.no') },
+                { key: 'expires', label: t('net.expires'), status: value.expiresIn !== null && value.expiresIn <= 10 ? 'failed' : undefined,
+                  value: value.expiresIn === null ? null : value.expiresIn > 0 ? t('net.inSeconds', { count: value.expiresIn }) : t('net.expired') },
               ]} />
               {value.problems.map((problem) => <InlineMessage key={problem} variant="warning">{problem}</InlineMessage>)}
-              <Small>The signature is checked by the daemon, not by the panel.</Small>
+              <Small>{t('forwarding.signatureNote')}</Small>
             </div>
           )}
         </form>}

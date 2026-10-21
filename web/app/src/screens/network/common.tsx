@@ -6,20 +6,22 @@ import { useEffect, type ReactNode } from 'react';
 import { Badge, Row, Switch, Timestamp, Tooltip } from '@stratum/ui';
 import type { BadgeVariant } from '@stratum/ui';
 import type { FailureView } from '../../api/errors';
+import { useT, type MessageKey } from '../../i18n';
 
 export const LIVE_INTERVAL_MS = 5000;
 
 /** Why a runtime reading is missing, in the operator's words. */
-export function absenceLabel(failure: FailureView | null | undefined): string {
-  if (!failure) return 'Not observed';
-  if (failure.code.endsWith('.runtime_required')) return 'Daemon not running';
-  if (failure.code === 'control.unreachable') return 'Daemon unreachable';
-  return 'Not observed';
+export function absenceKey(failure: FailureView | null | undefined): MessageKey {
+  if (!failure) return 'net.notObserved';
+  if (failure.code.endsWith('.runtime_required')) return 'net.daemonNotRunning';
+  if (failure.code === 'control.unreachable') return 'net.daemonUnreachable';
+  return 'net.notObserved';
 }
 
 /** The badge for a runtime reading that is not available. */
 export function NotObserved({ failure, label }: { failure?: FailureView | null; label?: string }) {
-  const text = label ?? absenceLabel(failure);
+  const { t } = useT();
+  const text = label ?? t(absenceKey(failure));
   if (!failure) return <Badge size="sm" variant="unknown">{text}</Badge>;
   return (
     <Tooltip trigger={<Badge size="sm" variant="unknown" tabIndex={0}>{text}</Badge>}>
@@ -40,16 +42,18 @@ export function useLive(live: boolean, reload: () => Promise<void>, intervalMs =
 export function LiveSwitch({ live, onChange, disabled, what }: {
   live: boolean; onChange: (live: boolean) => void; disabled?: boolean; what: string;
 }) {
+  const { t } = useT();
   return (
     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-4)', fontSize: 'var(--stratum-text-sm)' }}>
-      <Switch checked={live} onCheckedChange={onChange} disabled={disabled} aria-label={`Refresh ${what} every 5 seconds`} /> Live
+      <Switch checked={live} onCheckedChange={onChange} disabled={disabled} aria-label={t('net.liveAria', { what })} /> {t('net.live')}
     </label>
   );
 }
 
 /** "Observed 4 s ago", or why there is no observation. */
-export function Observed({ at, fallback = 'Read from the running daemon.' }: { at?: string | null; fallback?: ReactNode }) {
-  return at ? <>Observed <Timestamp value={at} display="relative" size="sm" /></> : <>{fallback}</>;
+export function Observed({ at, fallback }: { at?: string | null; fallback?: ReactNode }) {
+  const { t } = useT();
+  return at ? <>{t('net.observed')} <Timestamp value={at} display="relative" size="sm" /></> : <>{fallback ?? t('net.readFromDaemon')}</>;
 }
 
 /** Runtime state words the daemon reports, mapped to a badge colour. Unknown words stay neutral. */
@@ -69,9 +73,19 @@ export function stateVariant(state: string | undefined): BadgeVariant {
 }
 
 export function StateBadge({ state, note }: { state: string; note?: string }) {
-  const badge = <Badge size="sm" variant={stateVariant(state)} tabIndex={note ? 0 : undefined}>{state.replaceAll('_', ' ')}</Badge>;
+  const { t } = useT();
+  const key = `state.${state}` as MessageKey;
+  const label = (STATE_KEYS as readonly string[]).includes(key) ? t(key) : state.replaceAll('_', ' ');
+  const badge = <Badge size="sm" variant={stateVariant(state)} tabIndex={note ? 0 : undefined}>{label}</Badge>;
   return note ? <Tooltip trigger={badge}>{note}</Tooltip> : badge;
 }
+
+/** Daemon state words with a translation; anything else is shown as the daemon wrote it. */
+const STATE_KEYS = [
+  'state.running', 'state.active', 'state.failed', 'state.disabled', 'state.unavailable', 'state.uncertain', 'state.preparing',
+  'state.recovery_required', 'state.expired', 'state.removed', 'state.pending', 'state.completed', 'state.canceled',
+  'state.consumed', 'state.revoked', 'state.ready', 'state.paused', 'state.closed', 'state.applied', 'state.stopped',
+] as const;
 
 export function Muted({ children }: { children: ReactNode }) {
   return <span style={{ color: 'var(--stratum-text-muted)' }}>{children}</span>;

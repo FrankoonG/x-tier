@@ -7,10 +7,18 @@ import type { VPNProtocol, VPNService } from '../../api/vpn';
 import type { PublicUser } from '../../api/users';
 import type { InboundConfig } from '../../api/types';
 import type { CertificateInfo } from '../../api/certificates';
+import { useT, type MessageKey } from '../../i18n';
 import {
-  CREDENTIAL_LABEL, PROTOCOL_LABEL, attachableInbounds, credentialState, isIPsec, pskSaved, suggestAddress, withProtocol,
-  type VPNDraft,
+  PROTOCOL_LABEL, attachableInbounds, credentialState, isIPsec, pskSaved, suggestAddress, withProtocol, type VPNDraft,
 } from './vpnDraft';
+
+/** The name of the user credential a protocol logs in with. */
+export const CREDENTIAL_KEY: Record<VPNProtocol, MessageKey> = {
+  l2tp: 'vpn.cred.password',
+  ikev2: 'vpn.cred.password',
+  wireguard: 'vpn.cred.wireguard',
+  tun: 'vpn.cred.tun',
+};
 
 interface Props {
   existing: VPNService | null;
@@ -26,11 +34,12 @@ interface Props {
 const PROTOCOLS: VPNProtocol[] = ['l2tp', 'ikev2', 'wireguard', 'tun'];
 
 export function VPNEditor({ existing, draft, onChange, users, inbounds, certificates, takenIds, onSetCredential }: Props) {
+  const { t } = useT();
   const set = <K extends keyof VPNDraft>(key: K, value: VPNDraft[K]) => onChange({ ...draft, [key]: value });
   const ipsec = isIPsec(draft.protocol);
   const attachable = attachableInbounds(draft.protocol, inbounds);
   const inboundOptions: SelectOption[] = attachable.map((inbound) => ({
-    value: inbound.id!, label: inbound.name || inbound.id!, description: `${inbound.id} · ${inbound.listen || 'no listener'}`,
+    value: inbound.id!, label: inbound.name || inbound.id!, description: `${inbound.id} · ${inbound.listen || '—'}`,
     disabled: takenIds.includes(inbound.id!),
   }));
   const certificateOptions: SelectOption[] = (certificates ?? []).filter((cert) => cert.has_private_key).map((cert) => ({
@@ -46,83 +55,83 @@ export function VPNEditor({ existing, draft, onChange, users, inbounds, certific
 
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-10)' }}>
-      <Fieldset legend="Service">
+      <Fieldset legend={t('vpn.f.service')}>
         <div style={{ display: 'grid', gap: 'var(--stratum-space-7)' }}>
-          <Field label="Protocol">
-            <SegmentedControl label="Protocol" size="sm" value={draft.protocol} onValueChange={(value) => onChange(withProtocol(draft, value as VPNProtocol))}
+          <Field label={t('vpn.protocol')}>
+            <SegmentedControl label={t('vpn.protocol')} size="sm" value={draft.protocol} onValueChange={(value) => onChange(withProtocol(draft, value as VPNProtocol))}
               items={PROTOCOLS.map((protocol) => ({ value: protocol, children: PROTOCOL_LABEL[protocol] }))} />
           </Field>
           {ipsec ? (
-            <Field label="ID" required={!existing} description={existing ? 'Fixed after creation.' : 'Also the inbound ID users are assigned to.'}>
+            <Field label={t('net.id')} required={!existing} description={t(existing ? 'net.fixedAfterCreate' : 'vpn.f.idDesc')}>
               <Input value={draft.id} disabled={!!existing} autoComplete="off" spellCheck={false} fullWidth
                 onChange={(event) => set('id', event.currentTarget.value)} />
             </Field>
           ) : (
-            <Field label="Native inbound" required description="The service uses the user inbound with this ID.">
+            <Field label={t('vpn.f.native')} required description={t('vpn.f.nativeDesc')}>
               {existing
                 ? <Input value={draft.id} disabled fullWidth />
                 : attachable.length
-                  ? <Select options={inboundOptions} value={draft.id || null} placeholder="Choose an inbound…" aria-label="Native inbound" fullWidth
+                  ? <Select options={inboundOptions} value={draft.id || null} placeholder={t('net.chooseInbound')} aria-label={t('vpn.f.native')} fullWidth
                       onChange={(value) => set('id', value ?? '')} />
-                  : <InlineMessage variant="info">No native {PROTOCOL_LABEL[draft.protocol]} user inbound exists. Add one on the Inbounds page first.</InlineMessage>}
+                  : <InlineMessage variant="info">{t('vpn.f.noNative', { protocol: PROTOCOL_LABEL[draft.protocol] })}</InlineMessage>}
             </Field>
           )}
-          <Field label="Enabled" orientation="horizontal">
-            <Switch checked={draft.enabled} aria-label="Service enabled" onCheckedChange={(enabled) => set('enabled', enabled)} />
+          <Field label={t('net.enabled')} orientation="horizontal">
+            <Switch checked={draft.enabled} aria-label={t('net.enabled')} onCheckedChange={(enabled) => set('enabled', enabled)} />
           </Field>
         </div>
       </Fieldset>
 
       {ipsec && (
-        <Fieldset legend="Network">
+        <Fieldset legend={t('vpn.f.network')}>
           <FormGrid columns={2}>
-            <Field label="Listen" required description="IPv4 address on this host.">
+            <Field label={t('vpn.col.listen')} required description={t('vpn.f.listenDesc')}>
               <Input value={draft.listen} placeholder="203.0.113.10" spellCheck={false} fullWidth onChange={(event) => set('listen', event.currentTarget.value)} />
             </Field>
-            <Field label="Client pool" required description="Gateway address and prefix.">
+            <Field label={t('vpn.f.pool')} required description={t('vpn.f.poolDesc')}>
               <Input value={draft.pool} placeholder="10.10.0.1/24" spellCheck={false} fullWidth onChange={(event) => set('pool', event.currentTarget.value)} />
             </Field>
-            <Field label="MTU" optional description="576–9000. Empty uses the default.">
+            <Field label={t('vpn.f.mtu')} optional description={t('vpn.f.mtuDesc')}>
               <Input value={draft.mtu} inputMode="numeric" placeholder={draft.protocol === 'l2tp' ? '1280' : '1400'} fullWidth
                 onChange={(event) => set('mtu', event.currentTarget.value)} />
             </Field>
-            <Field label="DNS servers" optional description="Up to two IPv4 addresses.">
-              <TagInput value={draft.dns} onChange={(tokens) => set('dns', tokens)} max={2} aria-label="DNS servers" placeholder="Add…" />
+            <Field label={t('vpn.f.dns')} optional description={t('vpn.f.dnsDesc')}>
+              <TagInput value={draft.dns} onChange={(tokens) => set('dns', tokens)} max={2} aria-label={t('vpn.f.dns')} placeholder={t('vpn.f.addPlaceholder')} />
             </Field>
           </FormGrid>
         </Fieldset>
       )}
 
       {ipsec && (
-        <Fieldset legend="Authentication">
+        <Fieldset legend={t('vpn.f.auth')}>
           <div style={{ display: 'grid', gap: 'var(--stratum-space-7)' }}>
-            <Field label="Local ID" required description="The identity this server presents.">
+            <Field label={t('vpn.f.localId')} required description={t('vpn.f.localIdDesc')}>
               <Input value={draft.localId} placeholder="vpn.example.com" spellCheck={false} fullWidth onChange={(event) => set('localId', event.currentTarget.value)} />
             </Field>
             {draft.protocol === 'l2tp' ? (
-              <Field label={<Row gap="var(--stratum-space-4)" wrap={false}><span>Pre-shared key</span>
-                {saved ? <Badge size="xs" variant="success">Saved</Badge> : <Badge size="xs" variant="warning">Required</Badge>}</Row>}
-                description={saved ? 'Leave empty to keep the saved key.' : 'Shared by every client of this service.'}>
-                <PasswordInput value={draft.psk} autoComplete="new-password" fullWidth placeholder={saved ? 'Unchanged' : undefined}
+              <Field label={<Row gap="var(--stratum-space-4)" wrap={false}><span>{t('vpn.f.psk')}</span>
+                {saved ? <Badge size="xs" variant="success">{t('net.saved')}</Badge> : <Badge size="xs" variant="warning">{t('net.required')}</Badge>}</Row>}
+                description={t(saved ? 'vpn.f.pskKeep' : 'vpn.f.pskDesc')}>
+                <PasswordInput value={draft.psk} autoComplete="new-password" fullWidth placeholder={saved ? t('vpn.f.unchanged') : undefined}
                   generate revealOnGenerate onChange={(event) => set('psk', event.currentTarget.value)} />
               </Field>
             ) : (
               <>
-                <Field label="Method">
-                  <SegmentedControl label="Authentication method" size="sm" value={draft.auth} onValueChange={(value) => set('auth', value as VPNDraft['auth'])}
-                    items={[{ value: 'eap-mschapv2', children: 'Certificate + password' }, { value: 'psk', children: 'Per-user key' }]} />
+                <Field label={t('vpn.f.method')}>
+                  <SegmentedControl label={t('vpn.f.method')} size="sm" value={draft.auth} onValueChange={(value) => set('auth', value as VPNDraft['auth'])}
+                    items={[{ value: 'eap-mschapv2', children: t('vpn.f.methodCert') }, { value: 'psk', children: t('vpn.f.methodPsk') }]} />
                 </Field>
                 {draft.auth === 'eap-mschapv2' ? (
-                  <Field label="Server certificate" required description="Needs its private key.">
+                  <Field label={t('vpn.f.cert')} required description={t('vpn.f.certDesc')}>
                     {certificates === null
-                      ? <InlineMessage variant="warning">Certificates were not read.</InlineMessage>
+                      ? <InlineMessage variant="warning">{t('vpn.f.certNotRead')}</InlineMessage>
                       : certificateOptions.length
-                        ? <Select options={certificateOptions} value={draft.certificateId || null} placeholder="Choose a certificate…" aria-label="Server certificate" fullWidth
+                        ? <Select options={certificateOptions} value={draft.certificateId || null} placeholder={t('vpn.f.chooseCert')} aria-label={t('vpn.f.cert')} fullWidth
                             onChange={(value) => set('certificateId', value ?? '')} />
-                        : <InlineMessage variant="info">No certificate with a private key. Add one on the Certificates page.</InlineMessage>}
+                        : <InlineMessage variant="info">{t('vpn.f.noCert')}</InlineMessage>}
                   </Field>
                 ) : (
-                  <InlineMessage variant="info">Each user's IKEv2 password is used as their key.</InlineMessage>
+                  <InlineMessage variant="info">{t('vpn.f.pskPerUser')}</InlineMessage>
                 )}
               </>
             )}
@@ -130,28 +139,31 @@ export function VPNEditor({ existing, draft, onChange, users, inbounds, certific
         </Fieldset>
       )}
 
-      <Fieldset legend="Users">
+      <Fieldset legend={t('vpn.col.users')}>
         <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
-          {draft.users.length === 0 && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>No users yet.</span>}
+          {draft.users.length === 0 && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>{t('vpn.f.noUsers')}</span>}
           {draft.users.map((row, index) => {
             const user = users.find((item) => item.id === row.userId);
             const state = row.userId ? credentialState(user, draft.protocol) : null;
+            const n = index + 1;
             return (
               <div key={index} style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(8rem, 1fr) minmax(8rem, 1.4fr) auto', gap: 'var(--stratum-space-4)', alignItems: 'center' }}>
-                  <Select size="sm" options={userOptions} value={row.userId || null} placeholder="User…" aria-label={`User ${index + 1}`} fullWidth
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(7rem, 1fr) minmax(7rem, 1.4fr) auto', gap: 'var(--stratum-space-4)', alignItems: 'center' }}>
+                  <Select size="sm" options={userOptions} value={row.userId || null} placeholder={t('vpn.f.userPlaceholder')} aria-label={t('vpn.f.userAria', { n })} fullWidth
                     onChange={(value) => setRow(index, { userId: value ?? '' })} />
-                  <Input size="sm" value={row.addresses} spellCheck={false} fullWidth aria-label={`Addresses for user ${index + 1}`}
+                  <Input size="sm" value={row.addresses} spellCheck={false} fullWidth aria-label={t('vpn.f.addressAria', { n })}
                     placeholder={ipsec ? '10.10.0.2' : '10.8.0.2/32'} onChange={(event) => setRow(index, { addresses: event.currentTarget.value })} />
-                  <Button type="button" size="sm" variant="ghost" iconOnly icon={<IconTrash />} aria-label={`Remove user ${index + 1}`}
+                  <Button type="button" size="sm" variant="ghost" iconOnly icon={<IconTrash />} aria-label={t('vpn.f.removeAria', { n })}
                     onClick={() => set('users', draft.users.filter((_, at) => at !== index))} />
                 </div>
                 {state && state !== 'saved' && (
                   <Row gap="var(--stratum-space-4)">
                     <Badge size="xs" variant={state === 'disabled' ? 'neutral' : 'warning'}>
-                      {state === 'disabled' ? `${PROTOCOL_LABEL[draft.protocol]} login off` : `No ${CREDENTIAL_LABEL[draft.protocol].toLowerCase()}`}
+                      {state === 'disabled'
+                        ? t('vpn.f.loginOff', { protocol: PROTOCOL_LABEL[draft.protocol] })
+                        : t('vpn.f.noCredential', { credential: t(CREDENTIAL_KEY[draft.protocol]).toLowerCase() })}
                     </Badge>
-                    <Button type="button" size="xs" variant="ghost" onClick={() => onSetCredential(row.userId)}>Set credential</Button>
+                    <Button type="button" size="xs" variant="ghost" onClick={() => onSetCredential(row.userId)}>{t('vpn.setCredential')}</Button>
                   </Row>
                 )}
               </div>
@@ -159,9 +171,9 @@ export function VPNEditor({ existing, draft, onChange, users, inbounds, certific
           })}
           <Row gap="var(--stratum-space-4)">
             <Button type="button" size="sm" variant="default" icon={<IconPlus />} disabled={draft.protocol === 'tun' && draft.users.length >= 1 || !users.length}
-              onClick={addRow}>Add user</Button>
+              onClick={addRow}>{t('vpn.f.addUser')}</Button>
             <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>
-              {ipsec ? 'One address from the pool per user.' : draft.protocol === 'wireguard' ? 'Allowed source networks per user.' : 'One dedicated user.'}
+              {t(ipsec ? 'vpn.f.hintIpsec' : draft.protocol === 'wireguard' ? 'vpn.f.hintWireguard' : 'vpn.f.hintTun')}
             </span>
           </Row>
         </div>

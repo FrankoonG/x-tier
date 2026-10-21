@@ -14,14 +14,15 @@ import { getInbounds } from '../api/control';
 import type { InboundsResponse } from '../api/types';
 import { getCertificates, type CertificateInventory } from '../api/certificates';
 import { describeFailure, type FailureView } from '../api/errors';
+import { useT } from '../i18n';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
-import { VPNEditor } from './vpn/VPNEditor';
+import { CREDENTIAL_KEY, VPNEditor } from './vpn/VPNEditor';
 import {
-  CREDENTIAL_LABEL, PROTOCOL_LABEL, buildVPNInput, credentialProblem, credentialState, isIPsec, newVPNDraft, userWithCredential,
+  PROTOCOL_LABEL, buildVPNInput, credentialProblem, credentialState, isIPsec, newVPNDraft, userWithCredential,
   type CredentialDraft, type VPNDraft,
 } from './vpn/vpnDraft';
 import { LiveSwitch, Muted, NotObserved, Observed, Small, StateBadge, Stack, useLive } from './network/common';
@@ -33,6 +34,7 @@ type StatusEntry = { data: VPNStatusResponse | null; failure: FailureView | null
 const PROTOCOLS: VPNProtocol[] = ['l2tp', 'ikev2', 'wireguard', 'tun'];
 
 export function VPN() {
+  const { t } = useT();
   const { revision, revisionRead, epoch, refresh, daemon, daemonError } = useControl();
   const read = useDomainRead<VPNResponse>('vpn', getVPN, [revision, epoch]);
   const users = useDomainRead<UsersResponse>('vpn-users', getUsers, [revision, epoch]);
@@ -82,13 +84,13 @@ export function VPN() {
 
   const reviewState = (service: VPNService, enabled: boolean) => review({
     operation: vpnMutations.state(service.id, enabled), expectedRevision: read.data!.revision,
-    title: `${enabled ? 'Enable' : 'Disable'} ${service.id}`, confirmLabel: enabled ? 'Enable' : 'Disable',
-    description: enabled ? 'The daemon starts the service.' : 'The service stops and its sessions end.',
+    title: t(enabled ? 'net.enableTitle' : 'net.disableTitle', { name: service.id }), confirmLabel: t(enabled ? 'net.enable' : 'net.disable'),
+    description: t(enabled ? 'vpn.enableDesc' : 'vpn.disableDesc'),
   });
   const reviewRemove = (service: VPNService) => review({
     operation: vpnMutations.remove(service.id), expectedRevision: read.data!.revision, destructive: true,
-    title: `Delete ${service.id}`, confirmLabel: 'Delete service',
-    description: service.users.length ? 'Remove its users first; the daemon refuses to delete a service in use.' : 'The service is removed.',
+    title: t('net.deleteTitle', { name: service.id }), confirmLabel: t('vpn.delete'),
+    description: t(service.users.length ? 'vpn.deleteInUse' : 'vpn.deleteDesc'),
   });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -98,17 +100,17 @@ export function VPN() {
       const input = buildVPNInput(editing.draft, editing.existing, {
         users: userList, inbounds: inboundList, certificateIds: (certificates.data?.certificates ?? []).map((cert) => cert.id),
       });
-      if (!editing.existing && services?.some((service) => service.id === input.id)) throw new Error('That service ID already exists.');
+      if (!editing.existing && services?.some((service) => service.id === input.id)) throw new Error(t('vpn.idExists'));
       afterApply.current = 'editor';
       mutation.open({
         operation: vpnMutations.put(input, !editing.existing), expectedRevision: editing.revision,
-        title: editing.existing ? `Update ${input.id}` : `Add ${input.id}`,
-        confirmLabel: editing.existing ? 'Apply changes' : 'Add service',
-        description: input.users.length ? `Assigns ${input.users.length} ${input.users.length === 1 ? 'user' : 'users'} to this service.` : 'No users are assigned yet.',
+        title: t(editing.existing ? 'net.updateTitle' : 'net.addTitle', { name: input.id }),
+        confirmLabel: t(editing.existing ? 'net.applyChanges' : 'vpn.addConfirm'),
+        description: input.users.length ? t('vpn.assignsUsers', { count: input.users.length }) : t('vpn.assignsNone'),
       });
       setFormError(null);
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'Check the service fields.');
+      setFormError(error instanceof Error ? error.message : t('vpn.checkFields'));
     }
   };
 
@@ -122,29 +124,29 @@ export function VPN() {
     if (!credential || !users.data) return;
     try {
       const user = userList.find((item) => item.id === credential.draft.userId);
-      if (!user) throw new Error('Choose a user.');
+      if (!user) throw new Error(t('vpn.chooseUserFirst'));
       const input = userWithCredential(user, credential.draft);
       afterApply.current = 'credential';
       mutation.open({
         operation: userMutations.put(input, false), expectedRevision: credential.revision,
-        title: `Set ${PROTOCOL_LABEL[credential.draft.protocol]} credential for ${user.username}`, confirmLabel: 'Save credential',
-        description: 'Other saved credentials of this user are kept.',
+        title: t('vpn.credentialTitle', { protocol: PROTOCOL_LABEL[credential.draft.protocol], user: user.username }),
+        confirmLabel: t('vpn.saveCredential'), description: t('vpn.credentialKept'),
       });
       setCredentialError(null);
     } catch (error) {
-      setCredentialError(error instanceof Error ? error.message : 'Check the credential.');
+      setCredentialError(error instanceof Error ? error.message : t('vpn.checkCredential'));
     }
   };
 
   const statusOf = (id: string) => statuses.data?.get(id) ?? null;
   const columns: TableColumn<VPNService>[] = [
-    { key: 'service', header: 'Service', cell: (service) => <Stack main={<strong>{service.id}</strong>} detail={PROTOCOL_LABEL[service.protocol]} /> },
-    { key: 'listen', header: 'Listen', cell: (service) => isIPsec(service.protocol)
+    { key: 'service', header: t('vpn.col.service'), cell: (service) => <Stack main={<strong>{service.id}</strong>} detail={PROTOCOL_LABEL[service.protocol]} /> },
+    { key: 'listen', header: t('vpn.col.listen'), cell: (service) => isIPsec(service.protocol)
       ? <Code variant="plain">{service.listen}</Code>
-      : <Muted>Inbound {service.id}</Muted> },
-    { key: 'pool', header: 'Pool', width: 150, cell: (service) => service.pool ? <Code variant="plain">{service.pool}</Code> : <Muted>—</Muted> },
-    { key: 'users', header: 'Users', width: 80, align: 'end', cell: (service) => service.users.length },
-    { key: 'runtime', header: 'Runtime', width: 170, cell: (service) => {
+      : <Muted>{t('vpn.inboundRef', { id: service.id })}</Muted> },
+    { key: 'pool', header: t('vpn.col.pool'), width: 150, cell: (service) => service.pool ? <Code variant="plain">{service.pool}</Code> : <Muted>—</Muted> },
+    { key: 'users', header: t('vpn.col.users'), width: 80, align: 'end', cell: (service) => service.users.length },
+    { key: 'runtime', header: t('vpn.col.runtime'), width: 180, cell: (service) => {
       const entry = statusOf(service.id);
       if (!entry) return statuses.loading ? <Spinner size="sm" /> : <NotObserved />;
       if (!entry.data) return <NotObserved failure={entry.failure} />;
@@ -152,17 +154,17 @@ export function VPN() {
       const count = status.sessions?.length ?? status.application_flows?.length;
       return <Row gap="var(--stratum-space-3)" wrap={false}>
         <StateBadge state={status.state} note={status.failure} />
-        {count !== undefined && <Small>{count} {status.sessions ? 'sessions' : 'flows'}</Small>}
+        {count !== undefined && <Small>{t(status.sessions ? 'vpn.sessionCount' : 'vpn.flowCount', { count })}</Small>}
       </Row>;
     } },
-    { key: 'enabled', header: 'Enabled', width: 90, cell: (service) => <Switch checked={service.enabled} aria-label={`Enable ${service.id}`}
+    { key: 'enabled', header: t('net.enabled'), width: 90, cell: (service) => <Switch checked={service.enabled} aria-label={t('net.enableAria', { name: service.id })}
       disabled={!current} onCheckedChange={(enabled) => reviewState(service, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: 'Service actions', width: 58, align: 'end', cell: (service) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={`Actions for ${service.id}`} />}>
-        <MenuItem disabled={!current} onSelect={() => openEditor(service)}>Edit service</MenuItem>
-        <MenuItem onSelect={() => setInspecting(service.id)}>Status and sessions</MenuItem>
+    { key: 'actions', header: '', headerLabel: t('vpn.actions'), width: 58, align: 'end', cell: (service) => (
+      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: service.id })} />}>
+        <MenuItem disabled={!current} onSelect={() => openEditor(service)}>{t('vpn.edit')}</MenuItem>
+        <MenuItem onSelect={() => setInspecting(service.id)}>{t('vpn.statusAction')}</MenuItem>
         <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(service)}>Delete service</MenuItem>
+        <MenuItem disabled={!current} onSelect={() => reviewRemove(service)}>{t('vpn.delete')}</MenuItem>
       </Menu>
     ) },
   ];
@@ -172,45 +174,47 @@ export function VPN() {
   const credentialUser = credential ? userList.find((user) => user.id === credential.draft.userId) : undefined;
   const credentialSaved = credential ? credentialState(credentialUser, credential.draft.protocol) : null;
   const credentialHint = credential ? credentialProblem(credential.draft.protocol, credential.draft.secret, credentialUser) : null;
+  const credentialDesc = credential?.draft.protocol === 'wireguard' ? 'vpn.credDesc.wireguard' as const
+    : credential?.draft.protocol === 'tun' ? 'vpn.credDesc.tun' as const : 'vpn.credDesc.password' as const;
 
   return (
-    <Screen header={<PageHeader title="VPN" description="Remote-access services and the users they admit."
-      meta={services ? <Badge size="sm">{total} {total === 1 ? 'service' : 'services'}</Badge> : <Badge variant="unknown" size="sm">Not read</Badge>}
+    <Screen header={<PageHeader title={t('nav.vpn')} description={t('vpn.description')}
+      meta={services ? <Badge size="sm">{total === 1 ? t('vpn.countOne') : t('vpn.count', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
       actions={<Row gap="var(--stratum-space-4)">
-        <Button variant="default" size="sm" disabled={!usersCurrent || !userList.length} onClick={() => openCredential('', 'l2tp', false)}>Set credential</Button>
-        <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>Add service</Button>
+        <Button variant="default" size="sm" disabled={!usersCurrent || !userList.length} onClick={() => openCredential('', 'l2tp', false)}>{t('vpn.setCredential')}</Button>
+        <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('vpn.addService')}</Button>
       </Row>} />}>
-      {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>Try again</Button>} />}
+      {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
 
       <Card variant="outlined" padding="none">
-        <CardHeader title="Services" headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
-          loading={read.loading || statuses.loading} onClick={() => { void read.reload(); void statuses.reload(); void refresh(); }}>Refresh</Button>} />
+        <CardHeader title={t('vpn.services')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
+          loading={read.loading || statuses.loading} onClick={() => { void read.reload(); void statuses.reload(); void refresh(); }}>{t('shell.refresh')}</Button>} />
         {daemonError && services?.length ? <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
-          <InlineMessage variant="warning">Runtime is not observed: the daemon did not answer.</InlineMessage>
+          <InlineMessage variant="warning">{t('vpn.runtimeUnanswered')}</InlineMessage>
         </div> : null}
         <CardBody padding="none" scrollOrientation="both">
           <Table data={services ?? []} columns={columns} rowKey={(service) => service.id} density="default" stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption="VPN services"
+            loading={read.pristine && read.loading} captionHidden caption={t('vpn.caption')}
             emptyState={<EmptyState headingLevel={3}
-              title={services === null ? 'Services not read' : 'No VPN services'}
-              description={services === null ? 'The service list is unknown.' : 'L2TP and IKEv2 run on Linux hosts. WireGuard and TUN reuse a native inbound.'}
-              actions={services !== null && !services.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>Add service</Button> : undefined} />} />
+              title={services === null ? t('vpn.notReadTitle') : t('vpn.emptyTitle')}
+              description={services === null ? t('net.listUnknown') : t('vpn.emptyBody')}
+              actions={services !== null && !services.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('vpn.addService')}</Button> : undefined} />} />
         </CardBody>
       </Card>
 
       <Drawer open={editing !== null && mutation.spec === null && credential === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
-        title={editing?.existing ? `Edit ${editing.existing.id}` : 'Add VPN service'}
+        title={editing?.existing ? t('net.editTitle', { name: editing.existing.id }) : t('vpn.addTitle')}
         footer={<div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
           {formError && <InlineMessage variant="danger" role="alert">{formError}</InlineMessage>}
-          <FormActions><Button type="button" variant="subtle" onClick={closeEditor}>Cancel</Button>
-          <Button type="submit" form="vpn-editor" variant="primary" disabled={!editorCurrent}>Review change</Button></FormActions>
+          <FormActions><Button type="button" variant="subtle" onClick={closeEditor}>{t('net.cancel')}</Button>
+          <Button type="submit" form="vpn-editor" variant="primary" disabled={!editorCurrent}>{t('net.reviewChange')}</Button></FormActions>
         </div>}>
         {editing && read.data && <form id="vpn-editor" onSubmit={submit} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
           {!editorCurrent && <InlineMessage variant="warning">
-            The services changed. Reopen the editor to start from the latest settings.
-            <Button type="button" size="xs" variant="ghost" disabled={!current} onClick={() => openEditor(editing.existing ? services?.find((service) => service.id === editing.existing!.id) ?? null : null)}>Reload editor</Button>
+            {t('vpn.changed')}
+            <Button type="button" size="xs" variant="ghost" disabled={!current} onClick={() => openEditor(editing.existing ? services?.find((service) => service.id === editing.existing!.id) ?? null : null)}>{t('net.reloadEditor')}</Button>
           </InlineMessage>}
-          {users.failure && <InlineMessage variant="warning">Users were not read; bindings cannot be checked.</InlineMessage>}
+          {users.failure && <InlineMessage variant="warning">{t('vpn.usersNotRead')}</InlineMessage>}
           <VPNEditor existing={editing.existing} draft={editing.draft} users={userList} inbounds={inboundList}
             certificates={certificates.data?.certificates ?? null}
             takenIds={(services ?? []).map((service) => service.id)}
@@ -220,40 +224,40 @@ export function VPN() {
       </Drawer>
 
       <Drawer open={credential !== null && mutation.spec === null} onOpenChange={(open) => !open && setCredential(null)} side="right" size="md"
-        title="Set VPN credential"
+        title={t('vpn.credentialDrawer')}
         footer={<div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
           {credentialError && <InlineMessage variant="danger" role="alert">{credentialError}</InlineMessage>}
-          <FormActions><Button type="button" variant="subtle" onClick={() => setCredential(null)}>{credential?.resume ? 'Back' : 'Cancel'}</Button>
-          <Button type="submit" form="vpn-credential" variant="primary" disabled={!usersCurrent}>Review change</Button></FormActions>
+          <FormActions><Button type="button" variant="subtle" onClick={() => setCredential(null)}>{t(credential?.resume ? 'net.back' : 'net.cancel')}</Button>
+          <Button type="submit" form="vpn-credential" variant="primary" disabled={!usersCurrent}>{t('net.reviewChange')}</Button></FormActions>
         </div>}>
         {credential && <form id="vpn-credential" onSubmit={submitCredential} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
-          <p style={{ margin: 0, color: 'var(--stratum-text-muted)' }}>VPN logins use a credential stored on the user, one per protocol.</p>
-          <Field label="User" required>
-            <Select options={userList.map((user) => ({ value: user.id, label: user.username }))} value={credential.draft.userId || null} placeholder="Choose a user…"
-              aria-label="User" fullWidth onChange={(value) => setCredential({ ...credential, draft: { ...credential.draft, userId: value ?? '' } })} />
+          <p style={{ margin: 0, color: 'var(--stratum-text-muted)' }}>{t('vpn.credentialIntro')}</p>
+          <Field label={t('vpn.user')} required>
+            <Select options={userList.map((user) => ({ value: user.id, label: user.username }))} value={credential.draft.userId || null} placeholder={t('vpn.chooseUser')}
+              aria-label={t('vpn.user')} fullWidth onChange={(value) => setCredential({ ...credential, draft: { ...credential.draft, userId: value ?? '' } })} />
           </Field>
-          <Field label="Protocol">
-            <SegmentedControl label="Protocol" size="sm" value={credential.draft.protocol}
+          <Field label={t('vpn.protocol')}>
+            <SegmentedControl label={t('vpn.protocol')} size="sm" value={credential.draft.protocol}
               onValueChange={(value) => setCredential({ ...credential, draft: { ...credential.draft, protocol: value as VPNProtocol, secret: '' } })}
               items={PROTOCOLS.map((protocol) => ({ value: protocol, children: PROTOCOL_LABEL[protocol] }))} />
           </Field>
-          <Field label={<Row gap="var(--stratum-space-4)" wrap={false}><span>{CREDENTIAL_LABEL[credential.draft.protocol]}</span>
-            {credentialSaved === 'saved' || credentialSaved === 'disabled' ? <Badge size="xs" variant="success">Saved</Badge> : null}</Row>}
-            description={credential.draft.protocol === 'wireguard' ? 'The client device’s public key.' : credential.draft.protocol === 'tun' ? 'ID of the TUN inbound reserved for this user.' : 'Replaces any saved password for this protocol.'}
+          <Field label={<Row gap="var(--stratum-space-4)" wrap={false}><span>{t(CREDENTIAL_KEY[credential.draft.protocol])}</span>
+            {credentialSaved === 'saved' || credentialSaved === 'disabled' ? <Badge size="xs" variant="success">{t('net.saved')}</Badge> : null}</Row>}
+            description={t(credentialDesc)}
             error={credential.draft.secret && credentialHint ? credentialHint : undefined}>
             <PasswordInput value={credential.draft.secret} autoComplete="new-password" spellCheck={false} fullWidth
               generate={credential.draft.protocol === 'l2tp' || credential.draft.protocol === 'ikev2'} revealOnGenerate
               onChange={(event) => setCredential({ ...credential, draft: { ...credential.draft, secret: event.currentTarget.value } })} />
           </Field>
-          <Field label="Login allowed" orientation="horizontal">
-            <Switch checked={credential.draft.enabled} aria-label="Login allowed"
+          <Field label={t('vpn.loginAllowed')} orientation="horizontal">
+            <Switch checked={credential.draft.enabled} aria-label={t('vpn.loginAllowed')}
               onCheckedChange={(enabled) => setCredential({ ...credential, draft: { ...credential.draft, enabled } })} />
           </Field>
         </form>}
       </Drawer>
 
       <Drawer open={inspected !== null} onOpenChange={(open) => !open && setInspecting(null)} side="right" size="lg"
-        title={inspected ? `${inspected.id} status` : 'VPN status'}>
+        title={inspected ? t('vpn.statusTitle', { id: inspected.id }) : ''}>
         {inspected && <VPNStatusPanel service={inspected} daemonAvailable={!!daemon && !daemonError} users={userList} />}
       </Drawer>
 
@@ -274,6 +278,7 @@ export function VPN() {
 }
 
 function VPNStatusPanel({ service, daemonAvailable, users }: { service: VPNService; daemonAvailable: boolean; users: UsersResponse['users'] }) {
+  const { t } = useT();
   const status = useDomainRead<VPNStatusResponse>(`vpn-status-${service.id}`, () => getVPNStatus(service.id), [service.id]);
   const capabilities = useDomainRead<VPNCapabilitiesResponse>(`vpn-cap-${service.id}`, () => getVPNCapabilities(service.id), [service.id]);
   const [live, setLive] = useState(false);
@@ -286,66 +291,66 @@ function VPNStatusPanel({ service, daemonAvailable, users }: { service: VPNServi
 
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
-      <StateMatrix layout="stack" label="Service status" dimensions={[
-        { key: 'protocol', label: 'Protocol', value: PROTOCOL_LABEL[service.protocol] },
-        { key: 'configured', label: 'Configured', value: service.enabled ? 'Enabled' : 'Disabled' },
-        { key: 'state', label: 'Runtime', value: view ? <StateBadge state={view.state} /> : status.loading ? <Spinner size="sm" /> : <NotObserved failure={status.failure} /> },
-        ...(view?.failure ? [{ key: 'failure', label: 'Failure', value: <Code variant="plain">{view.failure}</Code> }] : []),
-        { key: 'observed', label: 'Observed', value: status.data ? <Timestamp value={status.data.observed_at} display="relative" size="sm" /> : null },
+      <StateMatrix layout="stack" label={t('vpn.statusCaption')} unobservedLabel={t('net.notObserved')} dimensions={[
+        { key: 'protocol', label: t('vpn.protocol'), value: PROTOCOL_LABEL[service.protocol] },
+        { key: 'configured', label: t('vpn.configured'), value: t(service.enabled ? 'net.enabled' : 'net.disabled') },
+        { key: 'state', label: t('vpn.runtime'), value: view ? <StateBadge state={view.state} /> : status.loading ? <Spinner size="sm" /> : <NotObserved failure={status.failure} /> },
+        ...(view?.failure ? [{ key: 'failure', label: t('vpn.failure'), value: <Code variant="plain">{view.failure}</Code> }] : []),
+        { key: 'observed', label: t('net.observed'), value: status.data ? <Timestamp value={status.data.observed_at} display="relative" size="sm" /> : null },
       ]} />
 
       <Card variant="outlined" padding="none">
-        <CardHeader title="Host support" headingLevel={3} padding="sm" description={caps?.platform ? `Platform ${caps.platform}` : undefined} />
+        <CardHeader title={t('vpn.hostSupport')} headingLevel={3} padding="sm" description={caps?.platform ? t('vpn.platform', { platform: caps.platform }) : undefined} />
         <CardBody padding="sm">
           {capabilities.loading && !caps ? <Spinner size="sm" />
             : !caps ? <NotObserved failure={capabilities.failure} />
             : caps.missing !== undefined ? (
               <div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
                 {caps.available
-                  ? <InlineMessage variant="success">This host has what the service needs.</InlineMessage>
-                  : <InlineMessage variant="warning">This host cannot run the service yet.</InlineMessage>}
+                  ? <InlineMessage variant="success">{t('vpn.hostReady')}</InlineMessage>
+                  : <InlineMessage variant="warning">{t('vpn.hostNotReady')}</InlineMessage>}
                 {(caps.missing ?? []).length > 0 && <div style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
-                  <strong style={{ fontSize: 'var(--stratum-text-sm)' }}>Missing</strong>
+                  <strong style={{ fontSize: 'var(--stratum-text-sm)' }}>{t('vpn.missing')}</strong>
                   <Row gap="var(--stratum-space-3)">{(caps.missing ?? []).map((item) => <Tag key={item} size="sm">{item.replaceAll('_', ' ')}</Tag>)}</Row>
                 </div>}
               </div>
             ) : (
-              <StateMatrix layout="stack" size="sm" label="Protocol capabilities" dimensions={[
-                { key: 'identity', label: 'Identity', value: caps.identity?.replaceAll('_', ' ') },
-                { key: 'networks', label: 'Carries', value: (caps.application_networks ?? []).map((n) => n.toUpperCase()).join(', ') },
-                ...(caps.ipv4 !== undefined ? [{ key: 'ip', label: 'IP families', value: [caps.ipv4 ? 'IPv4' : '', caps.ipv6 ? 'IPv6' : ''].filter(Boolean).join(', ') }] : []),
-                ...(caps.requires_exclusive_native_device ? [{ key: 'device', label: 'Device', value: 'Needs its own TUN device' }] : []),
+              <StateMatrix layout="stack" size="sm" label={t('vpn.capCaption')} dimensions={[
+                { key: 'identity', label: t('vpn.identity'), value: caps.identity?.replaceAll('_', ' ') },
+                { key: 'networks', label: t('vpn.carries'), value: (caps.application_networks ?? []).map((n) => n.toUpperCase()).join(', ') },
+                ...(caps.ipv4 !== undefined ? [{ key: 'ip', label: t('vpn.families'), value: [caps.ipv4 ? 'IPv4' : '', caps.ipv6 ? 'IPv6' : ''].filter(Boolean).join(', ') }] : []),
+                ...(caps.requires_exclusive_native_device ? [{ key: 'device', label: t('vpn.device'), value: t('vpn.ownDevice') }] : []),
               ]} />
             )}
         </CardBody>
       </Card>
 
       <Card variant="outlined" padding="none">
-        <CardHeader title={flows ? 'Application flows' : 'Sessions'} headingLevel={3} padding="sm"
+        <CardHeader title={t(flows ? 'vpn.flows' : 'vpn.sessions')} headingLevel={3} padding="sm"
           description={<Observed at={status.data?.observed_at} />}
           actions={<Row gap="var(--stratum-space-6)" wrap={false}>
-            <LiveSwitch live={live} onChange={setLive} disabled={!daemonAvailable} what="sessions" />
-            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={status.loading} onClick={() => void status.reload()}>Refresh</Button>
+            <LiveSwitch live={live} onChange={setLive} disabled={!daemonAvailable} what={t('vpn.liveWhat')} />
+            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={status.loading} onClick={() => void status.reload()}>{t('shell.refresh')}</Button>
           </Row>} />
         <CardBody padding="none" scrollOrientation="both">
           {flows ? (
-            <Table data={flows} rowKey={(flow) => flow.id} density="compact" captionHidden caption="Application flows"
+            <Table data={flows} rowKey={(flow) => flow.id} density="compact" captionHidden caption={t('vpn.flows')}
               columns={[
-                { key: 'user', header: 'User', cell: (flow) => <strong>{name(flow.user_id)}</strong> },
-                { key: 'target', header: 'Target', cell: (flow) => <Code variant="plain">{flow.target ?? '—'}</Code> },
-                { key: 'started', header: 'Started', width: 120, cell: (flow) => <Timestamp value={flow.started_at} display="relative" size="sm" /> },
+                { key: 'user', header: t('vpn.user'), cell: (flow) => <strong>{name(flow.user_id)}</strong> },
+                { key: 'target', header: t('vpn.target'), cell: (flow) => <Code variant="plain">{flow.target ?? '—'}</Code> },
+                { key: 'started', header: t('vpn.started'), width: 120, cell: (flow) => <Timestamp value={flow.started_at} display="relative" size="sm" /> },
               ]}
-              emptyState={<EmptyState headingLevel={4} size="sm" title="No flows" description="Nothing is connected through this service." />} />
+              emptyState={<EmptyState headingLevel={4} size="sm" title={t('vpn.noFlows')} description={t('vpn.noFlowsBody')} />} />
           ) : (
-            <Table data={sessions ?? []} rowKey={(session) => session.id} density="compact" captionHidden caption="VPN sessions"
+            <Table data={sessions ?? []} rowKey={(session) => session.id} density="compact" captionHidden caption={t('vpn.sessions')}
               columns={[
-                { key: 'user', header: 'User', cell: (session) => <strong>{name(session.user_id)}</strong> },
-                { key: 'address', header: 'Address', cell: (session) => <Code variant="plain">{session.address}</Code> },
-                { key: 'interface', header: 'Interface', cell: (session) => <Stack main={session.interface} detail={`index ${session.interface_index}`} /> },
-                { key: 'started', header: 'Started', width: 120, cell: (session) => <Timestamp value={session.started_at} display="relative" size="sm" /> },
+                { key: 'user', header: t('vpn.user'), cell: (session) => <strong>{name(session.user_id)}</strong> },
+                { key: 'address', header: t('vpn.address'), cell: (session) => <Code variant="plain">{session.address}</Code> },
+                { key: 'interface', header: t('vpn.interface'), cell: (session) => <Stack main={session.interface} detail={t('net.index', { index: session.interface_index })} /> },
+                { key: 'started', header: t('vpn.started'), width: 120, cell: (session) => <Timestamp value={session.started_at} display="relative" size="sm" /> },
               ]}
-              emptyState={<EmptyState headingLevel={4} size="sm" title={sessions === null ? 'Sessions not observed' : 'No sessions'}
-                description={sessions === null ? (status.failure?.title ?? 'The daemon has not reported sessions.') : 'Nobody is connected.'} />} />
+              emptyState={<EmptyState headingLevel={4} size="sm" title={t(sessions === null ? 'vpn.sessionsNotObserved' : 'vpn.noSessions')}
+                description={sessions === null ? (status.failure?.title ?? t('vpn.sessionsUnknown')) : t('vpn.noSessionsBody')} />} />
           )}
         </CardBody>
       </Card>
