@@ -1,6 +1,6 @@
 /* Minimal i18n: typed flat dictionaries, `{name}` interpolation, the choice
  * kept in localStorage. Missing translations fall back to English. */
-import { createContext, Fragment, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Select } from '@stratum/ui';
 import type { MessageKey } from './en.ts';
 import { initialLocale, translate, type Locale } from './core.ts';
@@ -40,10 +40,14 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     try { stored = localStorage.getItem(STORAGE_KEY); } catch { /* storage unavailable */ }
     return initialLocale(stored, typeof navigator === 'undefined' ? [] : navigator.languages);
   });
+  // The document language follows the locale from the first render, not only
+  // after a switch, so screen readers and CJK font selection match on load.
+  useEffect(() => {
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : locale;
+  }, [locale]);
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
     try { localStorage.setItem(STORAGE_KEY, next); } catch { /* storage unavailable */ }
-    document.documentElement.lang = next === 'zh' ? 'zh-CN' : next;
   }, []);
   const value = useMemo<I18n>(() => ({
     locale, setLocale,
