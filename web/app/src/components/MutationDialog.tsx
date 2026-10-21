@@ -70,6 +70,7 @@ import { useControl } from '../state/store';
 import { FailureNotice } from './FailureNotice';
 import { ChangeSummary } from './ChangeSummary';
 import { safeMutationPayload } from './mutationPreview';
+import { checkIsStale, requestRevision, revisionLabel, type PreviewMode, type RevisionScope } from './mutationScope';
 
 export interface MutationSpec {
   /** Typed backend operation used unchanged for the dry run and apply. */
@@ -89,6 +90,22 @@ export interface MutationSpec {
    * Otherwise ChangeSummary renders the operation's typed public fields.
    */
   summarise?: (payload: unknown) => React.ReactNode;
+  /**
+   * The revision counter this change is checked against. Default `'config'`.
+   * `'books'` uses `expectedRevision` (the address-book revision the screen
+   * read) and never the configuration revision.
+   */
+  revisionScope?: RevisionScope;
+  /** Books scope: re-reads the address-book revision before "Check again". */
+  rereadRevision?: () => Promise<number>;
+  /**
+   * `'none'` is for an action the daemon refuses to dry-run. The dialog then
+   * shows `unpreviewedNotice` instead of a check and applies directly; it never
+   * claims a check passed.
+   */
+  preview?: PreviewMode;
+  /** Required with `preview: 'none'`: what applying will do, said before it happens. */
+  unpreviewedNotice?: React.ReactNode;
 }
 
 export interface MutationDialogProps {
@@ -101,6 +118,8 @@ export interface MutationDialogProps {
 type Phase =
   | 'checking'
   | 'ready'
+  /** `preview: 'none'`: nothing was checked; Apply is offered after the notice. */
+  | 'unchecked'
   | 'refused'
   | 'applying'
   | 'applied'
@@ -128,6 +147,12 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
   /** Revision the visible dry run was checked against. */
   const [checkedAt, setCheckedAt] = useState(revision);
   const [checkedOperationKey, setCheckedOperationKey] = useState<string | null>(null);
+  const scope: RevisionScope = spec?.revisionScope ?? 'config';
+  const unpreviewed = spec?.preview === 'none';
+  /** The revision of `scope` the change is composed against; a ref so a re-read is visible to the next check at once. */
+  const scopeRevisionRef = useRef<number | undefined>(spec?.expectedRevision);
+  const [scopeRevision, setScopeRevision] = useState<number | undefined>(spec?.expectedRevision);
+  const scopeInput = { scope, storeRevision: revision, scopeRevision };
 
   // Guards a dry run that returns after the dialog moved on — closed, or a
   // second check started. Without it a slow first check can overwrite the
@@ -141,9 +166,21 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
     setFailure(null);
     setCheckedOperationKey(null);
     try {
+      const sendAt = requestRevision({
+        scope: spec.revisionScope ?? 'config', storeRevision: revision, scopeRevision: scopeRevisionRef.current,
+      });
+      if (spec.preview === 'none') {
+        // Nothing is sent: the daemon cannot preview this action, and the
+        // dialog must not present a check it did not make.
+        setPreview(null);
+        setCheckedAt(sendAt);
+        setCheckedOperationKey(operationKey);
+        setPhase('unchecked');
+        return;
+      }
       const payload = await mutate<unknown>(spec.operation, {
         dryRun: true,
-        revision: spec.expectedRevision ?? revision,
+        revision: sendAt,
       });
       if (ticket !== run.current) return;
       setPreview(payload);
@@ -174,6 +211,8 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
     if (!spec) return;
     setResult(null);
     setCheckedOperationKey(null);
+    scopeRevisionRef.current = spec.expectedRevision;
+    setScopeRevision(spec.expectedRevision);
     applyRequestId.current = null;
     applyRevision.current = null;
     applyOperationKey.current = null;
@@ -210,7 +249,8 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
     if (!spec) return;
     const replayUnknown = phase === 'unknown';
     if (!replayUnknown && (
-      phase !== 'ready' || checkedAt !== revision || checkedOperationKey !== operationKey
+      (phase !== 'ready' && phase !== 'unchecked') || checkIsStale(checkedAt, scopeInput)
+      || checkedOperationKey !== operationKey
     )) return;
     if (replayUnknown && (
       applyRequestId.current === null || applyRevision.current === null
@@ -244,7 +284,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
        */
       const after = (applied as MutationResponse | null)?.after_revision;
       toast.success(
-        after != null ? `Applied at revision ${after}` : 'Applied',
+        after != null ? `Applied at ${revisionLabel(scope)} ${after}` : 'Applied',
         { title: spec.title },
       );
       onApplied?.(applied);
@@ -301,14 +341,29 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
   };
 
   const recheck = async () => {
-    await refresh();
+    if (scope === 'books') {
+      // The store does not hold the books revision; the screen re-reads it.
+      if (spec?.rereadRevision) {
+        try {
+          const next = await spec.rereadRevision();
+          scopeRevisionRef.current = next;
+          setScopeRevision(next);
+        } catch (err) {
+          setFailure(describeFailure(err));
+          setPhase('refused');
+          return;
+        }
+      }
+    } else {
+      await refresh();
+    }
     await dryRun();
   };
 
   const busy = phase === 'checking' || phase === 'applying';
   const checkedOperation = checkedOperationKey === operationKey;
-  const ready = phase === 'ready' && checkedOperation;
-  const stale = ready && checkedAt !== revision;
+  const ready = (phase === 'ready' || phase === 'unchecked') && checkedOperation;
+  const stale = ready && checkIsStale(checkedAt, scopeInput);
   const replayableUnknown = phase === 'unknown' && applyOperationKey.current === operationKey;
   const safePreview = spec ? safeMutationPayload(spec.operation, preview) : null;
   const safeResult = spec ? safeMutationPayload(spec.operation, result) : null;
@@ -345,7 +400,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             * had just lost a revision race with no way to re-check. */}
           {(phase === 'refused' || phase === 'failed' || stale) && (
             <Button variant="default" onClick={() => void recheck()} disabled={busy}>
-              Check again
+              {unpreviewed ? 'Try again' : 'Check again'}
             </Button>
           )}
 
@@ -388,7 +443,22 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
           </Row>
         )}
 
-        {ready && (
+        {ready && unpreviewed && (
+          <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
+            {spec?.summarise ? (
+              <div style={{ fontSize: 'var(--stratum-text-md)', color: 'var(--stratum-text)', lineHeight: 'var(--stratum-leading-normal)' }}>
+                {spec.summarise(null)}
+              </div>
+            ) : null}
+            {/* A separate path, not a skipped check: nothing was asked yet,
+              * so nothing is reported as passed. */}
+            <InlineMessage variant="warning">
+              {spec?.unpreviewedNotice ?? 'This action cannot be checked in advance. Applying runs it directly.'}
+            </InlineMessage>
+          </div>
+        )}
+
+        {ready && !unpreviewed && (
           <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
             {/* The daemon has already been asked. That is the whole value of
               * this step: a confirmation dialog that only restates the
@@ -407,14 +477,14 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             ) : spec ? <ChangeSummary operation={spec.operation} preview={safePreview} /> : null}
 
             <InlineMessage variant="success" role="none" icon={<IconCheck />}>
-              Check passed at revision {checkedAt}.
+              Check passed at {revisionLabel(scope)} {checkedAt}.
             </InlineMessage>
 
             {/* Subordinate, not the subject. The panel and the CLI are two ways
               * into the same daemon — neither is a skin over the other — so the
               * request belongs here as evidence for anyone who wants it, not as
               * the thing the operator is being asked to approve. */}
-            <Disclosure size="sm" title="Request detail" meta={`revision ${checkedAt}`}>
+            <Disclosure size="sm" title="Request detail" meta={`${revisionLabel(scope)} ${checkedAt}`}>
               <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
                 <JsonViewer data={safePreview} initialDepth={2} maxHeight="12rem" />
               </div>
@@ -424,7 +494,9 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
 
         {stale && (
           <InlineMessage variant="warning">
-            Configuration changed to revision {revision}. Check again before applying.
+            {scope === 'books'
+              ? <>The address book changed to revision {scopeRevision ?? 'unknown'}. Check again before applying.</>
+              : <>Configuration changed to revision {revision}. Check again before applying.</>}
           </InlineMessage>
         )}
 
@@ -440,8 +512,9 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
                   The daemon did not answer. The change may have been applied.
                 </p>
                 <p style={{ margin: 0 }}>
-                  Sent at revision <Code>{applyRevision.current}</Code>; current revision{' '}
-                  <Code>{revision}</Code>. The revision alone cannot confirm this request's outcome.
+                  Sent at {revisionLabel(scope)} <Code>{applyRevision.current}</Code>
+                  {scope === 'books' ? '. ' : <>; current revision <Code>{revision}</Code>. </>}
+                  The revision alone cannot confirm this request's outcome.
                 </p>
                 <p style={{ margin: 0 }}>
                   Ask again to retrieve the outcome using the same request and revision.
@@ -458,6 +531,12 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
               * with a non-nil error the operator should still see. */}
             {failure ? (
               <FailureNotice failure={failure} />
+            ) : scope === 'books' ? (
+              <InlineMessage variant="success" icon={<IconCheck />}>
+                {(result as MutationResponse | null)?.changed === false
+                  ? <>Nothing to change. The address-book revision stays <Code>{(result as MutationResponse).after_revision}</Code>.</>
+                  : <>Applied. The address-book revision is now <Code>{(result as MutationResponse | null)?.after_revision ?? 'unknown'}</Code>.</>}
+              </InlineMessage>
             ) : (
               <InlineMessage variant="success" icon={<IconCheck />}>
                 Applied. The configuration is now at revision <Code>{revision}</Code>.

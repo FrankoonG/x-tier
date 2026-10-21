@@ -44,6 +44,11 @@ import {
   IconSun,
   IconSystem,
   IconUsers,
+  IconBook,
+  IconForward,
+  IconLink,
+  IconSignal,
+  IconTunnel,
   Mark,
   Row,
   Separator,
@@ -73,6 +78,11 @@ import { Routes } from './screens/Routes';
 import { Rules } from './screens/Rules';
 import { DNS } from './screens/DNS';
 import { Flows } from './screens/Flows';
+import { VPN } from './screens/VPN';
+import { Forwarding } from './screens/Forwarding';
+import { Connectivity } from './screens/Connectivity';
+import { NodeSecurity } from './screens/NodeSecurity';
+import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { LanguageSwitcher, useT, type MessageKey } from './i18n';
 
@@ -92,6 +102,11 @@ const SCREENS = {
   runtime: { title: 'Daemon', icon: <IconDaemon />, render: () => <Runtime /> },
   flows: { title: 'Flows', icon: <IconArrowBoth />, render: () => <Flows /> },
   diagnostics: { title: 'Diagnostics', icon: <IconDiagnostics />, render: () => <Diagnostics /> },
+  addressBook: { title: 'Address book', icon: <IconBook />, render: () => <AddressBook /> },
+  nodeSecurity: { title: 'Node security', icon: <IconLink />, render: () => <NodeSecurity /> },
+  vpn: { title: 'VPN', icon: <IconTunnel />, render: () => <VPN /> },
+  forwarding: { title: 'Forwarding', icon: <IconForward />, render: () => <Forwarding /> },
+  connectivity: { title: 'Connectivity', icon: <IconSignal />, render: () => <Connectivity /> },
 } as const;
 
 type ScreenKey = keyof typeof SCREENS;
@@ -392,8 +407,9 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
     { key: 'top', items: [nav('overview')] },
     { key: 'access', title: t('nav.group.access'), items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
     { key: 'routing', title: t('nav.group.routing'), items: [nav('rules'), nav('routes'), nav('dns')] },
-    { key: 'mesh', title: t('nav.group.mesh'), items: [nav('peers', peerCount), nav('profiles')] },
-    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('flows'), nav('diagnostics'), nav('paths')] },
+    { key: 'mesh', title: t('nav.group.mesh'), items: [nav('addressBook'), nav('peers', peerCount), nav('paths'), nav('profiles'), nav('nodeSecurity')] },
+    { key: 'network', title: t('nav.group.network'), items: [nav('vpn'), nav('forwarding'), nav('connectivity')] },
+    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('flows'), nav('diagnostics')] },
   ];
 
   // The overlay is always full width, so the compact brand belongs to the
