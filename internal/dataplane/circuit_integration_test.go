@@ -63,7 +63,9 @@ func circuitGrant(t *testing.T, f *circuitFixture, id string, subject, target id
 	if action == membership.Admit {
 		scope.Targets = []identity.NodeID{}
 		scope.Resources = []string{}
+		// The scope must list subjects in order; random node IDs sort either way.
 		scope.AdmitSubjects = []identity.NodeID{f.a.root.NodeID(), f.b.root.NodeID()}
+		slices.Sort(scope.AdmitSubjects)
 		scope.Groups = []string{"members"}
 	}
 	draft := membership.CapabilityGrant{Version: membership.Version, BookID: addressbook.BookID(f.book), ResourceID: id, ID: id, Issuer: f.c.root.NodeID(), Subject: subject, Action: action, Scope: scope, PolicyEpoch: 1}
@@ -249,7 +251,7 @@ func newCircuitFixture(t *testing.T, strategy route.Strategy, group bool) *circu
 		f.c.cfg.NodeSecurity["from-a"] = circuitSecurity(f, "A", "c-main", "", "", false)
 	}
 	for _, network := range []string{"tcp", "udp"} {
-		if err := configstore.PutNodeEgressGrant(f.c.cfg.NodeEgressGrants, configstore.NodeEgressGrant{BookID: f.book, SourceNodeID: f.a.root.NodeID().String(), Network: network, AllowCIDRs: []string{"127.0.0.1/32"}, AllowPrivateCIDRs: []string{"127.0.0.1/32"}, AllowPorts: []configstore.EgressPortRange{{From: 1, To: 65535}}}); err != nil {
+		if err := configstore.PutNodeEgressGrant(f.c.cfg.NodeEgressGrants, configstore.NodeEgressGrant{BookID: f.book, SourceNodeID: f.a.root.NodeID().String(), Network: network, AllowCIDRs: []string{"0.0.0.0/0"}, AllowPrivateCIDRs: []string{"10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16"}, AllowPorts: []configstore.EgressPortRange{{From: 1, To: 65535}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -282,7 +284,7 @@ func newCircuitFixture(t *testing.T, strategy route.Strategy, group bool) *circu
 		t.Fatal(err)
 	}
 	f.a.bookRevision = applied.AfterRevision
-	f.a.cfg.XrayProfiles = map[string]configstore.XrayProfile{"to-b": circuitProfile("to-b", uuidAB), "user": {ID: "user", Kind: "socks", SOCKS: &configstore.SOCKSProfile{}}}
+	f.a.cfg.XrayProfiles = map[string]configstore.XrayProfile{"to-b": circuitProfile("to-b", uuidAB), "user": {ID: "user", Kind: "socks", SOCKS: &configstore.SOCKSProfile{Username: "circuit", Password: "circuit-secret"}}}
 	f.a.cfg.Peers = []configstore.PeerConfig{{Name: "B", NodeID: f.b.root.NodeID().String(), Direction: route.DirectionOutbound, GatewayAddr: f.b.address, XrayProfileID: "to-b", Enabled: true, RendrCapable: true}}
 	f.a.cfg.NodeSecurity = map[string]configstore.NodeSecurityBinding{"to-b": circuitSecurity(f, "B", "", "b-main", f.b.plane.Status().Rendr.InstanceID, false)}
 	f.path = configstore.RoutePath{ID: "via-b", ExpectedRuntime: cRuntime, Hops: []configstore.RouteHop{{NodeID: f.b.root.NodeID().String(), InboundID: "b-main", Locator: f.b.address}, {NodeID: f.c.root.NodeID().String(), InboundID: "c-main", Locator: f.c.address}}}
@@ -313,10 +315,8 @@ func circuitRequest(t *testing.T, address, network string) xraybridge.UserReques
 }
 func circuitTCPOrigin(t *testing.T) (string, *atomic.Int64, <-chan struct{}) {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Egress hard-denies loopback, so origins listen on the host's own address.
+	listener, _ := listenTestOrigin(t)
 	t.Cleanup(func() { _ = listener.Close() })
 	count := &atomic.Int64{}
 	closed := make(chan struct{})
@@ -354,7 +354,7 @@ func exchangeCircuitTCP(t *testing.T, ctx context.Context, f *circuitFixture, ad
 }
 func exchangeCircuitUDP(t *testing.T, ctx context.Context, f *circuitFixture) {
 	t.Helper()
-	origin, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	origin, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(testOriginIPv4(t))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +591,7 @@ func TestActualCircuitRejectsLoopWrongNextLocatorAndDurableReplay(t *testing.T) 
 		_ = conn.Close()
 		t.Fatal("signed manifest loop reached Hop-ready")
 	}
-	bait, err := net.Listen("tcp4", "127.0.0.1:0")
+	bait, err := net.Listen("tcp4", net.JoinHostPort(testOriginIPv4(t), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -231,7 +231,7 @@ func secureDirectPlanes(t *testing.T) (*Plane, *Plane, configstore.Config) {
 
 func TestSecureDirectRealVLESSHopTerminalAndBookRevokeJoinEgress(t *testing.T) {
 	source, target, cfg := secureDirectPlanes(t)
-	origin, err := net.Listen("tcp4", "127.0.0.1:0")
+	origin, err := net.Listen("tcp4", net.JoinHostPort(testOriginIPv4(t), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestSecureDirectRealVLESSHopTerminalAndBookRevokeJoinEgress(t *testing.T) {
 	if _, err := io.ReadFull(conn, got); err != nil || !bytes.Equal(got, payload) {
 		t.Fatal("secure direct application bytes diverged", err)
 	}
-	udpOrigin, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	udpOrigin, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(testOriginIPv4(t))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestSecureDirectWrongRuntimeConfigCannotOverrideAcceptedPresence(t *testing
 	if revision != cfg.Revision || len(states) != 1 || states[0].Reason != "runtime_pin_mismatch" || states[0].DialState != "unavailable" {
 		t.Fatal("configured runtime string overrode signed Presence", revision, states)
 	}
-	origin, err := net.Listen("tcp4", "127.0.0.1:0")
+	origin, err := net.Listen("tcp4", net.JoinHostPort(testOriginIPv4(t), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
