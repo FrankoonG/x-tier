@@ -61,6 +61,14 @@ type domainManagedInbound struct {
 	Enabled            bool   `json:"enabled"`
 }
 
+type domainUserVPN struct {
+	ID             string   `json:"id"`
+	Protocol       string   `json:"protocol"`
+	CredentialKind string   `json:"credential_kind"`
+	Enabled        bool     `json:"enabled"`
+	UserIDs        []string `json:"user_ids"`
+}
+
 type domainRouteIntentRef struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
@@ -82,6 +90,16 @@ func readDomainUsers(s *Server, cfg configstore.Config) (map[string]any, error) 
 		}
 		managed = append(managed, entry)
 	}
+	// VPN services are bound from the VPN side (with per-user addresses); the
+	// user editor shows them so it can ask for the matching credential.
+	vpns := []domainUserVPN{}
+	for _, service := range configstore.PublicVPNs(cfg) {
+		users := make([]string, 0, len(service.Users))
+		for _, binding := range service.Users {
+			users = append(users, binding.UserID)
+		}
+		vpns = append(vpns, domainUserVPN{ID: service.ID, Protocol: service.Protocol, CredentialKind: configstore.VPNCredentialKind(service.Protocol), Enabled: service.Enabled, UserIDs: users})
+	}
 	routes := make([]domainRouteIntentRef, 0, len(cfg.RouteIntents))
 	for id, intent := range cfg.RouteIntents {
 		routes = append(routes, domainRouteIntentRef{ID: id, Enabled: intent.Enabled})
@@ -92,6 +110,7 @@ func readDomainUsers(s *Server, cfg configstore.Config) (map[string]any, error) 
 		"revision":         cfg.Revision,
 		"users":            configstore.PublicUsers(cfg),
 		"managed_inbounds": managed,
+		"vpn_services":     vpns,
 		"route_intents":    routes,
 		"max_users":        configstore.MaxUsers,
 	}, nil
@@ -222,12 +241,12 @@ func (s *Server) handleUserKick(w http.ResponseWriter, r *http.Request) {
 				return domainMutationErrorResult(domainFailure{code: "user.runtime_unavailable", err: err}, http.StatusServiceUnavailable, true, nil)
 			}
 			s.domainExecutions.Add(1)
-			return domainMutationJSONResult(true, map[string]any{"ok": true, "dry_run": true, "changed": false, "result": map[string]any{"id": request.ID, "session_id": request.SessionID, "sessions": sessions}})
+			return s.runtimeActionResult(true, map[string]any{"id": request.ID, "session_id": request.SessionID, "sessions": sessions})
 		}
 		s.domainExecutions.Add(1)
 		if err := runtime.KickUserSessions(ctx, request.ID, request.SessionID); err != nil {
 			return domainMutationErrorResultWithOutcome(domainFailure{code: "user.kick_failed", err: err}, 0, false, controlapi.MutationOutcomeIndeterminate, nil)
 		}
-		return domainMutationJSONResult(false, map[string]any{"ok": true, "dry_run": false, "changed": true, "result": map[string]any{"id": request.ID, "session_id": request.SessionID, "disconnected": true}})
+		return s.runtimeActionResult(false, map[string]any{"id": request.ID, "session_id": request.SessionID, "disconnected": true})
 	})
 }
