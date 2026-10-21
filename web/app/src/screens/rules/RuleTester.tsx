@@ -9,6 +9,13 @@ import { FailureNotice } from '../../components/FailureNotice';
 import { ActionBadge, routeName } from './RuleCells';
 import { buildPreviewRequest, newPreviewDraft, type PreviewDraft } from './ruleDraft';
 
+const PREVIEW_FAILURE: Record<string, string> = {
+  'rule.preview_request_invalid': 'The test connection is not valid',
+  'dns.lookup_failed': 'The host could not be resolved',
+  'config.geodata_unavailable': 'A rule reads geodata that is missing',
+  'config.compile_failed': 'The configured rules do not compile',
+};
+
 interface Props {
   catalog: RulesResponse | null;
 }
@@ -93,7 +100,7 @@ export function RuleTester({ catalog }: Props) {
             </div>
           </div>
           {formError && <InlineMessage variant="danger" size="sm">{formError}</InlineMessage>}
-          {failure && <FailureNotice failure={failure} variant="inline" />}
+          {failure && <FailureNotice failure={{ ...failure, title: PREVIEW_FAILURE[failure.code] ?? failure.title }} variant="inline" />}
           {result && decision && (
             <div role="status" style={{
               display: 'grid', gap: 'var(--stratum-space-4)', padding: 'var(--stratum-space-6) var(--stratum-space-7)',

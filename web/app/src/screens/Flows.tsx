@@ -47,10 +47,12 @@ function PathLine({ path }: { path: ObservedPath }) {
 }
 
 export function Flows() {
-  const { daemon, daemonError, epoch } = useControl();
+  const { daemon, daemonError } = useControl();
   const [cursor, setCursor] = useState(0);
   const [live, setLive] = useState(false);
-  const read = useDomainRead<FlowsResponse>('flows', () => getFlows(cursor), [epoch, cursor]);
+  // Runtime only: not tied to the shell's status refresh, so the table moves
+  // on its own only while Live is on (A-015).
+  const read = useDomainRead<FlowsResponse>('flows', () => getFlows(cursor), [cursor]);
   const page = read.failure ? null : read.data?.flows ?? null;
   const notObserved = read.failure ? NOT_OBSERVED[read.failure.code] ?? null : null;
 

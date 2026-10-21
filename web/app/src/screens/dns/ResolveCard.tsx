@@ -5,6 +5,12 @@ import { describeFailure, type FailureView } from '../../api/errors';
 import { FailureNotice } from '../../components/FailureNotice';
 import { Muted } from '../rules/Facts';
 
+const RESOLVE_FAILURE: Record<string, string> = {
+  'dns.host_invalid': 'Not a valid host name',
+  'dns.lookup_failed': 'The lookup failed',
+  'config.compile_failed': 'The configured rules do not compile',
+};
+
 export function ResolveCard() {
   const [host, setHost] = useState('');
   const [result, setResult] = useState<DNSResolveResponse | null>(null);
@@ -43,7 +49,7 @@ export function ResolveCard() {
             <Button type="submit" variant="default" loading={running}>Resolve</Button>
           </div>
           {formError && <InlineMessage variant="danger" size="sm">{formError}</InlineMessage>}
-          {failure && <FailureNotice failure={failure} variant="inline" />}
+          {failure && <FailureNotice failure={{ ...failure, title: RESOLVE_FAILURE[failure.code] ?? failure.title }} variant="inline" />}
           {result && (
             <div role="status" style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
               <Row gap="var(--stratum-space-3)" align="center">
