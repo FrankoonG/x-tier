@@ -14,6 +14,7 @@ import { passwordError, usernameError } from './accountValidation.ts';
 import { isHTTPS } from './secureTransport.ts';
 import { SecureConnectionRequired } from './SecureConnectionRequired.tsx';
 import './login.css';
+import { LanguageSwitcher, useT } from '../i18n';
 
 const SIGN_IN_TIMEOUT_MS = 15_000;
 
@@ -31,6 +32,7 @@ type Attempt =
   | { status: 'failed'; message: string };
 
 export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetryEntry }: LoginScreenProps) {
+  const { t } = useT();
   // Passwords stay in uncontrolled inputs and the in-flight request only.
   const usernameRef = useRef<HTMLInputElement | null>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
@@ -94,8 +96,8 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
     let password = passwordRef.current?.value ?? '';
     const errors = {
       username: usernameError(username) ?? undefined,
-      password: (setup ? passwordError(password) : !password ? 'Enter your password.' : null) ?? undefined,
-      confirm: setup && password !== confirmRef.current?.value ? 'The passwords do not match.' : undefined,
+      password: (setup ? passwordError(password) : !password ? t('login.enterPassword') : null) ?? undefined,
+      confirm: setup && password !== confirmRef.current?.value ? t('login.mismatch') : undefined,
     };
     setFields(errors);
     if (errors.username || errors.password || errors.confirm) {
@@ -114,7 +116,7 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
         ? await setupAccount({ username, password }, controller.signal)
         : await createSession({ username, password }, controller.signal);
     } catch {
-      setAttempt({ status: 'failed', message: 'The request could not be completed. Try again.' });
+      setAttempt({ status: 'failed', message: t('login.failed') });
       return;
     } finally {
       password = '';
@@ -139,7 +141,7 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
     if (outcome.kind === 'rejected') {
       setAttempt({ status: 'rejected', message: outcome.detail });
     } else if (outcome.kind === 'superseded') {
-      setAttempt({ status: 'failed', message: 'The session changed. Sign in again.' });
+      setAttempt({ status: 'failed', message: t('login.sessionChanged') });
     } else {
       setAttempt({ status: 'failed', message: accountFailureMessage(outcome) });
       if (outcome.kind === 'rate_limited' && outcome.retryAfterSeconds !== null) {
@@ -166,24 +168,25 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
         <div className="xtier-login__brand">
           <Mark size={26} />
           <span className="xtier-login__wordmark">X-Tier</span>
+          <span style={{ marginInlineStart: 'auto' }}><LanguageSwitcher /></span>
         </div>
         <Card className="xtier-login__card" padding="lg">
           <Card.Body className="xtier-login__body">
-            <h1 className="xtier-login__title">{setup ? 'Create administrator' : 'Sign in'}</h1>
+            <h1 className="xtier-login__title">{setup ? t('login.createAdmin') : t('login.signIn')}</h1>
             {!dismissedEntry && entryMessage && <InlineMessage variant="info">{entryMessage}</InlineMessage>}
             {!dismissedEntry && entryNotice && (
               <FailureNotice failure={entryNotice} actions={onRetryEntry && (
-                <Button size="sm" variant="default" onClick={onRetryEntry}>Try again</Button>
+                <Button size="sm" variant="default" onClick={onRetryEntry}>{t('login.tryAgain')}</Button>
               )} />
             )}
-            {created && <InlineMessage variant="success">Account created. Sign in to continue.</InlineMessage>}
+            {created && <InlineMessage variant="success">{t('login.created')}</InlineMessage>}
             {statusFailure ? (
               <>
                 <InlineMessage variant="warning">{statusFailure}</InlineMessage>
-                <Button variant="default" onClick={() => setStatusRetry((value) => value + 1)}>Try again</Button>
+                <Button variant="default" onClick={() => setStatusRetry((value) => value + 1)}>{t('login.tryAgain')}</Button>
               </>
             ) : !account ? (
-              <InlineMessage variant="info">Checking account…</InlineMessage>
+              <InlineMessage variant="info">{t('login.checking')}</InlineMessage>
             ) : remoteSetup ? (
               <>
                 <InlineMessage variant="info">
@@ -195,18 +198,18 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
                     {'xtierctl --config <path> --offline web account set --username <name> --password-stdin'}
                   </Code>
                 </Disclosure>
-                <Button variant="default" onClick={() => setStatusRetry((value) => value + 1)}>Check again</Button>
+                <Button variant="default" onClick={() => setStatusRetry((value) => value + 1)}>{t('login.checkAgain')}</Button>
               </>
             ) : (
               <form className="xtier-login__form" onSubmit={submit} noValidate>
-                {setup && <InlineMessage variant="info">Choose the account you will use to manage this node.</InlineMessage>}
-                <Field label="Username" required error={fields.username}>
+                {setup && <InlineMessage variant="info">{t('login.chooseAccount')}</InlineMessage>}
+                <Field label={t('login.username')} required error={fields.username}>
                   <Input ref={usernameRef} name="username" autoComplete="username" autoFocus
                     autoCapitalize="none" spellCheck={false} maxLength={64}
                     fullWidth readOnly={pending} invalid={Boolean(fields.username)} />
                 </Field>
-                <Field label="Password" required
-                  description={setup ? '12–72 UTF-8 bytes. Spaces are preserved.' : undefined}
+                <Field label={t('login.password')} required
+                  description={setup ? t('login.passwordHint') : undefined}
                   error={fields.password ?? (attempt.status === 'rejected' ? attempt.message : undefined)}>
                   <PasswordInput ref={passwordRef} name="password"
                     autoComplete={setup ? 'new-password' : 'current-password'} fullWidth
@@ -214,7 +217,7 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
                     invalid={Boolean(fields.password) || attempt.status === 'rejected'} />
                 </Field>
                 {setup && (
-                  <Field label="Confirm password" required error={fields.confirm}>
+                  <Field label={t('login.confirmPassword')} required error={fields.confirm}>
                     <PasswordInput ref={confirmRef} name="confirm-password" autoComplete="new-password"
                       fullWidth readOnly={pending} invalid={Boolean(fields.confirm)} />
                   </Field>
@@ -222,8 +225,8 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
                 {attempt.status === 'failed' && <InlineMessage variant="danger">{attempt.message}</InlineMessage>}
                 {wait > 0 && <InlineMessage variant="warning">Try again in {wait} seconds.</InlineMessage>}
                 <Button type="submit" variant="primary" fullWidth loading={pending} disabled={wait > 0}
-                  loadingLabel={setup ? 'Creating account' : 'Signing in'}>
-                  {setup ? 'Create account' : 'Sign in'}
+                  loadingLabel={setup ? t('login.creating') : t('login.signingIn')}>
+                  {setup ? t('login.createAccount') : t('login.signIn')}
                 </Button>
               </form>
             )}

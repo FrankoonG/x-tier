@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ThemeProvider, ToastProvider, TooltipProvider } from '@stratum/ui';
 import { App } from './App';
+import { I18nProvider } from './i18n';
 import './app.css';
 
 const root = document.getElementById('root');
@@ -25,7 +26,9 @@ createRoot(root).render(
          * already open, not in a corner that vanishes.
          */}
         <ToastProvider placement="bottom-right" duration={4000} limit={3}>
-          <App />
+          <I18nProvider>
+            <App />
+          </I18nProvider>
         </ToastProvider>
       </TooltipProvider>
     </ThemeProvider>
