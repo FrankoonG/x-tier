@@ -72,6 +72,7 @@ import { Rules } from './screens/Rules';
 import { DNS } from './screens/DNS';
 import { Flows } from './screens/Flows';
 import { AuthGate } from './auth/AuthGate.tsx';
+import { LanguageSwitcher, useT, type MessageKey } from './i18n';
 
 const SCREENS = {
   overview: { title: 'Overview', icon: <IconOverview />, render: () => <Overview /> },
@@ -91,6 +92,14 @@ const SCREENS = {
 } as const;
 
 type ScreenKey = keyof typeof SCREENS;
+
+/* Translation keys for screen titles. A screen missing here shows its English title. */
+const SCREEN_TITLE_KEYS: Partial<Record<string, MessageKey>> = {
+  overview: 'nav.overview', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity', profiles: 'nav.profiles',
+  certificates: 'nav.certificates', peers: 'nav.peers', paths: 'nav.paths', inbounds: 'nav.inbounds', settings: 'nav.settings',
+  runtime: 'nav.daemon', diagnostics: 'nav.diagnostics', rules: 'nav.rules', dns: 'nav.dns', flows: 'nav.flows', vpn: 'nav.vpn',
+  forwarding: 'nav.forwarding', connectivity: 'nav.connectivity', nodeSecurity: 'nav.nodeSecurity', addressBook: 'nav.addressBook',
+};
 
 /**
  * Sub-route renderers, keyed `screen/sub`.
@@ -207,6 +216,7 @@ function ThemeControl() {
 /** Revision, last read, and the one control that re-reads everything. */
 function ControlIndicator({ compact = false }: { compact?: boolean }) {
   const { revision, revisionRead, fetchedAt, loading, refresh, daemon, daemonError } = useControl();
+  const { t } = useT();
 
   return (
     <Row gap="var(--stratum-space-6)" wrap={false}>
@@ -215,7 +225,7 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
           <span style={{ display: 'inline-flex' }}>
             <StatusDot
               status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
-              label={daemonError ? 'not observed' : (daemon?.state ?? 'unread')}
+              label={daemonError ? t('shell.notObserved') : (daemon?.state ?? t('shell.unread'))}
               labelVisible={!compact}
               size="sm"
             />
@@ -241,7 +251,7 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
            * already careful about exactly this distinction, and a badge beside
            * it asserting a number nobody read undoes that. */
           <Badge variant={revisionRead ? 'neutral' : 'unknown'} size="xs">
-            {revisionRead ? `rev ${revision}` : 'rev not read'}
+            {revisionRead ? `rev ${revision}` : t('shell.revNotRead')}
           </Badge>
         }
       >
@@ -252,7 +262,7 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
 
       {!compact && fetchedAt && (
         <span style={{ fontSize: 'var(--stratum-text-2xs)', color: 'var(--stratum-text-subtle)' }}>
-          read <Timestamp value={fetchedAt} display="relative" size="sm" />
+          {t('shell.read')} <Timestamp value={fetchedAt} display="relative" size="sm" />
         </span>
       )}
 
@@ -261,11 +271,11 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
         variant="default"
         iconOnly={compact}
         icon={<IconRefresh />}
-        aria-label={compact ? 'Refresh status' : undefined}
+        aria-label={compact ? t('shell.refresh') : undefined}
         loading={loading}
         onClick={() => void refresh()}
       >
-        {compact ? null : 'Refresh'}
+        {compact ? null : t('shell.refresh')}
       </Button>
     </Row>
   );
@@ -357,9 +367,10 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   // empty array — so an absent count and a zero count are different facts.
   const enabledListeners = local ? (local.inbounds ?? []).filter((i) => i.enabled).length : null;
 
+  const { t } = useT();
   const nav = (key: ScreenKey, count?: number | null) => ({
     key,
-    label: SCREENS[key].title,
+    label: SCREEN_TITLE_KEYS[key] ? t(SCREEN_TITLE_KEYS[key]!) : SCREENS[key].title,
     icon: SCREENS[key].icon,
     ...(count != null
       ? {
@@ -378,10 +389,10 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
    */
   const sections: SidebarSection[] = [
     { key: 'top', items: [nav('overview')] },
-    { key: 'access', title: 'Access', items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
-    { key: 'routing', title: 'Routing', items: [nav('rules'), nav('dns')] },
-    { key: 'mesh', title: 'Mesh', items: [nav('peers', peerCount), nav('paths'), nav('profiles')] },
-    { key: 'system', title: 'System', items: [nav('identity'), nav('settings'), nav('runtime'), nav('flows'), nav('diagnostics')] },
+    { key: 'access', title: t('nav.group.access'), items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
+    { key: 'routing', title: t('nav.group.routing'), items: [nav('rules'), nav('dns')] },
+    { key: 'mesh', title: t('nav.group.mesh'), items: [nav('peers', peerCount), nav('paths'), nav('profiles')] },
+    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('flows'), nav('diagnostics')] },
   ];
 
   // The overlay is always full width, so the compact brand belongs to the
@@ -445,7 +456,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
               <span
                 style={{ fontSize: 'var(--stratum-text-2xs)', color: 'var(--stratum-text-subtle)' }}
               >
-                {daemon ? `control API v${daemon.api_version}` : 'API version unread'}
+                {daemon ? t('shell.apiVersion', { version: daemon.api_version }) : t('shell.apiVersionUnread')}
               </span>
             )
           }
@@ -472,7 +483,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
                   whiteSpace: isNarrow ? 'nowrap' : undefined,
                 }}
               >
-                {local?.display_name || 'this node'}
+                {local?.display_name || t('shell.thisNode')}
               </strong>
             </Row>
           }
@@ -480,6 +491,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
             <Row gap="var(--stratum-space-6)" wrap={false}>
               <ControlIndicator compact={isNarrow} />
               <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
+              <LanguageSwitcher />
               <ThemeControl />
               <SignOutControl onSignOut={onSignOut} />
             </Row>
