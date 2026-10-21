@@ -77,7 +77,7 @@ export function GeodataCard({ read, current, onUnbind }: Props) {
       <CardHeader title="Geodata" headingLevel={2} padding="sm"
         description={<>Files that geoip:, geosite: and ext: targets read. Import is CLI-only for now.</>}
         actions={<Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading} onClick={() => void read.reload()}>Refresh</Button>} />
-      {read.failure && <div style={{ padding: 'var(--stratum-space-5) var(--stratum-space-6) 0' }}>
+      {read.failure && data && <div style={{ padding: 'var(--stratum-space-5) var(--stratum-space-6) 0' }}>
         <FailureNotice failure={read.failure} variant="inline" />
       </div>}
       {data && !data.inventory_available && <div style={{ padding: 'var(--stratum-space-5) var(--stratum-space-6) 0' }}>

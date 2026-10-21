@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, CopyButton, EmptyState, IconRefresh, Latency, PageHeader, Pagination, Row, Screen,
   Switch, Table, Timestamp, Tooltip, VisuallyHidden,
@@ -17,6 +17,7 @@ const LIVE_INTERVAL_MS = 5000;
 const NOT_OBSERVED: Record<string, string> = {
   'flow.runtime_required': 'Flows are observed by the running daemon.',
   'flow.runtime_unavailable': 'The daemon did not report its flows.',
+  'control.unreachable': 'The daemon did not answer.',
 };
 
 const DIRECTION: Record<string, string> = { client: 'Outgoing', accepted: 'Incoming' };
@@ -72,6 +73,13 @@ export function Flows() {
   useEffect(() => {
     if (daemonError || notObserved) setLive(false);
   }, [daemonError, notObserved]);
+  // Look again when the daemon stops or starts answering, so the table never
+  // outlives the daemon that reported it.
+  const wasAbsent = useRef(!!daemonError);
+  useEffect(() => {
+    if (wasAbsent.current !== !!daemonError) void read.reload();
+    wasAbsent.current = !!daemonError;
+  }, [daemonError, read.reload]);
 
   const columns: TableColumn<ObservedFlow>[] = [
     { key: 'flow', header: 'Flow', width: 170, cell: (flow) => (
