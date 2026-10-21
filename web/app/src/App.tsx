@@ -25,6 +25,9 @@ import {
   Button,
   IconDaemon,
   IconDiagnostics,
+  IconArrowBoth,
+  IconFilter,
+  IconGlobe,
   IconIdentity,
   IconInbound,
   IconLock,
@@ -67,6 +70,9 @@ import { Diagnostics } from './screens/Diagnostics';
 import { PathEditor } from './screens/PathEditor';
 import { Users } from './screens/Users';
 import { Routes } from './screens/Routes';
+import { Rules } from './screens/Rules';
+import { DNS } from './screens/DNS';
+import { Flows } from './screens/Flows';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { LanguageSwitcher, useT, type MessageKey } from './i18n';
 
@@ -77,11 +83,14 @@ const SCREENS = {
   identity: { title: 'Identity', icon: <IconIdentity />, render: () => <Identity /> },
   profiles: { title: 'Profiles', icon: <IconShield />, render: () => <Profiles /> },
   certificates: { title: 'Certificates', icon: <IconLock />, render: () => <Certificates /> },
+  rules: { title: 'Rules', icon: <IconFilter />, render: () => <Rules /> },
+  dns: { title: 'DNS', icon: <IconGlobe />, render: () => <DNS /> },
   peers: { title: 'Peers', icon: <IconPeers />, render: () => <Peers /> },
   paths: { title: 'Paths', icon: <IconPath />, render: () => <Paths /> },
   inbounds: { title: 'Inbounds', icon: <IconInbound />, render: () => <Inbounds /> },
   settings: { title: 'Settings', icon: <IconSettings />, render: () => <Settings /> },
   runtime: { title: 'Daemon', icon: <IconDaemon />, render: () => <Runtime /> },
+  flows: { title: 'Flows', icon: <IconArrowBoth />, render: () => <Flows /> },
   diagnostics: { title: 'Diagnostics', icon: <IconDiagnostics />, render: () => <Diagnostics /> },
 } as const;
 
@@ -384,9 +393,9 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const sections: SidebarSection[] = [
     { key: 'top', items: [nav('overview')] },
     { key: 'access', title: t('nav.group.access'), items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
-    { key: 'routing', title: t('nav.group.routing'), items: [nav('routes')] },
+    { key: 'routing', title: t('nav.group.routing'), items: [nav('rules'), nav('routes'), nav('dns')] },
     { key: 'mesh', title: t('nav.group.mesh'), items: [nav('peers', peerCount), nav('profiles')] },
-    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('diagnostics'), nav('paths')] },
+    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('flows'), nav('diagnostics'), nav('paths')] },
   ];
 
   // The overlay is always full width, so the compact brand belongs to the
