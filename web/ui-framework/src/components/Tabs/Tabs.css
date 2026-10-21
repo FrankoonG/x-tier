@@ -307,6 +307,10 @@
   }
 
   .stratum-tab__label {
+    /* The control sets line-height 1; with the ellipsis clip that cuts off
+     * descenders ("debug" rendered as "debuq"). The label gets its own
+     * line box, still centred by the flex row. */
+    line-height: var(--stratum-leading-tight);
     overflow: hidden;
     text-overflow: ellipsis;
   }

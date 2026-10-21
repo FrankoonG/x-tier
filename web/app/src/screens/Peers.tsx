@@ -33,6 +33,8 @@
  * ======================================================================== */
 import { Fragment, useMemo, useState } from 'react';
 import {
+  CopyButton,
+  Identifier,
   Badge,
   Banner,
   Button,
@@ -354,10 +356,16 @@ export function Peers() {
       key: 'node_id',
       header: 'Node ID',
       width: 170,
-      /* `Code`, not `Identifier`. This string is never parsed, never validated
-       * and has no key behind it — dressing it as a fingerprint would imply a
-       * verification that happens nowhere in the backend. */
-      cell: (p) => <Code variant="subtle">{p.node_id}</Code>,
+      /* A v2 node ID is canonical (`xtier-v2-ed25519-` + base32 of the key
+       * fingerprint), so it gets the same truncation as the local ID and a copy
+       * button; the full value would wrap the row onto four lines. Legacy
+       * free-form IDs stay plain `Code`. */
+      cell: (p) => /^xtier-v2-ed25519-[a-z2-7]{52}$/.test(p.node_id)
+        ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-2)' }}>
+            <Identifier value={p.node_id} head={12} tail={6} size="sm" />
+            <CopyButton value={p.node_id} size="xs" variant="ghost" aria-label={`Copy node ID of ${p.name}`} />
+          </span>
+        : <Code variant="subtle">{p.node_id}</Code>,
     },
     {
       key: 'direction',

@@ -61,6 +61,16 @@
     table-layout: fixed;
   }
 
+  /* Inside a horizontally scrolling area the content box is max-content, so a
+   * percentage width is cyclic. Chrome resolves it for a fixed-layout table
+   * with an auto trailing column to ~1,000,000px: the empty state is centred
+   * off-screen and the scroll range becomes a million pixels. Size to content
+   * there, and still fill the viewport. */
+  .stratum-scroll-area__content > .stratum-table {
+    inline-size: max-content;
+    min-inline-size: 100%;
+  }
+
   .stratum-table[data-bordered] {
     border: 1px solid var(--stratum-border);
     border-radius: var(--stratum-radius-md);
