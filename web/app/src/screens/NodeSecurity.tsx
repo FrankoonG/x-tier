@@ -21,7 +21,7 @@ import { MutationDialog, useMutationDialog, type MutationSpec } from '../compone
 import {
   acceptsInbound, buildBinding, carrierId, dialsOutbound, newBindingDraft, nodeCarriers, type BindingDraft,
 } from './nodeSecurity/nodeSecurityDraft';
-import { LiveSwitch, Muted, NotObserved, Observed, Small, StateBadge, Stack, shortHex, useLive } from './network/common';
+import { LiveSwitch, Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, field, shortHex, useLive } from './network/common';
 
 interface Editing { existing: NodeSecurityEntry | null; revision: number; draft: BindingDraft }
 
@@ -58,6 +58,23 @@ export function NodeSecurity() {
   const review = (spec: MutationSpec) => { if (current) mutation.open(spec); };
   const catalog = { peers: peerList, inbounds: inboundList, bindings: bindings ?? [] };
 
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+  /** The binding the daemon would save, read back from the dry run. */
+  const bindingSummary = (payload: unknown) => {
+    const binding = field(payload, 'result', 'binding', 'binding');
+    const mode = (text(field(binding, 'credential_mode')) ?? '') as keyof typeof MODE_KEY;
+    return <PreviewRows rows={[
+      [t('nodeSecurity.col.binding'), text(field(payload, 'result', 'id'))],
+      [t('nodeSecurity.col.peer'), text(field(binding, 'peer_name'))],
+      [t('nodeSecurity.col.book'), text(field(binding, 'book_id')) ? shortHex(text(field(binding, 'book_id'))!, 16) : undefined],
+      [t('nodeSecurity.f.credentialMode'), binding ? t(MODE_KEY[mode] ?? 'nodeSecurity.mode.default') : undefined],
+      [t('nodeSecurity.f.localInbound'), text(field(binding, 'local_inbound_id'))],
+      [t('nodeSecurity.f.remoteInbound'), text(field(binding, 'remote_inbound_id'))],
+      [t('nodeSecurity.f.runtime'), text(field(binding, 'expected_runtime_instance_id'))],
+      [t('nodeSecurity.col.relay'), binding ? t(field(binding, 'allow_relay') === true ? 'nodeSecurity.relayAllowed' : 'nodeSecurity.relayNotAllowed') : undefined],
+      [t('net.enabled'), binding ? t(field(binding, 'enabled') === true ? 'net.yes' : 'net.no') : undefined],
+    ]} note={field(binding, 'allow_relay') === true ? t('nodeSecurity.relayNote') : undefined} />;
+  };
   const describe = (binding: { allow_relay?: boolean; enabled: boolean }) => [
     t(binding.enabled ? 'nodeSecurity.enforced' : 'nodeSecurity.notEnforced'),
     t(binding.allow_relay ? 'nodeSecurity.relayNote' : 'nodeSecurity.noRelay'),
@@ -68,7 +85,7 @@ export function NodeSecurity() {
       const built = buildBinding({ ...newBindingDraft(entry), enabled }, entry, catalog);
       review({ operation: nodeSecurityMutations.put(built.id, built.binding, false), expectedRevision: read.data!.revision,
         title: t(enabled ? 'net.enableTitle' : 'net.disableTitle', { name: entry.id }), confirmLabel: t(enabled ? 'net.enable' : 'net.disable'),
-        description: describe(built.binding) });
+        description: describe(built.binding), summarise: bindingSummary });
     } catch (error) {
       setFormError(null);
       openEditor(entry);
@@ -79,6 +96,7 @@ export function NodeSecurity() {
     operation: nodeSecurityMutations.remove(entry.id), expectedRevision: read.data!.revision, destructive: true,
     title: t('net.deleteTitle', { name: entry.id }), confirmLabel: t('nodeSecurity.deleteConfirm'),
     description: t('nodeSecurity.deleteDesc', { peer: entry.binding.peer_name }),
+    summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'id'))]]} />,
   });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -92,6 +110,7 @@ export function NodeSecurity() {
         title: t(editing.existing ? 'net.updateTitle' : 'net.addTitle', { name: built.id }),
         confirmLabel: t(editing.existing ? 'net.applyChanges' : 'nodeSecurity.addConfirm'),
         description: describe(built.binding),
+        summarise: bindingSummary,
       });
       setFormError(null);
     } catch (error) {
@@ -120,7 +139,7 @@ export function NodeSecurity() {
       if (!status.data) return <NotObserved failure={status.failure} />;
       const row = statusById.get(entry.id);
       if (!row) return <NotObserved label={t(entry.binding.enabled ? 'nodeSecurity.notApplied' : 'nodeSecurity.notAppliedOff')} />;
-      return <Stack main={<StateBadge state={row.state} note={row.reason} />} detail={t('nodeSecurity.dialAccept', { dial: row.dial_state, accept: row.accept_state })} />;
+      return <Stack main={<StateBadge state={row.state} note={row.reason} />} detail={t('nodeSecurity.dialAccept', { dial: row.dial_state.replaceAll('_', ' '), accept: row.accept_state.replaceAll('_', ' ') })} />;
     } },
     { key: 'enabled', header: t('net.enabled'), width: 90, cell: (entry) => <Switch checked={entry.binding.enabled} aria-label={t('net.enableAria', { name: entry.id })}
       disabled={!current} onCheckedChange={(enabled) => reviewEnabled(entry, enabled)} /> },

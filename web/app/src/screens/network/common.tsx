@@ -3,7 +3,7 @@
  * "Daemon not running" when the daemon cannot answer at all, "Not observed"
  * when it answered with an error. Neither is ever drawn as zero or off. */
 import { useEffect, type ReactNode } from 'react';
-import { Badge, Row, Switch, Timestamp, Tooltip } from '@stratum/ui';
+import { Badge, Row, Switch, Table, Timestamp, Tooltip } from '@stratum/ui';
 import type { BadgeVariant } from '@stratum/ui';
 import type { FailureView } from '../../api/errors';
 import { useT, type MessageKey } from '../../i18n';
@@ -63,8 +63,10 @@ export function stateVariant(state: string | undefined): BadgeVariant {
       return 'success';
     case 'failed': case 'recovery_required': case 'refused': case 'expired':
       return 'danger';
-    case 'uncertain': case 'preparing': case 'starting': case 'degraded': case 'pending': case 'unavailable':
+    case 'uncertain': case 'preparing': case 'starting': case 'degraded': case 'unavailable':
       return 'warning';
+    case 'pending': case 'pending-invitation':
+      return 'info';
     case 'disabled': case 'removed': case 'stopped': case 'inactive':
       return 'neutral';
     default:
@@ -85,6 +87,7 @@ const STATE_KEYS = [
   'state.running', 'state.active', 'state.failed', 'state.disabled', 'state.unavailable', 'state.uncertain', 'state.preparing',
   'state.recovery_required', 'state.expired', 'state.removed', 'state.pending', 'state.completed', 'state.canceled',
   'state.consumed', 'state.revoked', 'state.ready', 'state.paused', 'state.closed', 'state.applied', 'state.stopped',
+  'state.pending-invitation', 'state.bound',
 ] as const;
 
 export function Muted({ children }: { children: ReactNode }) {
@@ -119,7 +122,41 @@ export function Toolbar({ children }: { children: ReactNode }) {
   return <Row gap="var(--stratum-space-6)" wrap={false}>{children}</Row>;
 }
 
+/** Go's zero time ("0001-01-01T00:00:00Z") means "not set", never a date two millennia ago. */
+export function goTime(value: string | undefined | null): string | null {
+  return value && !value.startsWith('0001-01-01') ? value : null;
+}
+
 /** Unix seconds → milliseconds for Timestamp. */
 export function unixMs(seconds: number | undefined | null): number | null {
   return seconds ? seconds * 1000 : null;
+}
+
+/** A field of a dry-run result, read defensively: the daemon's answer is evidence, not a promise. */
+export function field(value: unknown, ...path: string[]): unknown {
+  let current: unknown = value;
+  for (const key of path) {
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current;
+}
+
+export type PreviewRow = [label: string, value: ReactNode];
+
+/** The daemon's proposed values in a change dialog, in the operator's terms. Empty values are left out. */
+export function PreviewRows({ rows, note }: { rows: PreviewRow[]; note?: ReactNode }) {
+  const { t } = useT();
+  const data = rows.filter(([, value]) => value !== undefined && value !== null && value !== '').map(([label, value]) => ({ label, value }));
+  return (
+    <div style={{ display: 'grid', gap: 'var(--stratum-space-5)', overflowWrap: 'anywhere' }}>
+      {data.length > 0 && <Table data={data} rowKey={(row) => row.label} layout="fixed" aria-label={t('net.proposedChanges')}
+        style={{ fontSize: 'var(--stratum-text-md)', color: 'var(--stratum-text)' }}
+        columns={[
+          { key: 'field', header: t('net.field'), width: '40%', cell: (row) => row.label },
+          { key: 'proposed', header: t('net.proposed'), cell: (row) => <strong>{row.value}</strong> },
+        ]} />}
+      {note && <p style={{ margin: 0, color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>{note}</p>}
+    </div>
+  );
 }

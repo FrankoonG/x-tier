@@ -23,7 +23,7 @@ import {
   type SyncPullDraft,
 } from './books/booksView';
 import { canonicalAddrPort } from './network/address';
-import { Muted, NotObserved, Observed, Small, StateBadge, Stack, shortHex, shortNode, unixMs } from './network/common';
+import { Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, field, shortHex, shortNode, unixMs } from './network/common';
 
 type Action =
   | { kind: 'pull'; book: BookView; draft: SyncPullDraft }
@@ -58,6 +58,9 @@ export function AddressBook() {
 
   const reloadAll = () => { void read.reload(); void enrollments.reload(); void sync.reload(); setDetailKey((key) => key + 1); };
   const review = (spec: MutationSpec) => mutation.open({ ...spec, revisionScope: 'books', rereadRevision: reread });
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+  const changeRow = (payload: unknown): [string, string | undefined] => [t('book.change'),
+    field(payload, 'changed') === true ? t('book.willChange') : field(payload, 'changed') === false ? t('book.noChange') : undefined];
 
   const reviewCancel = (request: JoinRequestView) => {
     if (enrollments.data === null) return;
@@ -65,12 +68,23 @@ export function AddressBook() {
       operation: bookMutations.cancelEnrollment(request.request_id), expectedRevision: enrollments.data.revision, destructive: true,
       title: t('book.cancelTitle'), confirmLabel: t('book.cancelConfirm'),
       description: t('book.cancelDesc', { book: bookName(request.book_id) }),
+      summarise: (payload) => <PreviewRows rows={[
+        [t('book.col.request'), shortHex(request.request_id, 12)],
+        [t('book.col.book'), bookName(request.book_id)],
+        [t('net.state'), text(field(payload, 'result', 'request', 'state'))],
+        changeRow(payload),
+      ]} />,
     });
   };
   const reviewRevoke = (book: BookView, invite: InviteView, revision: number) => review({
     operation: bookMutations.revokeInvite(book.book_id, invite.invite_id), expectedRevision: revision, destructive: true,
     title: t('book.revokeTitle'), confirmLabel: t('book.revokeConfirm'),
     description: t('book.revokeDesc', { node: shortNode(invite.intended_node_id) }),
+    summarise: (payload) => <PreviewRows rows={[
+      [t('book.col.invite'), invite.invite_id],
+      [t('net.state'), text(field(payload, 'result', 'view', 'state'))],
+      changeRow(payload),
+    ]} />,
   });
   const bookName = (id: string) => {
     const book = books?.find((item) => item.book_id === id);
@@ -90,6 +104,12 @@ export function AddressBook() {
           title: t('book.pullTitle', { book: bookLabel(action.book) }), confirmLabel: t('book.pullConfirm'),
           description: t('book.pullDesc', { peer: shortNode(input.peerNodeId), target: input.target, inbound: input.inboundId }),
           unpreviewedNotice: t('book.pullNotice'),
+          summarise: () => <PreviewRows rows={[
+            [t('book.col.book'), bookLabel(action.book)],
+            [t('book.peerNodeId'), input.peerNodeId],
+            [t('book.target'), input.target],
+            [t('book.inboundId'), input.inboundId],
+          ]} />,
         });
       } else {
         const problem = presenceLifetimeProblem(action.lifetime);
@@ -98,6 +118,15 @@ export function AddressBook() {
           operation: bookMutations.publishPresence(action.book.book_id, action.lifetime!), expectedRevision: booksRevision,
           title: t('book.presenceTitle', { book: bookLabel(action.book) }), confirmLabel: t('book.presenceConfirm'),
           description: t('book.presenceDesc', { seconds: action.lifetime! }),
+          summarise: (payload) => {
+            const outcomes = field(payload, 'result', 'outcomes');
+            return <PreviewRows rows={[
+              [t('book.col.book'), bookLabel(action.book)],
+              [t('book.lifetime'), t('net.seconds', { count: action.lifetime! })],
+              [t('book.outcome'), Array.isArray(outcomes) && outcomes.length ? outcomes.join(', ') : undefined],
+              changeRow(payload),
+            ]} />;
+          },
         });
       }
       setActionError(null);
@@ -346,7 +375,9 @@ function BookDetail({ book, onRevoke, onPresence, onPull }: {
         </TabPanel>
         <TabPanel value="directory">
           <div style={{ paddingBlockStart: 'var(--stratum-space-6)' }}>
-            {directory.failure ? <FailureNotice failure={directory.failure} variant="inline" /> : (
+            {directory.failure ? (directory.failure.code === 'book.governance_missing'
+              ? <InlineMessage variant="info">{t('book.governanceMissing')}</InlineMessage>
+              : <FailureNotice failure={directory.failure} variant="inline" />) : (
               <Table data={records ?? []} columns={recordColumns} rowKey={(record) => `${record.node_id}:${record.head.kind}:${record.head.stream_id}`} density="compact"
                 loading={directory.loading && !records} captionHidden caption={t('book.recordsCaption')}
                 emptyState={<EmptyState headingLevel={3} size="sm" title={t('book.noRecords')} description={t('book.noRecordsBody')} />} />
@@ -360,7 +391,7 @@ function BookDetail({ book, onRevoke, onPresence, onPull }: {
                 <StateMatrix layout="stack" size="sm" label={t('book.tab.governance')} dimensions={[
                   { key: 'init', label: t('book.initialized'), value: t(gov.initialized ? 'net.yes' : 'net.no') },
                   { key: 'rev', label: t('book.stateRevision'), value: String(gov.state_revision) },
-                  { key: 'checkpoint', label: t('book.checkpoint'), value: gov.checkpoint ? `${gov.checkpoint.key_epoch} · ${gov.checkpoint.sequence}` : null },
+                  { key: 'checkpoint', label: t('book.checkpoint'), value: gov.checkpoint ? `${gov.checkpoint.key_epoch} · ${gov.checkpoint.sequence}` : t('net.none') },
                   ...(gov.governance_policy ? [
                     { key: 'grant', label: t('book.grantLifetime'), value: t('net.seconds', { count: gov.governance_policy.grant_lifetime_seconds }) },
                     { key: 'session', label: t('book.sessionLifetime'), value: t('net.seconds', { count: gov.governance_policy.session_lifetime_seconds }) },

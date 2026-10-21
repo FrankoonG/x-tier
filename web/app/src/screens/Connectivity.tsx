@@ -11,7 +11,7 @@ import {
 import { getInbounds } from '../api/control';
 import type { InboundsResponse } from '../api/types';
 import { describeFailure, type FailureView } from '../api/errors';
-import { useT } from '../i18n';
+import { useT, type MessageKey } from '../i18n';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
@@ -23,9 +23,16 @@ import {
   type ProfileDraft,
 } from './connectivity/connectivityDraft';
 import { ID_PATTERN } from './network/address';
-import { LiveSwitch, Muted, NotObserved, Observed, Small, StateBadge, Stack, useLive } from './network/common';
+import { LiveSwitch, Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, field, goTime, useLive } from './network/common';
 
 interface Editing { existingId: string | null; revision: number; draft: ProfileDraft }
+
+/** Probe refusals that are facts about the network, not panel errors. */
+const PROBE_FAILURE: Partial<Record<string, MessageKey>> = {
+  'connectivity.timeout': 'connectivity.probeTimeout',
+  'connectivity.source_bind': 'connectivity.probeBind',
+  'connectivity.gateway_response_invalid': 'connectivity.probeMalformed',
+};
 interface Adding { revision: number; id: string; profileId: string }
 type Row2 = { id: string; profile: ConnectivityProfile };
 
@@ -60,13 +67,36 @@ export function Connectivity() {
   const closeEditor = () => { setEditing(null); setFormError(null); };
   const review = (spec: MutationSpec) => { if (current) mutation.open(spec); };
   const catalog = { sources, inboundIds: inboundList.map((inbound) => inbound.id).filter((id): id is string => !!id) };
+  const yesNo = (value: unknown) => (typeof value === 'boolean' ? t(value ? 'net.yes' : 'net.no') : undefined);
+  const text = (value: unknown) => (typeof value === 'string' || typeof value === 'number' ? String(value) : undefined);
+  const profileRows = (profile: unknown) => {
+    const protocol = text(field(profile, 'protocol')) as keyof typeof PROTOCOL_LABEL | undefined;
+    return [
+      [t('connectivity.f.protocol'), protocol ? PROTOCOL_LABEL[protocol] ?? protocol : undefined],
+      [t('connectivity.f.transport'), text(field(profile, 'transport'))?.toUpperCase()],
+      [t('connectivity.col.gateway'), text(field(profile, 'gateway'))],
+      [t('connectivity.source'), text(field(profile, 'internal'))],
+      [t('connectivity.f.externalPort'), text(field(profile, 'external_port'))],
+      [t('net.inbound'), text(field(profile, 'inbound_id'))],
+      [t('connectivity.f.lifetime'), typeof field(profile, 'lifetime_seconds') === 'number' ? t('net.seconds', { count: field(profile, 'lifetime_seconds') as number }) : undefined],
+      [t('connectivity.f.trusted'), yesNo(field(profile, 'trusted_network'))],
+      [t('net.enabled'), yesNo(field(profile, 'enabled'))],
+    ] as [string, string | undefined][];
+  };
+  const leaseRows = (lease: unknown) => [
+    [t('connectivity.col.mapping'), text(field(lease, 'handle', 'id'))],
+    [t('connectivity.col.external'), text(field(lease, 'external'))],
+    [t('net.state'), text(field(lease, 'state'))],
+    [t('net.expires'), goTime(text(field(lease, 'expires_at'))) ?? undefined],
+  ] as [string, string | undefined][];
 
   const reviewEnabled = (row: Row2, enabled: boolean) => {
     try {
       const input = buildProfileInput({ ...newProfileDraft(row.id, row.profile, sources), enabled }, row.id, catalog);
       review({ operation: connectivityMutations.put(input, false), expectedRevision: read.data!.revision,
         title: t(enabled ? 'net.enableTitle' : 'net.disableTitle', { name: row.id }), confirmLabel: t(enabled ? 'net.enable' : 'net.disable'),
-        description: t(enabled ? 'connectivity.enableDesc' : 'connectivity.disableDesc') });
+        description: t(enabled ? 'connectivity.enableDesc' : 'connectivity.disableDesc'),
+        summarise: (payload) => <PreviewRows rows={profileRows(field(payload, 'result', 'profile'))} /> });
     } catch (error) {
       toast({ variant: 'warning', title: t('connectivity.cannotChange', { id: row.id }), message: error instanceof Error ? error.message : String(error) });
     }
@@ -74,13 +104,22 @@ export function Connectivity() {
   const reviewRemove = (row: Row2) => review({
     operation: connectivityMutations.remove(row.id), expectedRevision: read.data!.revision, destructive: true,
     title: t('net.deleteTitle', { name: row.id }), confirmLabel: t('connectivity.delete'), description: t('connectivity.deleteDesc'),
+    summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'removed'))]]} />,
   });
-  const reviewLease = (lease: MappingLease, remove: boolean) => review({
+  const reviewLease = async (stale: MappingLease, remove: boolean) => {
+    let lease = stale;
+    try {
+      const fresh = await getMappings();
+      lease = fresh.leases.find((item) => item.handle.id === stale.handle.id) ?? stale;
+    } catch { /* the dialog's own check reports a stale handle */ }
+    review({
     operation: remove ? connectivityMutations.removeMapping(lease.handle) : connectivityMutations.renewMapping(lease.handle),
     title: t(remove ? 'connectivity.removeTitle' : 'connectivity.renewTitle', { id: lease.handle.id }),
     confirmLabel: t(remove ? 'connectivity.removeConfirm' : 'connectivity.renew'), destructive: remove,
     description: remove ? t('connectivity.removeDesc', { external: lease.external }) : t('connectivity.renewDesc'),
-  });
+    summarise: (payload) => <PreviewRows rows={[...leaseRows(field(payload, 'result', 'lease')), [t('connectivity.gatewayContacted'), field(payload, 'dry_run') === true ? t('connectivity.checkOnly') : undefined]]} />,
+    });
+  };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -94,6 +133,7 @@ export function Connectivity() {
         confirmLabel: t(editing.existingId ? 'net.applyChanges' : 'connectivity.addConfirm'),
         description: t('connectivity.reviewDesc', { protocol: PROTOCOL_LABEL[input.protocol], gateway: input.gateway, transport: input.transport.toUpperCase(),
           external: input.external_port, internal: `${input.source}:${input.internal_port}` }),
+        summarise: (payload) => <PreviewRows rows={profileRows(field(payload, 'result', 'profile'))} />,
       });
       setFormError(null);
     } catch (error) {
@@ -112,12 +152,19 @@ export function Connectivity() {
     const profile = read.data.profiles[adding.profileId];
     if (!ID_PATTERN.test(adding.id.trim())) { setAddError(t('connectivity.mappingIdProblem')); return; }
     if (!profile) { setAddError(t('connectivity.chooseProfile')); return; }
-    const blocker = mappingBlocker(profile);
+    const blocker = mappingBlocker(profile, inboundList);
     if (blocker) { setAddError(blocker); return; }
     mutation.open({
       operation: connectivityMutations.addMapping(adding.id.trim(), adding.profileId), expectedRevision: adding.revision,
       title: t('connectivity.addMappingTitle', { id: adding.id.trim() }), confirmLabel: t('connectivity.addMapping'),
       description: t('connectivity.addMappingDesc', { gateway: profile.gateway, port: profile.external_port }),
+      summarise: (payload) => <PreviewRows rows={[
+        [t('connectivity.col.mapping'), text(field(payload, 'result', 'id'))],
+        [t('connectivity.profile'), text(field(payload, 'result', 'profile_id'))],
+        [t('connectivity.col.gateway'), text(field(payload, 'result', 'profile', 'gateway'))],
+        [t('connectivity.f.externalPort'), text(field(payload, 'result', 'profile', 'external_port'))],
+        [t('connectivity.gatewayContacted'), field(payload, 'result', 'gateway_contacted') === false ? t('connectivity.checkOnly') : undefined],
+      ]} />,
     });
     setAddError(null);
   };
@@ -131,16 +178,16 @@ export function Connectivity() {
       detail={t('connectivity.leaseSeconds', { transport: profile.transport.toUpperCase(), count: profile.lifetime_seconds })} /> },
     { key: 'inbound', header: t('net.inbound'), width: 130, cell: ({ profile }) => <Tag size="sm">{profile.inbound_id}</Tag> },
     { key: 'use', header: t('connectivity.col.use'), width: 150, cell: ({ profile }) => {
-      const blocker = mappingBlocker(profile);
+      const blocker = mappingBlocker(profile, inbounds.data ? inboundList : undefined);
       return blocker
-        ? <Tooltip trigger={<Badge size="sm" variant="neutral" tabIndex={0}>{t(!profile.enabled ? 'net.disabled' : !profile.trusted_network ? 'connectivity.untrusted' : 'connectivity.udpOnly')}</Badge>}>{blocker}</Tooltip>
+        ? <Tooltip trigger={<Badge size="sm" variant="neutral" tabIndex={0}>{t(!profile.enabled ? 'net.disabled' : !profile.trusted_network ? 'connectivity.untrusted' : profile.transport !== 'tcp' ? 'connectivity.udpOnly' : 'connectivity.cannotMap')}</Badge>}>{blocker}</Tooltip>
         : <Badge size="sm" variant="success">{t('connectivity.canMap')}</Badge>;
     } },
     { key: 'actions', header: '', headerLabel: t('connectivity.actions'), width: 58, align: 'end', cell: (row) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: row.id })} />}>
         <MenuItem disabled={!current} onSelect={() => openEditor(row)}>{t('connectivity.edit')}</MenuItem>
         <MenuItem disabled={!current} onSelect={() => reviewEnabled(row, !row.profile.enabled)}>{t(row.profile.enabled ? 'net.disable' : 'net.enable')}</MenuItem>
-        <MenuItem disabled={!current || !!mappingBlocker(row.profile) || !runtimeObserved} onSelect={() => openAdd(row.id)}>{t('connectivity.addMapping')}</MenuItem>
+        <MenuItem disabled={!current || !!mappingBlocker(row.profile, inbounds.data ? inboundList : undefined) || !runtimeObserved} onSelect={() => openAdd(row.id)}>{t('connectivity.addMapping')}</MenuItem>
         <MenuSeparator />
         <MenuItem disabled={!current} onSelect={() => reviewRemove(row)}>{t('connectivity.delete')}</MenuItem>
       </Menu>
@@ -154,17 +201,17 @@ export function Connectivity() {
     { key: 'state', header: t('net.state'), width: 150, cell: (lease) => <StateBadge state={lease.state} note={lease.last_error?.replaceAll('_', ' ')} /> },
     { key: 'external', header: t('connectivity.col.external'), cell: (lease) => <Stack main={<Code variant="plain">{lease.external || '—'}</Code>}
       detail={t(lease.peer_verified ? 'connectivity.peerVerified' : 'connectivity.notVerified')} /> },
-    { key: 'expires', header: t('net.expires'), width: 130, cell: (lease) => <Timestamp value={lease.expires_at} display="relative" size="sm" /> },
-    { key: 'renew', header: t('connectivity.col.renewAfter'), width: 130, cell: (lease) => <Timestamp value={lease.renew_after} display="relative" size="sm" /> },
+    { key: 'expires', header: t('net.expires'), width: 130, cell: (lease) => goTime(lease.expires_at) ? <Timestamp value={goTime(lease.expires_at)} display="relative" size="sm" /> : <Muted>—</Muted> },
+    { key: 'renew', header: t('connectivity.col.renewAfter'), width: 130, cell: (lease) => goTime(lease.renew_after) ? <Timestamp value={goTime(lease.renew_after)} display="relative" size="sm" /> : <Muted>—</Muted> },
     { key: 'actions', header: '', headerLabel: t('connectivity.mappingActions'), width: 160, align: 'end', cell: (lease) => <Row gap="var(--stratum-space-3)" wrap={false}>
-      <Button size="xs" variant="ghost" disabled={!current} onClick={() => reviewLease(lease, false)}>{t('connectivity.renew')}</Button>
-      <Button size="xs" variant="ghost" disabled={!current} onClick={() => reviewLease(lease, true)}>{t('connectivity.remove')}</Button>
+      <Button size="xs" variant="ghost" disabled={!current} onClick={() => void reviewLease(lease, false)}>{t('connectivity.renew')}</Button>
+      <Button size="xs" variant="ghost" disabled={!current} onClick={() => void reviewLease(lease, true)}>{t('connectivity.remove')}</Button>
     </Row> },
   ];
 
   const total = profiles?.length ?? 0;
   const profileOptions = (profiles ?? []).map(({ id, profile }) => {
-    const blocker = mappingBlocker(profile);
+    const blocker = mappingBlocker(profile, inbounds.data ? inboundList : undefined);
     return { value: id, label: id, description: blocker ?? `${profile.gateway} · ${t('connectivity.portLine', { port: profile.external_port })}`, disabled: !!blocker };
   });
 
@@ -304,7 +351,9 @@ function ProbeCard({ sources, interfacesFailure }: { sources: readonly Interface
             <Button type="submit" variant="default" size="sm" loading={running} disabled={!sources.length}>{t('connectivity.probe')}</Button>
             <Small>{t('connectivity.probeNote')}</Small>
           </Row>
-          {failure && <FailureNotice failure={failure} variant="inline" />}
+          {failure && (PROBE_FAILURE[failure.code]
+            ? <InlineMessage variant="warning">{t(PROBE_FAILURE[failure.code]!)} <Code>{failure.code}</Code></InlineMessage>
+            : <FailureNotice failure={failure} variant="inline" />)}
           {observation && (
             <StateMatrix layout="stack" size="sm" label={t('connectivity.probeResult')} dimensions={[
               { key: 'mapped', label: t('connectivity.seenAs'), value: <Code variant="plain">{observation.mapped}</Code>, status: 'ok' },

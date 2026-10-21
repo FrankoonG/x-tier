@@ -15,7 +15,7 @@ import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
 import { parseIntent, specSummary, type ParsedIntent } from './forwarding/forwardingDraft';
-import { LiveSwitch, Muted, NotObserved, Observed, Small, StateBadge, Stack, shortNode, useLive } from './network/common';
+import { LiveSwitch, Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, field, shortNode, useLive } from './network/common';
 
 interface Editing { revision: number; text: string }
 
@@ -62,15 +62,19 @@ export function Forwarding() {
   };
   const closeEditor = () => { setEditing(null); setFormError(null); };
   const review = (spec: MutationSpec) => { if (current) mutation.open(spec); };
+  const yesNo = (value: unknown) => (typeof value === 'boolean' ? t(value ? 'net.yes' : 'net.no') : undefined);
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
 
   const reviewState = (intent: ForwardIntent, enabled: boolean) => review({
     operation: forwardingMutations.state(intent.spec.id, enabled), expectedRevision: read.data!.revision,
     title: t(enabled ? 'net.enableTitle' : 'net.disableTitle', { name: intent.spec.id }), confirmLabel: t(enabled ? 'net.enable' : 'net.disable'),
     description: t(enabled ? 'forwarding.enableDesc' : 'forwarding.disableDesc'),
+    summarise: (payload) => <PreviewRows rows={[[t('net.id'), text(field(payload, 'result', 'id'))], [t('net.enabled'), yesNo(field(payload, 'result', 'enabled'))]]} />,
   });
   const reviewRemove = (intent: ForwardIntent) => review({
     operation: forwardingMutations.remove(intent.spec.id), expectedRevision: read.data!.revision, destructive: true,
     title: t('net.deleteTitle', { name: intent.spec.id }), confirmLabel: t('forwarding.delete'), description: t('forwarding.deleteDesc'),
+    summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'id'))]]} />,
   });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -84,6 +88,13 @@ export function Forwarding() {
         title: exists ? t('forwarding.replaceTitle', { id: value.id }) : t('net.addTitle', { name: value.id }),
         confirmLabel: t(exists ? 'forwarding.replaceConfirm' : 'forwarding.addConfirm'),
         description: t('forwarding.reviewDesc', { summary: specSummary(value.spec), origin: shortNode(String(value.spec.origin ?? '')) }),
+        summarise: (payload) => <PreviewRows rows={[
+          [t('net.id'), text(field(payload, 'result', 'id'))],
+          [t('forwarding.col.forwards'), specSummary(value.spec)],
+          [t('forwarding.col.intent'), field(payload, 'result', 'created') === true ? t('forwarding.created') : field(payload, 'result', 'created') === false ? t('forwarding.replaced') : undefined],
+          [t('net.enabled'), yesNo(field(payload, 'result', 'enabled'))],
+          [t('forwarding.signature'), field(payload, 'result', 'signature_checked') === false ? t('forwarding.signatureLater') : undefined],
+        ]} />,
       });
       setFormError(null);
     } catch (error) {

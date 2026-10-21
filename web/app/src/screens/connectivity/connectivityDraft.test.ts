@@ -53,6 +53,12 @@ test('a saved profile round-trips through its inventory source', () => {
   assert.equal(draft.internalPort, '8443');
   assert.equal(mappingBlocker(saved), null);
   assert.match(mappingBlocker({ ...saved, transport: 'udp' }) ?? '', /TCP only/);
+  const node = { id: 'vless-node', protocol: 'vless', purpose: 'node', listen: '0.0.0.0:8443', enabled: true, certificate_id: 'tls' };
+  assert.equal(mappingBlocker(saved, [node]), null);
+  assert.match(mappingBlocker(saved, [{ ...node, certificate_id: undefined }]) ?? '', /TLS certificate/);
+  assert.match(mappingBlocker(saved, [{ ...node, listen: '127.0.0.1:8443' }]) ?? '', /listens on 127.0.0.1:8443/);
+  assert.equal(mappingBlocker(saved, [{ ...node, listen: '192.168.1.20:8443' }]), null);
+  assert.match(mappingBlocker(saved, []) ?? '', /no longer exists/);
   const lease = { profile: saved } as MappingLease;
   assert.equal(leaseProfileId(lease, { home: saved }), 'home');
   assert.equal(leaseProfileId(lease, { other: { ...saved, external_port: 444 } }), null);

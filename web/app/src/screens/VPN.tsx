@@ -25,7 +25,7 @@ import {
   PROTOCOL_LABEL, buildVPNInput, credentialProblem, credentialState, isIPsec, newVPNDraft, userWithCredential,
   type CredentialDraft, type VPNDraft,
 } from './vpn/vpnDraft';
-import { LiveSwitch, Muted, NotObserved, Observed, Small, StateBadge, Stack, useLive } from './network/common';
+import { LiveSwitch, Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, field, useLive } from './network/common';
 
 interface Editing { existing: VPNService | null; revision: number; draft: VPNDraft }
 interface Credential { revision: number; draft: CredentialDraft; resume: boolean }
@@ -42,12 +42,12 @@ export function VPN() {
   const certificates = useDomainRead<CertificateInventory>('vpn-certificates', () => getCertificates(), [epoch]);
   const services = read.data?.services ?? null;
   const serviceIds = (services ?? []).map((service) => service.id).join(',');
-  const statuses = useDomainRead<Map<string, StatusEntry>>(`vpn-status:${serviceIds}`, async () => {
+  const statuses = useDomainRead<Map<string, StatusEntry>>(`vpn-status:${serviceIds}@${read.data?.revision ?? ''}`, async () => {
     const entries = await Promise.all((services ?? []).map(async (service): Promise<[string, StatusEntry]> => {
       try { return [service.id, { data: await getVPNStatus(service.id), failure: null }]; } catch (error) { return [service.id, { data: null, failure: describeFailure(error) }]; }
     }));
     return new Map(entries);
-  }, [serviceIds, revision, epoch]);
+  }, [serviceIds, read.data?.revision, epoch]);
   const mutation = useMutationDialog();
   const [editing, setEditing] = useState<Editing | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -81,16 +81,41 @@ export function VPN() {
   };
   const closeEditor = () => { setEditing(null); setFormError(null); };
   const review = (spec: MutationSpec) => { if (current) { afterApply.current = null; mutation.open(spec); } };
+  const yesNo = (value: unknown) => (typeof value === 'boolean' ? t(value ? 'net.yes' : 'net.no') : undefined);
+  const text = (value: unknown) => (typeof value === 'string' || typeof value === 'number' ? String(value) : undefined);
+  /** The daemon's proposed service, from the dry run. */
+  const serviceSummary = (payload: unknown) => {
+    const service = field(payload, 'result', 'service');
+    const users = field(service, 'users');
+    const names = Array.isArray(users) ? users.map((user) => {
+      const id = text(field(user, 'user_id')) ?? '';
+      const addresses = field(user, 'addresses');
+      return `${userList.find((item) => item.id === id)?.username ?? id} ${Array.isArray(addresses) ? addresses.join(', ') : ''}`.trim();
+    }) : [];
+    const protocol = text(field(service, 'protocol')) as VPNProtocol | undefined;
+    return <PreviewRows rows={[
+      [t('vpn.col.service'), text(field(service, 'id'))],
+      [t('vpn.protocol'), protocol ? PROTOCOL_LABEL[protocol] ?? protocol : undefined],
+      [t('vpn.col.listen'), text(field(service, 'listen'))],
+      [t('vpn.f.pool'), text(field(service, 'pool'))],
+      [t('vpn.f.localId'), text(field(service, 'local_id'))],
+      [t('vpn.f.psk'), protocol === 'l2tp' ? t(field(service, 'psk_configured') ? 'net.saved' : 'net.none') : undefined],
+      [t('vpn.col.users'), names.length ? names.join(' · ') : t('net.none')],
+      [t('net.enabled'), yesNo(field(service, 'enabled'))],
+    ]} />;
+  };
 
   const reviewState = (service: VPNService, enabled: boolean) => review({
     operation: vpnMutations.state(service.id, enabled), expectedRevision: read.data!.revision,
     title: t(enabled ? 'net.enableTitle' : 'net.disableTitle', { name: service.id }), confirmLabel: t(enabled ? 'net.enable' : 'net.disable'),
     description: t(enabled ? 'vpn.enableDesc' : 'vpn.disableDesc'),
+    summarise: (payload) => <PreviewRows rows={[[t('vpn.col.service'), text(field(payload, 'result', 'id'))], [t('net.enabled'), yesNo(field(payload, 'result', 'service', 'enabled'))]]} />,
   });
   const reviewRemove = (service: VPNService) => review({
     operation: vpnMutations.remove(service.id), expectedRevision: read.data!.revision, destructive: true,
     title: t('net.deleteTitle', { name: service.id }), confirmLabel: t('vpn.delete'),
     description: t(service.users.length ? 'vpn.deleteInUse' : 'vpn.deleteDesc'),
+    summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'id'))]]} />,
   });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -106,7 +131,8 @@ export function VPN() {
         operation: vpnMutations.put(input, !editing.existing), expectedRevision: editing.revision,
         title: t(editing.existing ? 'net.updateTitle' : 'net.addTitle', { name: input.id }),
         confirmLabel: t(editing.existing ? 'net.applyChanges' : 'vpn.addConfirm'),
-        description: input.users.length ? t('vpn.assignsUsers', { count: input.users.length }) : t('vpn.assignsNone'),
+        description: input.users.length === 1 ? t('vpn.assignsUser') : input.users.length ? t('vpn.assignsUsers', { count: input.users.length }) : t('vpn.assignsNone'),
+        summarise: serviceSummary,
       });
       setFormError(null);
     } catch (error) {
@@ -131,6 +157,12 @@ export function VPN() {
         operation: userMutations.put(input, false), expectedRevision: credential.revision,
         title: t('vpn.credentialTitle', { protocol: PROTOCOL_LABEL[credential.draft.protocol], user: user.username }),
         confirmLabel: t('vpn.saveCredential'), description: t('vpn.credentialKept'),
+        summarise: (payload) => <PreviewRows rows={[
+          [t('vpn.user'), text(field(payload, 'result', 'user', 'username'))],
+          [t('vpn.protocol'), PROTOCOL_LABEL[credential.draft.protocol]],
+          [t(CREDENTIAL_KEY[credential.draft.protocol]), field(payload, 'result', 'user', 'credentials', credential.draft.protocol, 'configured') === true ? t('net.saved') : undefined],
+          [t('vpn.loginAllowed'), yesNo(field(payload, 'result', 'user', 'credentials', credential.draft.protocol, 'enabled'))],
+        ]} />,
       });
       setCredentialError(null);
     } catch (error) {
@@ -153,8 +185,9 @@ export function VPN() {
       const status = entry.data.status;
       const count = status.sessions?.length ?? status.application_flows?.length;
       return <Row gap="var(--stratum-space-3)" wrap={false}>
-        <StateBadge state={status.state} note={status.failure} />
-        {count !== undefined && <Small>{t(status.sessions ? 'vpn.sessionCount' : 'vpn.flowCount', { count })}</Small>}
+        <StateBadge state={status.failure ? 'failed' : status.state} note={status.failure ? `${status.state} · ${status.failure}` : undefined} />
+        {status.failure ? <Small>{status.failure.replaceAll('_', ' ')}</Small>
+          : count !== undefined && <Small>{t(status.sessions ? 'vpn.sessionCount' : 'vpn.flowCount', { count })}</Small>}
       </Row>;
     } },
     { key: 'enabled', header: t('net.enabled'), width: 90, cell: (service) => <Switch checked={service.enabled} aria-label={t('net.enableAria', { name: service.id })}
@@ -270,8 +303,9 @@ export function VPN() {
         if (afterApply.current === 'credential') {
           if (credential?.resume) rebase.current = true;
           setCredential(null);
+          setFormError(null);
         } else closeEditor();
-        void refresh(); void statuses.reload();
+        void refresh();
       }} />
     </Screen>
   );

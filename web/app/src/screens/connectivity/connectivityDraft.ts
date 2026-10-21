@@ -2,6 +2,7 @@
 import type {
   ConnectivityProfile, ConnectivityProfileInput, InterfaceSource, MappingLease, MappingProtocol, MappingTransport, ProbeInput,
 } from '../../api/connectivity.ts';
+import type { InboundConfig } from '../../api/types.ts';
 import { ID_PATTERN, canonicalAddrPort, portNumber } from '../network/address.ts';
 
 export const PROTOCOL_LABEL: Record<MappingProtocol, string> = { pcp: 'PCP', nat_pmp: 'NAT-PMP', upnp: 'UPnP' };
@@ -104,11 +105,31 @@ export function buildProfileInput(
   };
 }
 
-/** Why a profile cannot hold a mapping yet, or null when it can. */
-export function mappingBlocker(profile: ConnectivityProfile): string | null {
+/** A node inbound a mapping can expose: enabled, node purpose, with a TLS certificate. */
+export function mappableInbound(inbound: InboundConfig): boolean {
+  return inbound.enabled && inbound.purpose === 'node' && !!inbound.certificate_id;
+}
+
+/**
+ * Why a profile cannot hold a mapping yet, or null when it can. With the
+ * inbound list it also checks what the daemon will: the inbound is an enabled
+ * node TLS inbound listening on the internal port (any address or the source).
+ */
+export function mappingBlocker(profile: ConnectivityProfile, inbounds?: readonly InboundConfig[]): string | null {
   if (!profile.enabled) return 'The profile is disabled.';
   if (!profile.trusted_network) return 'The profile is not marked as a trusted network.';
   if (profile.transport !== 'tcp') return 'The daemon maps TCP only.';
+  if (!inbounds) return null;
+  const inbound = inbounds.find((item) => item.id === profile.inbound_id);
+  if (!inbound) return `Inbound ${profile.inbound_id} no longer exists.`;
+  if (!mappableInbound(inbound)) return `${profile.inbound_id} must be an enabled node inbound with a TLS certificate.`;
+  const listen = canonicalAddrPort(inbound.listen);
+  const internal = canonicalAddrPort(profile.internal);
+  const unspecified = /^(0\.0\.0\.0|\[::\]):/.test(inbound.listen.trim());
+  if (!listen || !internal || listen.port !== internal.port || listen.family !== internal.family
+    || (!unspecified && listen.host !== internal.host)) {
+    return `${profile.inbound_id} listens on ${inbound.listen}, not on ${profile.internal}.`;
+  }
   return null;
 }
 
