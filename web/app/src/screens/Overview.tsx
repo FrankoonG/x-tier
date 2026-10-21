@@ -30,6 +30,10 @@ function identityStatus(state: IdentityState | undefined) {
   return 'failed' as const;
 }
 
+/* State words are prose once translated; the matrix's mono face is for
+ * tokens and IDs and spaces Chinese and Korean words apart. */
+const Word = ({ children }: { children: string }) => <span style={{ fontFamily: 'var(--stratum-font-sans)' }}>{children}</span>;
+
 const adviseFailure = (code: string) => ({ ...adviseCode(code), code, detail: '', applied: false });
 
 function Titled({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -54,7 +58,7 @@ export function Overview() {
   const routes = useDomainRead<RoutesResponse>('overview-routes', getRoutes, [revision, epoch]);
   const runtime = useDomainRead<UserRuntimeResponse>('overview-runtime', () => getUserRuntime(''), [revision, epoch]);
 
-  const { t, tx } = useT();
+  const { t, tx, stateWord } = useT();
   const identity = local?.identity;
   const inbounds = local ? local.inbounds ?? [] : null;
   const peerCount = local?.peer_counts ? local.peer_counts.inbound + local.peer_counts.outbound + local.peer_counts.bidirectional : null;
@@ -140,7 +144,7 @@ export function Overview() {
             {localError ? <FailureNotice failure={adviseFailure(localError)} variant="inline" /> : (
               <StateMatrix label={t('overview.node')} layout="stack" dimensions={[
                 { key: 'name', label: t('overview.name'), value: local?.display_name || null },
-                { key: 'identity', label: t('overview.identity'), value: identity?.state ?? null, status: identityStatus(identity?.state) },
+                { key: 'identity', label: t('overview.identity'), value: identity ? <Word>{stateWord(identity.state)}</Word> : null, status: identityStatus(identity?.state) },
                 { key: 'node', label: t('overview.nodeId'), value: identity?.node_id ? <NodeId value={identity.node_id} /> : null },
                 { key: 'revision', label: t('overview.revision'), value: local ? String(local.revision) : null },
               ]} />
@@ -152,12 +156,12 @@ export function Overview() {
           <CardBody>
             {daemonError ? <FailureNotice failure={adviseFailure(daemonError)} variant="inline" /> : (
               <StateMatrix label={t('overview.runtime')} layout="stack" dimensions={[
-                { key: 'daemon', label: t('overview.daemon'), value: daemon?.state ?? null, status: daemon ? (daemon.state === 'running' ? 'ok' : 'inactive') : 'unknown' },
+                { key: 'daemon', label: t('overview.daemon'), value: daemon ? <Word>{stateWord(daemon.state)}</Word> : null, status: daemon ? (daemon.state === 'running' ? 'ok' : 'inactive') : 'unknown' },
                 { key: 'started', label: t('overview.started'), value: daemon ? <Timestamp value={daemon.started_at} display="relative" /> : null },
-                { key: 'applied', label: t('overview.applied'), value: daemon ? t('overview.revisionN', { n: daemon.reconcile.applied_revision }) : null,
+                { key: 'applied', label: t('overview.applied'), value: daemon ? <Word>{t('overview.revisionN', { n: daemon.reconcile.applied_revision })}</Word> : null,
                   status: daemon ? (daemon.reconcile.state === 'applied' ? 'ok' : daemon.reconcile.state === 'failed' ? 'failed' : 'degraded') : undefined },
-                { key: 'xray', label: 'Xray', value: daemon?.xray.state ?? null, status: runtimeStatus(daemon?.xray.state) },
-                { key: 'rendr', label: 'Rendr', value: daemon?.rendr.state ?? null, status: runtimeStatus(daemon?.rendr.state) },
+                { key: 'xray', label: 'Xray', value: daemon ? <Word>{stateWord(daemon.xray.state)}</Word> : null, status: runtimeStatus(daemon?.xray.state) },
+                { key: 'rendr', label: 'Rendr', value: daemon ? <Word>{stateWord(daemon.rendr.state)}</Word> : null, status: runtimeStatus(daemon?.rendr.state) },
               ]} />
             )}
           </CardBody>

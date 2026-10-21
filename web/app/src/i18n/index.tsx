@@ -2,7 +2,7 @@
  * kept in localStorage. Missing translations fall back to English. */
 import { createContext, Fragment, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Select } from '@stratum/ui';
-import type { MessageKey } from './en.ts';
+import { en, type MessageKey } from './en.ts';
 import { initialLocale, translate, type Locale } from './core.ts';
 
 export { initialLocale, translate, type Locale };
@@ -19,6 +19,8 @@ interface I18n {
   t: (key: MessageKey, vars?: Record<string, string | number>) => string;
   /** Like `t`, but placeholders may be React nodes (emphasis, links). */
   tx: (key: MessageKey, vars: Record<string, ReactNode>) => ReactNode;
+  /** A daemon state token (`running`, `backed`, …) in words; unknown tokens pass through. */
+  stateWord: (token: string) => string;
 }
 
 function interpolateNodes(text: string, vars: Record<string, ReactNode>): ReactNode {
@@ -29,9 +31,15 @@ function interpolateNodes(text: string, vars: Record<string, ReactNode>): ReactN
   });
 }
 
+function stateKey(token: string): MessageKey | null {
+  const key = `state.${token}`;
+  return key in en ? (key as MessageKey) : null;
+}
+
 const Context = createContext<I18n>({
   locale: 'en', setLocale: () => {}, t: (key, vars) => translate('en', key, vars),
   tx: (key, vars) => interpolateNodes(translate('en', key), vars),
+  stateWord: (token) => { const key = stateKey(token); return key ? translate('en', key) : token; },
 });
 
 /* Set before the re-render, not in an effect: screen readers and CJK font
@@ -58,6 +66,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     locale, setLocale,
     t: (key, vars) => translate(locale, key, vars),
     tx: (key, vars) => interpolateNodes(translate(locale, key), vars),
+    stateWord: (token) => { const key = stateKey(token); return key ? translate(locale, key) : token; },
   }), [locale, setLocale]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

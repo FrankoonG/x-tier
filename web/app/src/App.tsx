@@ -190,10 +190,13 @@ function useHashRoute(): [Route, (screen: ScreenKey, sub?: string | null) => voi
  */
 function ThemeControl() {
   const { preference, theme, cycle } = useTheme();
+  const { t } = useT();
 
   const icon =
     preference === 'system' ? <IconSystem /> : preference === 'dark' ? <IconMoon /> : <IconSun />;
   const next = preference === 'light' ? 'dark' : preference === 'dark' ? 'system' : 'light';
+  const words = { preference: t(`shell.theme.${preference}`), theme: t(`shell.theme.${theme}`), next: t(`shell.theme.${next}`) };
+  const system = preference === 'system';
 
   return (
     <Tooltip
@@ -203,23 +206,19 @@ function ThemeControl() {
           size="sm"
           iconOnly
           icon={icon}
-          aria-label={`Theme: ${preference}${
-            preference === 'system' ? `, currently ${theme}` : ''
-          }. Activate for ${next}.`}
+          aria-label={t(system ? 'shell.theme.ariaSystem' : 'shell.theme.aria', words)}
           onClick={cycle}
         />
       }
     >
-      Theme follows <strong>{preference}</strong>
-      {preference === 'system' ? `, currently ${theme}` : ''}. Next: {next}.
+      {t(system ? 'shell.theme.tipSystem' : 'shell.theme.tip', words)}
     </Tooltip>
   );
 }
 
-/** Revision, last read, and the one control that re-reads everything. */
 function ControlIndicator({ compact = false }: { compact?: boolean }) {
   const { revision, revisionRead, fetchedAt, loading, refresh, daemon, daemonError } = useControl();
-  const { t } = useT();
+  const { t, stateWord } = useT();
 
   return (
     <Row gap="var(--stratum-space-6)" wrap={false}>
@@ -228,7 +227,7 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
           <span style={{ display: 'inline-flex' }}>
             <StatusDot
               status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
-              label={daemonError ? t('shell.notObserved') : (daemon?.state ?? t('shell.unread'))}
+              label={daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread')}
               labelVisible={!compact}
               size="sm"
             />
@@ -236,10 +235,10 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
         }
       >
         {daemonError
-          ? 'The daemon could not be reached, so its state is unknown — which is not the same as stopped.'
+          ? t('shell.daemonTip.error')
           : daemon
-            ? `The daemon reports ${daemon.state}.`
-            : 'The daemon has not been read yet.'}
+            ? t('shell.daemonTip.state', { state: stateWord(daemon.state) })
+            : t('shell.daemonTip.unread')}
       </Tooltip>
 
       {!compact && (
@@ -258,9 +257,7 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
           </Badge>
         }
       >
-        {revisionRead
-          ? 'Every change states the revision it was composed against, and is refused if the configuration has moved on since.'
-          : 'Neither plane has answered, so the revision is unknown — which is not the same as revision 0.'}
+        {revisionRead ? t('shell.revTip.read') : t('shell.revTip.unread')}
       </Tooltip>
 
       {!compact && fetchedAt && (
@@ -285,6 +282,7 @@ function ControlIndicator({ compact = false }: { compact?: boolean }) {
 }
 
 function SignOutControl({ onSignOut }: { onSignOut: () => void }) {
+  const { t } = useT();
   return (
     <Tooltip
       trigger={
@@ -293,12 +291,12 @@ function SignOutControl({ onSignOut }: { onSignOut: () => void }) {
           size="sm"
           iconOnly
           icon={<IconSignOut />}
-          aria-label="Sign out"
+          aria-label={t('shell.signOut')}
           onClick={onSignOut}
         />
       }
     >
-      Sign out
+      {t('shell.signOut')}
     </Tooltip>
   );
 }
@@ -307,6 +305,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [route, navigate] = useHashRoute();
   const { screen, sub } = route;
   const { refresh, local, daemon, daemonError } = useControl();
+  const { t, stateWord } = useT();
 
   /*
    * The sidebar has TWO modes and one button, and conflating them broke
@@ -328,11 +327,11 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
 
   const navToggle = isNarrow
     ? {
-        label: drawerOpen ? 'Close navigation' : 'Open navigation',
+        label: drawerOpen ? t('shell.nav.close') : t('shell.nav.open'),
         onClick: () => setDrawerOpen((o) => !o),
       }
     : {
-        label: collapsed ? 'Expand navigation' : 'Collapse navigation',
+        label: collapsed ? t('shell.nav.expand') : t('shell.nav.collapse'),
         onClick: () => setCollapsed((c) => !c),
       };
 
@@ -370,7 +369,6 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   // empty array — so an absent count and a zero count are different facts.
   const enabledListeners = local ? (local.inbounds ?? []).filter((i) => i.enabled).length : null;
 
-  const { t } = useT();
   const nav = (key: ScreenKey, count?: number | null) => ({
     key,
     label: SCREEN_TITLE_KEYS[key] ? t(SCREEN_TITLE_KEYS[key]!) : SCREENS[key].title,
@@ -452,7 +450,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
                 * withheld the reading. */
               <StatusDot
                 status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
-                label={`daemon: ${daemonError ? 'not observed' : (daemon?.state ?? 'unread')}`}
+                label={t('shell.daemonLabel', { state: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread') })}
                 size="sm"
               />
             ) : (
