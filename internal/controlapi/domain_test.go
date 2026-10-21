@@ -111,4 +111,6 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/routes/explain",
 	"PUT /v1/domain/routes/binding",
 	"DELETE /v1/domain/routes/binding",
+	// Flows
+	"POST /v1/domain/flows",
 }
