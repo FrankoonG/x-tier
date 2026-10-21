@@ -160,7 +160,7 @@ export interface CardBodyProps extends HTMLAttributes<HTMLDivElement> {
   padding?: CardPadding;
   /**
    * Makes the body the scrolling region. Defaults to `true` inside a `fill`
-   * card and `false` otherwise.
+   * card or when `scrollOrientation` is given, and `false` otherwise.
    *
    * Scrolling is delegated to `ScrollArea` rather than to a bare
    * `overflow: auto`, because a scroll container that is not focusable cannot
@@ -170,7 +170,11 @@ export interface CardBodyProps extends HTMLAttributes<HTMLDivElement> {
    * genuinely overflows, and brings the edge affordances with it.
    */
   scroll?: boolean;
-  /** Axes owned by the generated scroll region. Defaults to `vertical`. */
+  /**
+   * Axes owned by the generated scroll region. Defaults to `vertical`. Giving
+   * it implies `scroll`: asking for an axis and getting no scroll region was a
+   * silent no-op that clipped wide tables on phones.
+   */
   scrollOrientation?: ScrollAreaOrientation;
   /**
    * Accessible name for the scroll region, used only when the card has no
@@ -194,7 +198,7 @@ export const CardBody = forwardRef<HTMLDivElement, CardBodyProps>(function CardB
     ...rest
   } = props;
   const context = useContext(CardContext);
-  const isScrolling = scroll ?? context?.fill ?? false;
+  const isScrolling = scroll ?? (props.scrollOrientation !== undefined || (context?.fill ?? false));
   const labelledBy = context?.hasTitle ? context.titleId : undefined;
 
   return (
