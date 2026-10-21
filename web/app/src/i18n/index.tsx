@@ -57,11 +57,14 @@ export function useT() {
   return useContext(Context);
 }
 
-export function LanguageSwitcher({ size = 'sm' }: { size?: 'sm' | 'md' }) {
+const SHORT: Record<Locale, string> = { en: 'EN', zh: '中', ko: '한' };
+
+export function LanguageSwitcher({ size = 'sm', compact = false }: { size?: 'sm' | 'md'; compact?: boolean }) {
   const { locale, setLocale, t } = useT();
   return (
     <Select size={size} aria-label={t('shell.language')} value={locale} options={LOCALES}
-      onChange={(value) => value && setLocale(value as Locale)} style={{ inlineSize: '7.5rem' }} />
+      renderValue={compact ? (option) => (option ? SHORT[option.value as Locale] : '') : undefined}
+      onChange={(value) => value && setLocale(value as Locale)} style={{ inlineSize: compact ? '3.75rem' : '7.5rem' }} />
   );
 }
 

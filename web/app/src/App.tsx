@@ -485,7 +485,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
             <Row gap="var(--stratum-space-6)" wrap={false}>
               <ControlIndicator compact={isNarrow} />
               <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
-              <LanguageSwitcher />
+              <LanguageSwitcher compact={isNarrow} />
               <ThemeControl />
               <SignOutControl onSignOut={onSignOut} />
             </Row>
