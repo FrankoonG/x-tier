@@ -13,3 +13,4 @@ xtier.json.*
 *.bak.*
 keystore/
 .xtier-state/
+.worktrees/
