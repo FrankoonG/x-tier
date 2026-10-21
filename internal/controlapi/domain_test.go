@@ -103,4 +103,12 @@ var expectedDomainRoutes = []string{
 	// Geodata
 	"GET /v1/domain/geodata",
 	"DELETE /v1/domain/geodata",
+	// Route intents
+	"GET /v1/domain/routes",
+	"PUT /v1/domain/routes",
+	"DELETE /v1/domain/routes",
+	"PATCH /v1/domain/routes/state",
+	"POST /v1/domain/routes/explain",
+	"PUT /v1/domain/routes/binding",
+	"DELETE /v1/domain/routes/binding",
 }
