@@ -65,3 +65,20 @@ func decodeIDRead(body io.ReadCloser) (controlapi.DomainIDRequest, error) {
 
 // domainRuntimeReadTimeout bounds daemon runtime reads made for the panel.
 const domainRuntimeReadTimeout = 10 * time.Second
+
+// runtimeActionResult reports a runtime action (daemon state, not
+// configuration). It carries the unchanged configuration revision as both
+// before_revision and after_revision so clients can keep their staleness
+// checks; the panel recognises runtime-action paths and does not expect a
+// revision transition.
+func (s *Server) runtimeActionResult(dryRun bool, payload map[string]any) domainResult {
+	cfg, err := s.loadDomainConfig()
+	if err != nil {
+		return domainMutationErrorResultWithOutcome(err, 0, dryRun, controlapi.MutationOutcomeIndeterminate, nil)
+	}
+	return domainMutationJSONResult(dryRun, map[string]any{
+		"ok": true, "dry_run": dryRun, "changed": !dryRun,
+		"before_revision": cfg.Revision, "after_revision": cfg.Revision,
+		"result": payload,
+	})
+}
