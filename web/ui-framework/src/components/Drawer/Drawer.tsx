@@ -29,6 +29,7 @@ import {
   scheduleReturnFocus,
   useIsomorphicLayoutEffect,
 } from '../Popover/overlayFocus';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Drawer.css';
 
 export type DrawerSide = 'left' | 'right' | 'top' | 'bottom';
@@ -84,7 +85,11 @@ const CloseIcon = () => (
 /* -------------------------------------------------------------------------- */
 
 const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
-  {
+  props,
+  forwardedRef,
+) {
+  const strings = useStratumStrings().drawer;
+  const {
     open,
     onOpenChange,
     side = 'right',
@@ -94,16 +99,14 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
     footer,
     dismissible = true,
     showCloseButton,
-    closeLabel = 'Close',
+    closeLabel = strings.close,
     hideTitle = false,
     initialFocusRef,
     returnFocusRef,
     children,
     className,
     ...rest
-  },
-  forwardedRef,
-) {
+  } = props;
   const nodeId = useFloatingNodeId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const capturedReturnRef = useRef<HTMLElement | null>(null);

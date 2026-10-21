@@ -12,6 +12,7 @@ import {
   latencyStatus,
   truncateId,
 } from '../format';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Metric.css';
 
 type Span = HTMLAttributes<HTMLSpanElement>;
@@ -35,13 +36,14 @@ export const ByteSize = forwardRef<HTMLSpanElement, ByteSizeProps>(function Byte
   { bytes, base, precision, size = 'md', muted, className, ...rest },
   ref,
 ) {
+  const strings = useStratumStrings().metric;
   const text = formatBytes(bytes, { base, ...(precision !== undefined ? { precision } : {}) });
   return (
     <span
       // Before the spread: an unobserved value leaves this undefined, and
       // after the spread that would delete a consumer's own `title` rather
       // than fall back to it.
-      title={bytes != null ? `${bytes} bytes` : undefined}
+      title={bytes != null ? strings.bytesTitle(String(bytes)) : undefined}
       {...rest}
       ref={ref}
       data-stratum="metric"
@@ -78,6 +80,7 @@ export const Rate = forwardRef<HTMLSpanElement, RateProps>(function Rate(
   { bytesPerSecond, direction, precision, size = 'md', muted, className, ...rest },
   ref,
 ) {
+  const strings = useStratumStrings().metric;
   return (
     <span
       {...rest}
@@ -97,7 +100,7 @@ export const Rate = forwardRef<HTMLSpanElement, RateProps>(function Rate(
       )}
       {direction && (
         <span className="stratum-visually-hidden">
-          {direction === 'in' ? 'inbound ' : 'outbound '}
+          {`${direction === 'in' ? strings.inbound : strings.outbound} `}
         </span>
       )}
       {formatRate(bytesPerSecond, precision !== undefined ? { precision } : {})}
@@ -159,12 +162,19 @@ export const Latency = forwardRef<HTMLSpanElement, LatencyProps>(function Latenc
   { ms, good, fair, variant = 'text', size = 'md', muted, className, ...rest },
   ref,
 ) {
+  const strings = useStratumStrings().metric;
   const status = latencyStatus(ms, {
     ...(good !== undefined ? { good } : {}),
     ...(fair !== undefined ? { fair } : {}),
   });
   const band =
-    status === 'ok' ? 'good' : status === 'degraded' ? 'fair' : status === 'failed' ? 'poor' : 'unknown';
+    status === 'ok'
+      ? strings.latencyGood
+      : status === 'degraded'
+        ? strings.latencyFair
+        : status === 'failed'
+          ? strings.latencyPoor
+          : strings.latencyUnknown;
 
   return (
     <span
@@ -179,8 +189,8 @@ export const Latency = forwardRef<HTMLSpanElement, LatencyProps>(function Latenc
       data-unobserved={ms == null || undefined}
       className={clsx('stratum-metric', className)}
     >
-      {ms != null && ms >= 0 ? formatDuration(ms) : ms != null ? 'failed' : UNOBSERVED}
-      <span className="stratum-visually-hidden">, {band} latency</span>
+      {ms != null && ms >= 0 ? formatDuration(ms) : ms != null ? strings.latencyFailed : UNOBSERVED}
+      <span className="stratum-visually-hidden">, {band}</span>
     </span>
   );
 });

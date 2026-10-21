@@ -11,6 +11,7 @@ import type {
   RefAttributes,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { isInteractiveDescendant, type SelectionModel } from '../selection';
 import { closestRow, rowIndexOf, useRowNavigation } from '../rowNavigation';
 import {
@@ -142,15 +143,19 @@ export interface TableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>, 'c
  * watch.
  */
 const TableRoot = forwardRef(function Table<T>(
-  {
+  props: TableProps<T>,
+  ref: ForwardedRef<HTMLTableElement>,
+) {
+  const strings = useStratumStrings().table;
+  const {
     data,
     columns,
     rowKey,
     rowClassName,
-    emptyState = 'No rows',
+    emptyState = strings.empty,
     loading = false,
     loadingRows = 5,
-    loadingLabel = 'Loading rows',
+    loadingLabel = strings.loading,
     density = 'default',
     layout = 'auto',
     stickyHeader = false,
@@ -158,16 +163,15 @@ const TableRoot = forwardRef(function Table<T>(
     bordered = false,
     onRowClick,
     selection,
-    labelSelectAll = 'Select all rows',
-    labelSelectRow = () => 'Select row',
+    labelSelectAll = strings.selectAll,
+    labelSelectRow = () => strings.selectRow,
     caption,
     captionHidden = false,
     className,
     style,
     ...rest
-  }: TableProps<T>,
-  ref: ForwardedRef<HTMLTableElement>,
-) {
+  } = props;
+
   const bodyRef = useRef<HTMLTableSectionElement>(null);
   const interactive = Boolean(onRowClick || selection);
   const hasSelection = Boolean(selection);

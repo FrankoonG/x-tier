@@ -15,6 +15,8 @@ import './styles/index.css';
 
 export { ThemeProvider, themeInitScript, useTheme } from './providers/ThemeProvider';
 export type { ResolvedTheme, ThemeContextValue, ThemePreference, ThemeProviderProps } from './providers/ThemeProvider';
+export { StratumStringsProvider, defaultStratumStrings, useStratumStrings } from './providers/StratumStringsProvider';
+export type { StratumStrings, StratumStringsOverrides, StratumStringsProviderProps } from './providers/StratumStringsProvider';
 
 /* ------------------------------------------------------------------------ */
 /* Hooks */

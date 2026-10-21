@@ -1,5 +1,6 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './ConnectionStateBadge.css';
 
 /**
@@ -129,23 +130,22 @@ function glyphFor(kind: ConnectionStateKind): ReactNode {
  * role.
  */
 export const ConnectionStateBadge = forwardRef<HTMLSpanElement, ConnectionStateBadgeProps>(
-  function ConnectionStateBadge(
-    {
+  function ConnectionStateBadge(props, ref) {
+    const strings = useStratumStrings().connectionStateBadge;
+    const {
       states,
       current,
       showProgress = true,
       size = 'md',
       pulse,
       detail,
-      unknownLabel = 'state not observed',
-      progressLabel = (position, total) => `step ${position} of ${total}`,
-      terminalLabel = 'terminal state',
-      errorLabel = 'error state',
+      unknownLabel = strings.unknown,
+      progressLabel = strings.progress,
+      terminalLabel = strings.terminal,
+      errorLabel = strings.error,
       className,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
     const currentIndex = current == null ? -1 : states.findIndex((state) => state.id === current);
     const resolved = currentIndex >= 0 ? states[currentIndex] : undefined;
 

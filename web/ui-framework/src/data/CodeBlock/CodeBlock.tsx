@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useCopyAction } from '../_shared/useCopyAction';
 import { CheckIcon, CopyIcon, CrossIcon, WrapIcon } from '../_shared/icons';
@@ -150,8 +151,9 @@ function toLineSet(input: HighlightLines | undefined): Set<number> {
  * Marked lines carry a hidden textual marker as well as their tint, because the
  * tint alone says nothing to anyone who cannot see it.
  */
-export const CodeBlock = forwardRef<HTMLDivElement, CodeBlockProps>(function CodeBlock(
-  {
+export const CodeBlock = forwardRef<HTMLDivElement, CodeBlockProps>(function CodeBlock(props, ref) {
+  const strings = useStratumStrings().codeBlock;
+  const {
     code,
     language,
     title,
@@ -167,18 +169,17 @@ export const CodeBlock = forwardRef<HTMLDivElement, CodeBlockProps>(function Cod
     wrappable = true,
     tokens,
     onCopy,
-    label = 'Code',
-    labelCopy = 'Copy',
-    labelCopied = 'Copied',
-    labelCopyFailed = 'Copy failed',
-    labelWrap = 'Wrap lines',
-    labelHighlighted = 'highlighted',
+    label = strings.label,
+    labelCopy = strings.copy,
+    labelCopied = strings.copied,
+    labelCopyFailed = strings.copyFailed,
+    labelWrap = strings.wrap,
+    labelHighlighted = strings.highlighted,
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const [wrapValue, setWrapValue] = useControllableState<boolean>({
     value: wrap,
     defaultValue: defaultWrap,

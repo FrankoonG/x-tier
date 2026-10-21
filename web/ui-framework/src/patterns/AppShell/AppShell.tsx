@@ -8,6 +8,7 @@ import {
 } from 'react';
 import clsx from 'clsx';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './AppShell.css';
 
 const FOCUSABLE_SELECTOR = [
@@ -75,8 +76,9 @@ export interface AppShellProps extends Omit<HTMLAttributes<HTMLDivElement>, 'tit
  *   ScrollArea already makes. That tab stop is named via `contentLabel`,
  *   because an unnamed one announces as nothing.
  */
-export const AppShell = forwardRef<HTMLDivElement, AppShellProps>(function AppShell(
-  {
+export const AppShell = forwardRef<HTMLDivElement, AppShellProps>(function AppShell(props, ref) {
+  const strings = useStratumStrings().appShell;
+  const {
     sidebar,
     topbar,
     children,
@@ -84,14 +86,12 @@ export const AppShell = forwardRef<HTMLDivElement, AppShellProps>(function AppSh
     sidebarOpen = false,
     onSidebarOpenChange,
     mobileBreakpoint = 768,
-    skipLinkLabel = 'Skip to content',
-    closeNavigationLabel = 'Close navigation',
-    contentLabel = 'Main content',
+    skipLinkLabel = strings.skipLink,
+    closeNavigationLabel = strings.closeNavigation,
+    contentLabel = strings.content,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const contentId = useId();
   const isMobile = useMediaQuery(`(max-width: ${mobileBreakpoint - 1}px)`);
   const sidebarRef = useRef<HTMLDivElement>(null);
@@ -176,7 +176,7 @@ export const AppShell = forwardRef<HTMLDivElement, AppShellProps>(function AppSh
             ref={sidebarRef}
             className="stratum-app-shell__sidebar"
             {...(overlayOpen
-              ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Navigation', tabIndex: -1 }
+              ? { role: 'dialog', 'aria-modal': true, 'aria-label': strings.navigation, tabIndex: -1 }
               : {})}
             // Hidden from the a11y tree and from tab order when off-canvas, so
             // a keyboard user never tabs into an invisible drawer. React 19

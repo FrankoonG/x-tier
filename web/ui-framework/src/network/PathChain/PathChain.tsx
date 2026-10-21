@@ -1,5 +1,6 @@
 import { forwardRef, useMemo, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './PathChain.css';
 
 /** Reachability of a single hop, independent of every other hop. */
@@ -63,21 +64,20 @@ export interface PathChainProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'c
  * state, so a screen-reader user gets the same information a sighted user
  * reads from the colours.
  */
-export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function PathChain(
-  {
+export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function PathChain(props, ref) {
+  const strings = useStratumStrings().pathChain;
+  const {
     hops,
     separator = '/',
     alternates,
-    overflowLabel = (n) => `${n} alternate path${n === 1 ? '' : 's'}`,
+    overflowLabel = strings.alternates,
     onOverflowClick,
     maxInlineHops = 6,
     size = 'md',
     muted = false,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const resolved = useMemo(() => {
     // Index of the first hop that breaks the path. Everything at or after it
     // is displayed broken.
@@ -109,7 +109,7 @@ export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function Pa
   }, [resolved, maxInlineHops]);
 
   const summary = resolved
-    .map((h) => `${h.label ?? h.id} (${h.effective})`)
+    .map((h) => `${h.label ?? h.id} (${strings[h.effective]})`)
     .join(` ${separator} `);
 
   const renderHop = (h: (typeof resolved)[number], index: number) => (
@@ -120,8 +120,8 @@ export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function Pa
       data-subordinated={h.subordinated || undefined}
       title={
         h.subordinated
-          ? `${h.label ?? h.id} — reports ${h.own}, unreachable via this path${h.detail ? ` · ${h.detail}` : ''}`
-          : `${h.label ?? h.id} — ${h.effective}${h.detail ? ` · ${h.detail}` : ''}`
+          ? `${strings.subordinated(h.label ?? h.id, strings[h.own])}${h.detail ? ` · ${h.detail}` : ''}`
+          : `${h.label ?? h.id} — ${strings[h.effective]}${h.detail ? ` · ${h.detail}` : ''}`
       }
     >
       {h.label ?? h.id}
@@ -145,7 +145,7 @@ export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function Pa
       <span
         key="ellipsis"
         className="stratum-path-chain__ellipsis"
-        title={`${elided.hidden} more hop${elided.hidden === 1 ? '' : 's'}`}
+        title={strings.moreHops(elided.hidden)}
       >
         …
       </span>,

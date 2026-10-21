@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Avatar.css';
 
 export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
@@ -172,7 +173,6 @@ export interface AvatarGroupProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 const defaultFormatOverflow = (count: number): ReactNode => `+${count}`;
-const defaultOverflowLabel = (count: number): string => `${count} more`;
 
 /**
  * Overlapping row of avatars with a "+N" overflow chip.
@@ -184,19 +184,21 @@ const defaultOverflowLabel = (count: number): string => `${count} more`;
  * anything is wrapped.
  */
 export const AvatarGroup = forwardRef<HTMLDivElement, AvatarGroupProps>(function AvatarGroup(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().avatarGroup;
+  const {
     max,
     total,
     size,
     shape,
     formatOverflow = defaultFormatOverflow,
-    overflowLabel = defaultOverflowLabel,
+    overflowLabel = strings.overflow,
     className,
     children,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const items = Children.toArray(children);
   const shown = typeof max === 'number' && max >= 0 ? items.slice(0, max) : items;
   const overflow = Math.max(0, (total ?? items.length) - shown.length);

@@ -34,6 +34,7 @@ import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { MenuContext, type MenuContextValue } from '../Menu/Menu';
 import { usePresence } from '../../hooks/usePresence';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './ContextMenu.css';
 
 const VIEWPORT_PADDING = 8;
@@ -98,9 +99,13 @@ export const ContextMenu = forwardRef<HTMLDivElement, ContextMenuProps>(function
 });
 
 const ContextMenuRoot = forwardRef<HTMLDivElement, ContextMenuProps>(function ContextMenuRoot(
-  {
+  props,
+  forwardedRef,
+) {
+  const strings = useStratumStrings().contextMenu;
+  const {
     menu,
-    label = 'Context menu',
+    label = strings.label,
     children,
     disabled = false,
     open: openProp,
@@ -111,9 +116,7 @@ const ContextMenuRoot = forwardRef<HTMLDivElement, ContextMenuProps>(function Co
     onContextMenu,
     onKeyDown,
     ...rest
-  },
-  forwardedRef,
-) {
+  } = props;
   const [isOpen, setIsOpen] = useControllableState<boolean>({
     value: openProp,
     defaultValue: defaultOpen,

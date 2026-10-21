@@ -14,6 +14,7 @@ import { Button } from '../../components/Button/Button';
 import { useFieldControl } from '../../components/Field/Field';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import {
   joinIds,
   resolveAriaInvalid,
@@ -259,16 +260,6 @@ export interface CredentialFieldProps extends NativeInputProps {
   wrapperClassName?: string;
 }
 
-const DEFAULT_STRENGTH_LABELS = [
-  'very weak',
-  'weak',
-  'fair',
-  'strong',
-  'very strong',
-] as const;
-
-const DEFAULT_FORMAT_BITS = (bits: number) => `~${bits} bits`;
-
 /**
  * A field for a secret: pre-shared key, token, password, private key.
  *
@@ -301,8 +292,16 @@ const DEFAULT_FORMAT_BITS = (bits: number) => `~${bits} bits`;
  * interruption an assertive region would cause mid-task.
  */
 export const CredentialField = forwardRef<HTMLInputElement, CredentialFieldProps>(
-  function CredentialField(
-    {
+  function CredentialField(props, ref) {
+    const strings = useStratumStrings().credentialField;
+    const defaultStrengthLabels = [
+      strings.veryWeak,
+      strings.weak,
+      strings.fair,
+      strings.strong,
+      strings.veryStrong,
+    ] as const;
+    const {
       value,
       defaultValue = '',
       onChange,
@@ -333,18 +332,18 @@ export const CredentialField = forwardRef<HTMLInputElement, CredentialFieldProps
       error,
       hint,
 
-      labelReveal = 'Show secret',
-      labelHide = 'Hide secret',
-      labelCopy = 'Copy secret',
-      labelCopied = 'Copied to clipboard',
-      labelCopyFailed = 'Could not copy',
-      labelRegenerate = 'Generate a new secret',
-      labelStrength = 'Strength',
-      strengthLabels = DEFAULT_STRENGTH_LABELS,
-      labelStrengthUnmeasured = 'not measured',
-      labelAutoHidden = 'Secret hidden again',
-      labelRedacted = 'Hidden. Reveal to edit.',
-      formatBits = DEFAULT_FORMAT_BITS,
+      labelReveal = strings.reveal,
+      labelHide = strings.hide,
+      labelCopy = strings.copy,
+      labelCopied = strings.copied,
+      labelCopyFailed = strings.copyFailed,
+      labelRegenerate = strings.regenerate,
+      labelStrength = strings.strength,
+      strengthLabels = defaultStrengthLabels,
+      labelStrengthUnmeasured = strings.unmeasured,
+      labelAutoHidden = strings.autoHidden,
+      labelRedacted = strings.redacted,
+      formatBits = strings.bits,
 
       fullWidth = true,
       wrapperClassName,
@@ -356,9 +355,8 @@ export const CredentialField = forwardRef<HTMLInputElement, CredentialFieldProps
       onFocus,
       id: idProp,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
+
     /* Wiring published by an enclosing `<Field>`. Outside one this is an inert
      * object, so the standalone case needs no branch. The Field's `<label for>`
      * already points at `field.id`, so adopting it is not optional. */
@@ -467,7 +465,7 @@ export const CredentialField = forwardRef<HTMLInputElement, CredentialFieldProps
 
     const strengthBand =
       resolvedStrength && resolvedStrength.bits !== null
-        ? (strengthLabels[resolvedStrength.score] ?? DEFAULT_STRENGTH_LABELS[resolvedStrength.score])
+        ? (strengthLabels[resolvedStrength.score] ?? defaultStrengthLabels[resolvedStrength.score])
         : labelStrengthUnmeasured;
 
     const describedBy = joinIds(

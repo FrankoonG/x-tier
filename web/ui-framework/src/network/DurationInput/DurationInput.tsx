@@ -13,6 +13,7 @@ import { useFieldControl } from '../../components/Field/Field';
 import { Select } from '../../components/Select/Select';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { UNOBSERVED, formatCount } from '../format';
 import {
   ValidityMark,
@@ -182,8 +183,9 @@ const DEFAULT_FORMAT_RESOLVED = (ms: number | null) =>
  * `90 sec`, not `1.5 min`.
  */
 export const DurationInput = forwardRef<HTMLInputElement, DurationInputProps>(
-  function DurationInput(
-    {
+  function DurationInput(props, ref) {
+    const strings = useStratumStrings().durationInput;
+    const {
       value,
       defaultValue = null,
       onChange,
@@ -206,21 +208,21 @@ export const DurationInput = forwardRef<HTMLInputElement, DurationInputProps>(
       showMessage = true,
       validateOnBlurOnly = true,
 
-      unitLabel = 'Unit',
+      unitLabel = strings.unit,
       unitLabels,
       formatResolved = DEFAULT_FORMAT_RESOLVED,
-      unresolvedLabel = 'not set',
+      unresolvedLabel = strings.unresolved,
 
-      messageRequired = 'Enter a duration.',
-      messageNotANumber = 'Enter a number.',
-      messageNegative = 'A duration cannot be negative.',
+      messageRequired = strings.required,
+      messageNotANumber = strings.notANumber,
+      messageNegative = strings.negative,
       messageMin,
       messageMax,
-      messageInteger = 'Must resolve to a whole number of milliseconds.',
+      messageInteger = strings.integer,
 
       hint,
-      labelValid = 'valid',
-      labelInvalid = 'invalid',
+      labelValid = strings.valid,
+      labelInvalid = strings.invalid,
       invalid: invalidProp = false,
       fullWidth = true,
       wrapperClassName,
@@ -232,9 +234,18 @@ export const DurationInput = forwardRef<HTMLInputElement, DurationInputProps>(
       onFocus,
       id: idProp,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
+
+    // The exported `DURATION_UNIT_LABELS` stay English; what renders follows
+    // the strings provider. `ms` is a unit symbol and is never translated.
+    const unitText: Record<DurationUnit, string> = {
+      ms: DURATION_UNIT_LABELS.ms,
+      s: strings.unitSeconds,
+      m: strings.unitMinutes,
+      h: strings.unitHours,
+      d: strings.unitDays,
+    };
+
     /* Wiring published by an enclosing `<Field>`. Outside one this is an inert
      * object, so the standalone case needs no branch. The Field's `<label for>`
      * already points at `field.id`, so adopting it is not optional. */
@@ -337,7 +348,7 @@ export const DurationInput = forwardRef<HTMLInputElement, DurationInputProps>(
           valid: false,
           ms: resolved,
           unit: unitState,
-          message: messageMin?.(min) ?? `Must be at least ${formatCount(min)} ms.`,
+          message: messageMin?.(min) ?? strings.min(formatCount(min)),
         };
       }
       if (max !== undefined && resolved > max) {
@@ -346,7 +357,7 @@ export const DurationInput = forwardRef<HTMLInputElement, DurationInputProps>(
           valid: false,
           ms: resolved,
           unit: unitState,
-          message: messageMax?.(max) ?? `Must be at most ${formatCount(max)} ms.`,
+          message: messageMax?.(max) ?? strings.max(formatCount(max)),
         };
       }
       return { empty: false, valid: true, ms: resolved, unit: unitState, message: null };
@@ -364,6 +375,7 @@ export const DurationInput = forwardRef<HTMLInputElement, DurationInputProps>(
       messageInteger,
       messageMin,
       messageMax,
+      strings,
     ]);
 
     const emitValid = useEventCallback(onValidChange);
@@ -457,7 +469,7 @@ export const DurationInput = forwardRef<HTMLInputElement, DurationInputProps>(
             aria-label={unitLabel}
             options={allowedUnits.map((u) => ({
               value: u,
-              label: unitLabels?.[u] ?? DURATION_UNIT_LABELS[u],
+              label: unitLabels?.[u] ?? unitText[u],
             }))}
             value={unitState}
             disabled={disabled || readOnly}

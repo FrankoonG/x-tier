@@ -44,6 +44,7 @@ import {
   splitPlacement,
 } from './floatingOrigin';
 import { scheduleReturnFocus, useIsomorphicLayoutEffect } from './overlayFocus';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Popover.css';
 
 export type PopoverPlacement = Placement;
@@ -92,8 +93,9 @@ export interface PopoverProps extends Omit<HTMLAttributes<HTMLDivElement>, 'titl
 
 /* -------------------------------------------------------------------------- */
 
-const PopoverImpl = forwardRef<HTMLDivElement, PopoverProps>(function PopoverImpl(
-  {
+const PopoverImpl = forwardRef<HTMLDivElement, PopoverProps>(function PopoverImpl(props, forwardedRef) {
+  const strings = useStratumStrings().popover;
+  const {
     trigger,
     children,
     open: openProp,
@@ -107,13 +109,11 @@ const PopoverImpl = forwardRef<HTMLDivElement, PopoverProps>(function PopoverImp
     closeOnEscape = true,
     collisionPadding = 8,
     initialFocusRef,
-    closeLabel = 'Close',
+    closeLabel = strings.close,
     className,
     style,
     ...rest
-  },
-  forwardedRef,
-) {
+  } = props;
   if (import.meta.env?.DEV && !rest['aria-label'] && !rest['aria-labelledby']) {
     console.error(
       '[stratum] <Popover> renders role="dialog" and requires an accessible name. ' +

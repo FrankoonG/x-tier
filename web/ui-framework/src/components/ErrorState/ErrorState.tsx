@@ -12,6 +12,7 @@ import clsx from 'clsx';
 import { Button } from '../Button/Button';
 import { statusGlyph } from '../_shared/statusIcons';
 import type { HeadingLevel } from '../EmptyState/EmptyState';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './ErrorState.css';
 
 export type ErrorStateSize = 'sm' | 'md' | 'lg';
@@ -90,22 +91,26 @@ const COPIED_MS = 1600;
  * - `headingLevel` is explicit for the same reason as in `EmptyState`.
  */
 export const ErrorState = forwardRef<HTMLDivElement, ErrorStateProps>(function ErrorState(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().errorState;
+  const {
     icon,
     title,
     description,
     details,
     defaultDetailsOpen = false,
-    labelDetails = 'Technical details',
+    labelDetails = strings.details,
     labelDetailsOpen,
     onRetry,
-    labelRetry = 'Try again',
-    labelRetrying = 'Retrying',
+    labelRetry = strings.retry,
+    labelRetrying = strings.retrying,
     retrying = false,
     actions,
     copyable = true,
-    labelCopy = 'Copy',
-    labelCopied = 'Copied',
+    labelCopy = strings.copy,
+    labelCopied = strings.copied,
     size = 'md',
     variant = 'danger',
     align = 'center',
@@ -114,9 +119,7 @@ export const ErrorState = forwardRef<HTMLDivElement, ErrorStateProps>(function E
     announce = true,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const reactId = useId();
   const titleId = `${reactId}-title`;
   const Heading = `h${headingLevel}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';

@@ -1,5 +1,6 @@
 import { forwardRef, type CSSProperties, type HTMLAttributes } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { NodeGlyph } from './NodeGlyph';
 import type {
   EdgeStatus,
@@ -28,23 +29,6 @@ const BUILT_IN_ROLES = new Set<string>(ROLE_ORDER);
 const BUILT_IN_STATUSES = new Set<string>(STATUS_ORDER);
 
 const vars = (o: Record<string, string>): CSSProperties => o as CSSProperties;
-
-const DEFAULT_ROLE_LABELS: Record<GraphRole, string> = {
-  self: 'This node',
-  reachable: 'Reachable',
-  medium: 'Partially reachable',
-  offline: 'Offline',
-  native: 'Native',
-  nested: 'Nested',
-  disabled: 'Disabled',
-};
-
-const DEFAULT_STATUS_LABELS: Record<EdgeStatus, string> = {
-  ok: 'Healthy',
-  degraded: 'Degraded',
-  down: 'Down',
-  unknown: 'Not observed',
-};
 
 export interface TopologyLegendProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
   /**
@@ -114,8 +98,9 @@ export interface TopologyLegendProps extends Omit<HTMLAttributes<HTMLDivElement>
  * and announcing "image" before each row is pure noise.
  */
 export const TopologyLegend = forwardRef<HTMLDivElement, TopologyLegendProps>(
-  function TopologyLegend(
-    {
+  function TopologyLegend(props, ref) {
+    const strings = useStratumStrings().topologyLegend;
+    const {
       roles = ROLE_ORDER,
       roleStyles,
       roleLabels,
@@ -127,29 +112,36 @@ export const TopologyLegend = forwardRef<HTMLDivElement, TopologyLegendProps>(
       edgeStatusLabels,
 
       showTrafficKey = true,
-      trafficActiveLabel = 'Carrying traffic',
-      trafficIdleLabel = 'Measured, idle',
-      trafficUnobservedLabel = 'Throughput not observed',
+      trafficActiveLabel = strings.trafficActive,
+      trafficIdleLabel = strings.trafficIdle,
+      trafficUnobservedLabel = strings.trafficUnobserved,
 
-      nodesHeading = 'Nodes',
-      linksHeading = 'Links',
-      trafficHeading = 'Traffic',
+      nodesHeading = strings.nodesHeading,
+      linksHeading = strings.linksHeading,
+      trafficHeading = strings.trafficHeading,
       hideHeadings = false,
 
-      label = 'Topology legend',
+      label = strings.label,
 
       orientation = 'horizontal',
       size = 'md',
       className,
       ...rest
-    },
-    ref,
-  ) {
-    // Precedence: the English defaults, then a registered style's own `label`,
+    } = props;
+
+    // Precedence: the built-in names, then a registered style's own `label`,
     // then the explicit label props. A row never falls through to nothing — the
     // key itself is used as a last resort, because an unlabelled legend row is
     // strictly worse than no row at all.
-    const roleText: Record<string, string> = { ...DEFAULT_ROLE_LABELS };
+    const roleText: Record<string, string> = {
+      self: strings.roleSelf,
+      reachable: strings.roleReachable,
+      medium: strings.roleMedium,
+      offline: strings.roleOffline,
+      native: strings.roleNative,
+      nested: strings.roleNested,
+      disabled: strings.roleDisabled,
+    } satisfies Record<GraphRole, string>;
     for (const [key, style] of Object.entries(roleStyles ?? {})) {
       if (style.label) roleText[key] = style.label;
     }
@@ -159,7 +151,12 @@ export const TopologyLegend = forwardRef<HTMLDivElement, TopologyLegendProps>(
       }
     }
 
-    const statusText: Record<string, string> = { ...DEFAULT_STATUS_LABELS };
+    const statusText: Record<string, string> = {
+      ok: strings.statusOk,
+      degraded: strings.statusDegraded,
+      down: strings.statusDown,
+      unknown: strings.statusUnknown,
+    } satisfies Record<EdgeStatus, string>;
     for (const [key, style] of Object.entries(statusStyles ?? {})) {
       if (style.label) statusText[key] = style.label;
     }

@@ -15,6 +15,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Slider.css';
 
 export type SliderSize = 'sm' | 'md';
@@ -119,8 +120,9 @@ const COMMIT_KEYS = ['PageUp', 'PageDown', 'Home', 'End'];
  * thumb, and a JS positioner would have to be re-run on every pointer move,
  * lagging one frame behind the thumb it is supposed to be attached to.
  */
-export const Slider = forwardRef<HTMLDivElement, SliderProps>(function Slider(
-  {
+export const Slider = forwardRef<HTMLDivElement, SliderProps>(function Slider(props, ref) {
+  const strings = useStratumStrings().slider;
+  const {
     value,
     defaultValue,
     onValueChange,
@@ -137,8 +139,8 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(function Slider(
     tooltip = 'auto',
     formatValue,
     label,
-    labelMinimum = 'Minimum',
-    labelMaximum = 'Maximum',
+    labelMinimum = strings.minimum,
+    labelMaximum = strings.maximum,
     className,
     style,
     // Pulled out of `rest` so they never land on the root: when `!isRange` the
@@ -148,9 +150,7 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(function Slider(
     'aria-label': ariaLabel,
     'aria-labelledby': ariaLabelledBy,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const generatedId = useId();
   const isRange = Array.isArray(value ?? defaultValue);
   const span = max - min;
@@ -360,7 +360,7 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(function Slider(
     // any label text, so no `aria-label` is emitted alongside it.
     if (!isRange) return ariaLabelledBy ? undefined : (label ?? ariaLabel);
     const own = index === 0 ? labelMinimum : labelMaximum;
-    return label ? `${label} ${own}` : own;
+    return label ? strings.thumb(label, own) : own;
   };
 
   const hasMarkLabels = marks?.some((mark) => mark.label != null) ?? false;

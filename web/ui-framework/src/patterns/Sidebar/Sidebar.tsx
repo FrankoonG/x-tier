@@ -1,5 +1,6 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Sidebar.css';
 
 export interface SidebarItem {
@@ -60,21 +61,20 @@ export interface SidebarItemRenderProps {
  * just visually hidden, so an icon-only rail is fully usable with a screen
  * reader. Sighted users get the label back via `title`.
  */
-export const Sidebar = forwardRef<HTMLElement, SidebarProps>(function Sidebar(
-  {
+export const Sidebar = forwardRef<HTMLElement, SidebarProps>(function Sidebar(props, ref) {
+  const strings = useStratumStrings().sidebar;
+  const {
     sections,
     activeKey,
     onSelect,
     header,
     footer,
     collapsed = false,
-    label = 'Main',
+    label = strings.label,
     renderItem,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   return (
     <nav
       {...rest}

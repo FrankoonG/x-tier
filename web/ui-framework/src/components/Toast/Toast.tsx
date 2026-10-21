@@ -20,6 +20,7 @@ import { FloatingPortal } from '@floating-ui/react';
 import { usePresence, type PresenceState } from '../../hooks/usePresence';
 import { useEventCallback } from '../../hooks/useEventCallback';
 import { statusGlyph, type StatusTone } from '../_shared/statusIcons';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Toast.css';
 
 /* =========================================================================
@@ -430,8 +431,9 @@ export interface ToastProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title'
  * - Escape dismisses when focus is inside, and propagation is stopped so a
  *   toast over an open dialog does not also close the dialog.
  */
-export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(
-  {
+export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(props, ref) {
+  const strings = useStratumStrings().toast;
+  const {
     variant = 'neutral',
     title,
     children,
@@ -439,8 +441,8 @@ export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(
     action,
     dismissible = true,
     onDismiss,
-    labelDismiss = 'Dismiss',
-    label = 'Notification',
+    labelDismiss = strings.dismiss,
+    label = strings.notification,
     progressMs = null,
     paused = false,
     state = 'entered',
@@ -454,9 +456,7 @@ export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(
     onPointerUp,
     onPointerCancel,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [swiping, setSwiping] = useState(false);
   const [flung, setFlung] = useState(false);
@@ -711,26 +711,28 @@ const ANNOUNCE_TTL = 8000;
  * assertively while an info toast stays polite, without splitting the visual
  * stack into two containers.
  */
-export function ToastProvider({
-  children,
-  placement = 'bottom-right',
-  limit = 4,
-  duration = 5000,
-  liveDuration = 1000,
-  durationByVariant,
-  stickyWithAction = true,
-  showProgress = true,
-  swipeDirection,
-  swipeThreshold = 48,
-  hotkey = ['F8'],
-  label = 'Notifications',
-  labelHotkey = 'F8',
-  labelToast = 'Notification',
-  labelDismiss = 'Dismiss',
-  labelOverflow = (count) => `+${count} more`,
-  store: storeProp,
-  portal = true,
-}: ToastProviderProps) {
+export function ToastProvider(props: ToastProviderProps) {
+  const strings = useStratumStrings().toast;
+  const {
+    children,
+    placement = 'bottom-right',
+    limit = 4,
+    duration = 5000,
+    liveDuration = 1000,
+    durationByVariant,
+    stickyWithAction = true,
+    showProgress = true,
+    swipeDirection,
+    swipeThreshold = 48,
+    hotkey = ['F8'],
+    label = strings.region,
+    labelHotkey = 'F8',
+    labelToast = strings.notification,
+    labelDismiss = strings.dismiss,
+    labelOverflow = strings.overflow,
+    store: storeProp,
+    portal = true,
+  } = props;
   const fallbackStore = defaultToastStore;
   const store = storeProp ?? fallbackStore;
 

@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Field.css';
 
 export type FieldSize = 'sm' | 'md' | 'lg';
@@ -185,7 +186,11 @@ const ErrorIcon = () => (
  *   as a phantom gap while the field is valid.
  */
 export const Field = forwardRef<HTMLDivElement, FieldProps>(function Field(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().field;
+  const {
     label,
     description,
     error,
@@ -193,7 +198,7 @@ export const Field = forwardRef<HTMLDivElement, FieldProps>(function Field(
     required = false,
     optional = false,
     requiredMarker = '*',
-    optionalLabel = '(optional)',
+    optionalLabel = strings.optional,
     size = 'md',
     orientation = 'vertical',
     labelWidth,
@@ -212,9 +217,7 @@ export const Field = forwardRef<HTMLDivElement, FieldProps>(function Field(
     'aria-labelledby': ariaLabelledByProp,
     'aria-describedby': ariaDescribedByProp,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const uid = useId();
   const controlId = idProp ?? `${uid}control`;
   const labelId = `${uid}label`;

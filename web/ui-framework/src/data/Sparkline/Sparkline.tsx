@@ -1,5 +1,6 @@
 import { forwardRef, useId, useMemo, type HTMLAttributes } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { formatCount } from '../../network/format';
 import {
   ChartTable,
@@ -122,8 +123,9 @@ function normalise(data: SparklineDatum[] | SparklineSeries[]): SparklineSeries[
  * The frame renders even with no data, so a column of sparklines in a live
  * table never reflows as series arrive.
  */
-export const Sparkline = forwardRef<HTMLDivElement, SparklineProps>(function Sparkline(
-  {
+export const Sparkline = forwardRef<HTMLDivElement, SparklineProps>(function Sparkline(props, ref) {
+  const strings = useStratumStrings().sparkline;
+  const {
     data,
     width = 96,
     height = 24,
@@ -135,17 +137,16 @@ export const Sparkline = forwardRef<HTMLDivElement, SparklineProps>(function Spa
     baseline = null,
     formatValue = (v) => formatCount(v),
     label,
-    emptyLabel = 'No trend data',
-    unobservedLabel = 'not observed',
-    tableCaption = 'Trend data',
-    tableIndexLabel = 'Sample',
+    emptyLabel = strings.empty,
+    unobservedLabel = strings.unobserved,
+    tableCaption = strings.tableCaption,
+    tableIndexLabel = strings.tableIndex,
     accessibleTable = true,
     decorative = false,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const uid = useId();
 
   const series = useMemo<Prepared[]>(
@@ -156,7 +157,7 @@ export const Sparkline = forwardRef<HTMLDivElement, SparklineProps>(function Spa
         if (s.marker !== undefined) overrides.marker = s.marker;
         const paint = resolveSeriesPaint(s.color, i, overrides);
         return {
-          label: s.label ?? `Series ${i + 1}`,
+          label: s.label ?? strings.series(i + 1),
           slot: paint.slot,
           custom: paint.custom,
           dash: paint.dash,
@@ -164,7 +165,7 @@ export const Sparkline = forwardRef<HTMLDivElement, SparklineProps>(function Spa
           values: s.values,
         };
       }),
-    [data],
+    [data, strings],
   );
 
   const markerRadius = Math.max(1.4, strokeWidth * 1.15);
@@ -238,7 +239,8 @@ export const Sparkline = forwardRef<HTMLDivElement, SparklineProps>(function Spa
   }, [series, min, max, baseline, width, height, pad]);
 
   const summary = useMemo(() => {
-    if (!model.drawable) return label ? `${label}. ${emptyLabel}` : emptyLabel;
+    const titled = (text: string) => (label ? strings.titled(label, text) : text);
+    if (!model.drawable) return titled(emptyLabel);
     const parts: string[] = [];
     for (const s of series) {
       let lo = Infinity;
@@ -254,16 +256,16 @@ export const Sparkline = forwardRef<HTMLDivElement, SparklineProps>(function Spa
         if (v > hi) hi = v;
         latest = v;
       }
-      const head = series.length > 1 ? `${s.label}: ` : '';
-      const bits = [`${s.values.length} samples`];
-      if (gaps > 0) bits.push(`${gaps} ${unobservedLabel}`);
-      if (Number.isFinite(lo)) bits.push(`low ${formatValue(lo)}`);
-      if (Number.isFinite(hi)) bits.push(`high ${formatValue(hi)}`);
-      if (latest !== undefined) bits.push(`latest ${formatValue(latest)}`);
-      parts.push(head + bits.join(', '));
+      const bits = [strings.samples(s.values.length)];
+      if (gaps > 0) bits.push(strings.gaps(gaps, unobservedLabel));
+      if (Number.isFinite(lo)) bits.push(strings.low(formatValue(lo)));
+      if (Number.isFinite(hi)) bits.push(strings.high(formatValue(hi)));
+      if (latest !== undefined) bits.push(strings.latest(formatValue(latest)));
+      const text = bits.join(', ');
+      parts.push(series.length > 1 ? strings.seriesSummary(s.label, text) : text);
     }
-    return `${label ? `${label}. ` : ''}${parts.join('. ')}`;
-  }, [model.drawable, series, label, emptyLabel, unobservedLabel, formatValue]);
+    return titled(parts.join('. '));
+  }, [model.drawable, series, label, emptyLabel, unobservedLabel, formatValue, strings]);
 
   const tableRows = useMemo<ChartTableRow[]>(() => {
     if (!accessibleTable || decorative || !model.drawable) return [];

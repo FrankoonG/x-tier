@@ -1,5 +1,6 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './ReachabilityBadge.css';
 
 /**
@@ -110,23 +111,22 @@ function iconFor(quality: ReachabilityQuality): ReactNode {
  * treatment.
  */
 export const ReachabilityBadge = forwardRef<HTMLSpanElement, ReachabilityBadgeProps>(
-  function ReachabilityBadge(
-    {
+  function ReachabilityBadge(props, ref) {
+    const strings = useStratumStrings().reachabilityBadge;
+    const {
       mode,
       size = 'md',
       variant = 'badge',
       iconOnly = false,
       icon,
       detail,
-      unknownLabel = 'reachability not observed',
-      directLabel = 'direct path',
-      mediatedLabel = 'via an intermediary',
-      qualityUnknownLabel = 'path not determined',
+      unknownLabel = strings.unknown,
+      directLabel = strings.direct,
+      mediatedLabel = strings.mediated,
+      qualityUnknownLabel = strings.qualityUnknown,
       className,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
     if (import.meta.env?.DEV && iconOnly && !rest['aria-label'] && !rest['aria-labelledby']) {
       console.error(
         '[stratum] <ReachabilityBadge iconOnly> requires `aria-label` or `aria-labelledby`. ' +

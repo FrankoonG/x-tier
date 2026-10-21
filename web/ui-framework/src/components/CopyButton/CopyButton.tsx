@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useRef, useState, type ReactNode } 
 import clsx from 'clsx';
 import { Button, type ButtonProps } from '../Button/Button';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './CopyButton.css';
 
 export type CopyStatus = 'idle' | 'copied' | 'error';
@@ -136,11 +137,15 @@ export interface CopyButtonProps
  *   nothing on plain HTTP is the single most common defect in this component.
  */
 export const CopyButton = forwardRef<HTMLButtonElement, CopyButtonProps>(function CopyButton(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().copyButton;
+  const {
     value,
-    label = 'Copy',
-    copiedLabel = 'Copied',
-    errorLabel = 'Copy failed',
+    label = strings.copy,
+    copiedLabel = strings.copied,
+    errorLabel = strings.error,
     resetAfterMs = 2000,
     onCopy,
     showLabel = false,
@@ -152,9 +157,7 @@ export const CopyButton = forwardRef<HTMLButtonElement, CopyButtonProps>(functio
     className,
     onClick,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const [status, setStatus] = useState<CopyStatus>('idle');
   // Held separately from `status` because the live region has to be able to
   // change its text even when the status does not — two copies in a row are

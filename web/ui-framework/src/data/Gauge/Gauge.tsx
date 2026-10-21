@@ -1,5 +1,6 @@
 import { forwardRef, useMemo, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { UNOBSERVED, formatCount } from '../../network/format';
 import { ChartTable, arcPath, clamp, polar, type ChartTableRow } from '../chart';
 import './Gauge.css';
@@ -47,6 +48,15 @@ export interface GaugeProps extends Omit<HTMLAttributes<HTMLDivElement>, 'childr
   accessibleTable?: boolean;
 }
 
+/** Spoken name of a band's status, as its entry in the `gauge` strings. */
+const STATUS_TEXT = {
+  ok: 'statusOk',
+  warning: 'statusWarning',
+  danger: 'statusDanger',
+  info: 'statusInfo',
+  neutral: 'statusNeutral',
+} as const satisfies Record<GaugeBandStatus, string>;
+
 const STATUS_RANK: Record<GaugeBandStatus, number> = {
   neutral: 0,
   info: 1,
@@ -77,8 +87,9 @@ const STATUS_RANK: Record<GaugeBandStatus, number> = {
  * and the value's own band is named in the accessible text rather than being
  * left to the reader's colour perception.
  */
-export const Gauge = forwardRef<HTMLDivElement, GaugeProps>(function Gauge(
-  {
+export const Gauge = forwardRef<HTMLDivElement, GaugeProps>(function Gauge(props, ref) {
+  const strings = useStratumStrings().gauge;
+  const {
     value,
     min = 0,
     max = 100,
@@ -93,14 +104,13 @@ export const Gauge = forwardRef<HTMLDivElement, GaugeProps>(function Gauge(
     label,
     unit,
     accessibleLabel,
-    unobservedLabel = 'not observed',
-    tableCaption = 'Meter reading',
+    unobservedLabel = strings.unobserved,
+    tableCaption = strings.tableCaption,
     accessibleTable = true,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const geom = useMemo(() => {
     const R = 50;
     const s = clamp(sweep, 30, 340);
@@ -182,34 +192,37 @@ export const Gauge = forwardRef<HTMLDivElement, GaugeProps>(function Gauge(
   const bandGap = 1.1;
 
   const summary = useMemo(() => {
-    const name = accessibleLabel ?? label ?? 'Meter';
-    if (!model.observed) return `${name}: ${unobservedLabel}.`;
-    const band = model.activeBand
-      ? `, ${model.activeBand.label ?? model.activeBand.status ?? 'band'}`
-      : '';
-    return `${name}: ${formatValue(model.v)} of ${formatBound(model.hi)}${band}.`;
-  }, [accessibleLabel, label, model.observed, model.activeBand, model.v, model.hi, formatValue, formatBound, unobservedLabel]);
+    const name = accessibleLabel ?? label ?? strings.meter;
+    if (!model.observed) return strings.summaryUnobserved(name, unobservedLabel);
+    const reading = formatValue(model.v);
+    const of = formatBound(model.hi);
+    const active = model.activeBand;
+    if (!active) return strings.summary(name, reading, of);
+    const band =
+      active.label ?? (active.status ? strings[STATUS_TEXT[active.status]] : strings.band);
+    return strings.summaryInBand(name, reading, of, band);
+  }, [accessibleLabel, label, model.observed, model.activeBand, model.v, model.hi, formatValue, formatBound, unobservedLabel, strings]);
 
   const tableRows = useMemo<ChartTableRow[]>(() => {
     if (!accessibleTable) return [];
     const rows: ChartTableRow[] = [
       {
         key: 'value',
-        header: label ?? 'Value',
+        header: label ?? strings.value,
         cells: [model.observed ? formatValue(model.v) : unobservedLabel],
       },
-      { key: 'min', header: 'Minimum', cells: [formatBound(model.lo)] },
-      { key: 'max', header: 'Maximum', cells: [formatBound(model.hi)] },
+      { key: 'min', header: strings.minimum, cells: [formatBound(model.lo)] },
+      { key: 'max', header: strings.maximum, cells: [formatBound(model.hi)] },
     ];
     model.bands.forEach((b, i) => {
       rows.push({
         key: `band${i}`,
-        header: b.label ?? b.status ?? `Band ${i + 1}`,
+        header: b.label ?? (b.status ? strings[STATUS_TEXT[b.status]] : strings.bandNumber(i + 1)),
         cells: [`${formatBound(b.from)} – ${formatBound(b.to)}`],
       });
     });
     return rows;
-  }, [accessibleTable, label, model.observed, model.v, model.lo, model.hi, model.bands, formatValue, formatBound, unobservedLabel]);
+  }, [accessibleTable, label, model.observed, model.v, model.lo, model.hi, model.bands, formatValue, formatBound, unobservedLabel, strings]);
 
   const valueAngle = model.v != null ? model.angleOf(model.v) : null;
   const height = Math.round((size * geom.vbHeight) / geom.vbWidth);
@@ -354,12 +367,10 @@ export const Gauge = forwardRef<HTMLDivElement, GaugeProps>(function Gauge(
       {accessibleTable && (
         <ChartTable
           caption={label ? `${label} — ${tableCaption}` : tableCaption}
-          rowHeader="Field"
-          columns={['Value']}
+          rowHeader={strings.field}
+          columns={[strings.value]}
           rows={tableRows}
-          {...(model.clipped
-            ? { note: 'The reading fell outside the meter range and is shown clamped.' }
-            : {})}
+          {...(model.clipped ? { note: strings.clamped } : {})}
         />
       )}
     </div>

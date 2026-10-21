@@ -38,6 +38,7 @@ import { Spinner } from '../Spinner/Spinner';
 import { useIsomorphicLayoutEffect } from '../Popover/overlayFocus';
 import type { SelectOption, SelectSize } from '../Select/Select';
 import { usePresence } from '../../hooks/usePresence';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './MultiSelect.css';
 
 /* Positioning geometry — see the note in Menu.tsx. */
@@ -212,8 +213,9 @@ function CheckIcon() {
  * else reports them: toggling an option changes neither DOM focus nor the
  * field's value, so without this a screen-reader user gets silence.
  */
-export const MultiSelect = forwardRef<HTMLInputElement, MultiSelectProps>(function MultiSelect(
-  {
+export const MultiSelect = forwardRef<HTMLInputElement, MultiSelectProps>(function MultiSelect(props, forwardedRef) {
+  const strings = useStratumStrings().multiSelect;
+  const {
     options,
     value: valueProp,
     defaultValue = [],
@@ -226,15 +228,15 @@ export const MultiSelect = forwardRef<HTMLInputElement, MultiSelectProps>(functi
     invalid = false,
     fullWidth = false,
     loading = false,
-    labelLoading = 'Loading options',
-    emptyLabel = 'No matches',
+    labelLoading = strings.loading,
+    emptyLabel = strings.empty,
     maxVisible = 3,
     maxSelected,
-    labelRemove = (label) => `Remove ${label}`,
+    labelRemove = strings.remove,
     overflowLabel = (count) => `+${count}`,
-    labelOverflow = (count) => `${count} more selected`,
-    labelResultCount = (count) => `${count} ${count === 1 ? 'result' : 'results'} available`,
-    labelSelectedCount = (count) => `${count} selected`,
+    labelOverflow = strings.overflow,
+    labelResultCount = strings.resultCount,
+    labelSelectedCount = strings.selectedCount,
     highlightMatches = true,
     shouldFilter = true,
     filter,
@@ -248,9 +250,7 @@ export const MultiSelect = forwardRef<HTMLInputElement, MultiSelectProps>(functi
     disabled = false,
     onKeyDown,
     ...rest
-  },
-  forwardedRef,
-) {
+  } = props;
   // The field is a bare <input>: a placeholder is not a label, and nothing else
   // in the markup names it. `<Field>` supplies `aria-labelledby` through `rest`,
   // so this only fires for a genuinely unnamed control. Same guard as Button's.

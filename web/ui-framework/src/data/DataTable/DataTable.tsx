@@ -11,6 +11,7 @@ import type {
   RefAttributes,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
 import { SearchInput } from '../../components/SearchInput/SearchInput';
@@ -448,6 +449,7 @@ const DataTableRoot = forwardRef(function DataTable<T>(
   props: DataTableProps<T>,
   ref: ForwardedRef<HTMLDivElement>,
 ) {
+  const strings = useStratumStrings().dataTable;
   const wantsVirtual = Boolean(props.virtualize && props.height != null);
   const { engine, virtual, error } = useEngines(wantsVirtual);
 
@@ -473,7 +475,7 @@ const DataTableRoot = forwardRef(function DataTable<T>(
         style={props.height == null ? props.style : { blockSize: props.height, ...props.style }}
         aria-busy="true"
       >
-        <span className="stratum-visually-hidden">{props.loadingLabel ?? 'Loading rows'}</span>
+        <span className="stratum-visually-hidden">{props.loadingLabel ?? strings.loading}</span>
       </div>
     );
   }
@@ -514,69 +516,73 @@ const DENSITY_ROW_HEIGHT: Record<TableDensity, number> = {
 
 type DisplayRow<T> = { kind: 'row' | 'detail'; row: EngineRow<T> };
 
-function DataTableInner<T>({
-  data,
-  columns,
-  rowKey,
-  sorting,
-  defaultSorting,
-  onSortingChange,
-  multiSort = true,
-  columnVisibility,
-  defaultColumnVisibility,
-  onColumnVisibilityChange,
-  columnToggles = false,
-  columnSizing,
-  defaultColumnSizing,
-  onColumnSizingChange,
-  resizable = false,
-  resizeStep = 8,
-  globalFilter,
-  defaultGlobalFilter,
-  onGlobalFilterChange,
-  filterable = false,
-  getSubRows,
-  renderSubRow,
-  canExpandRow,
-  expanded,
-  defaultExpanded,
-  onExpandedChange,
-  virtualize = false,
-  height,
-  estimateRowHeight,
-  overscan = 8,
-  dynamicRowHeight = true,
-  density = 'default',
-  layout = 'fixed',
-  stickyHeader = true,
-  zebra = false,
-  bordered = false,
-  loading = false,
-  loadingRows = 8,
-  loadingLabel = 'Loading rows',
-  emptyState = 'No rows',
-  caption,
-  tableClassName,
-  onRowClick,
-  selection,
-  labelSelectAll = 'Select all rows',
-  labelSelectRow = () => 'Select row',
-  labelFilter = 'Filter rows',
-  filterPlaceholder = 'Filter…',
-  labelClearFilter = 'Clear filter',
-  labelColumns = 'Columns',
-  labelResizeColumn = (column) => `Resize ${column}`,
-  labelExpandRow = 'Expand row',
-  labelCollapseRow = 'Collapse row',
-  labelScrollRegion = 'Table rows',
-  labelSortBy = (column, next) => `Sort by ${column}, ${next}`,
-  engine,
-  virtualEngine,
-  containerRef,
-  className,
-  style,
-  ...rest
-}: DataTableInnerProps<T>) {
+function DataTableInner<T>(props: DataTableInnerProps<T>) {
+  const strings = useStratumStrings().dataTable;
+  const {
+    data,
+    columns,
+    rowKey,
+    sorting,
+    defaultSorting,
+    onSortingChange,
+    multiSort = true,
+    columnVisibility,
+    defaultColumnVisibility,
+    onColumnVisibilityChange,
+    columnToggles = false,
+    columnSizing,
+    defaultColumnSizing,
+    onColumnSizingChange,
+    resizable = false,
+    resizeStep = 8,
+    globalFilter,
+    defaultGlobalFilter,
+    onGlobalFilterChange,
+    filterable = false,
+    getSubRows,
+    renderSubRow,
+    canExpandRow,
+    expanded,
+    defaultExpanded,
+    onExpandedChange,
+    virtualize = false,
+    height,
+    estimateRowHeight,
+    overscan = 8,
+    dynamicRowHeight = true,
+    density = 'default',
+    layout = 'fixed',
+    stickyHeader = true,
+    zebra = false,
+    bordered = false,
+    loading = false,
+    loadingRows = 8,
+    loadingLabel = strings.loading,
+    emptyState = strings.empty,
+    caption,
+    tableClassName,
+    onRowClick,
+    selection,
+    labelSelectAll = strings.selectAll,
+    labelSelectRow = () => strings.selectRow,
+    labelFilter = strings.filter,
+    filterPlaceholder = strings.filterPlaceholder,
+    labelClearFilter = strings.clearFilter,
+    labelColumns = strings.columns,
+    labelResizeColumn = strings.resizeColumn,
+    labelExpandRow = strings.expandRow,
+    labelCollapseRow = strings.collapseRow,
+    labelScrollRegion = strings.scrollRegion,
+    labelSortBy = (column: string, next: 'ascending' | 'descending' | 'none') =>
+      strings.sortBy(column, strings[SORT_DIRECTION_TEXT[next]]),
+    engine,
+    virtualEngine,
+    containerRef,
+    className,
+    style,
+    ...rest
+  } = props;
+
   /**
    * The scroll container is held in STATE, not a ref.
    *
@@ -1311,6 +1317,13 @@ const EMPTY_SORT: SortRule[] = [];
 const EMPTY_RECORD: Record<string, boolean> = {};
 const EMPTY_SIZING: Record<string, number> = {};
 const EMPTY_EXPANDED: Set<string> = new Set();
+
+/** The `dataTable` string that words each direction for the default `labelSortBy`. */
+const SORT_DIRECTION_TEXT = {
+  ascending: 'sortAscending',
+  descending: 'sortDescending',
+  none: 'sortNone',
+} as const;
 
 const ARIA_SORT: Record<string, 'ascending' | 'descending' | 'none'> = {
   asc: 'ascending',

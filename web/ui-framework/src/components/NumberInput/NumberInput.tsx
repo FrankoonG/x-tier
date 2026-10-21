@@ -13,6 +13,7 @@ import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
 import { Input, setNativeInputValue, useMergedRefs, type InputProps } from '../Input/Input';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './NumberInput.css';
 
 /** Press-and-hold: delay before repeat starts, then the repeat interval. */
@@ -157,8 +158,9 @@ const IconStepDown = () => (
  *   Trapping two extra tab stops in every numeric field is a real cost in a
  *   form with thirty of them.
  */
-export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(function NumberInput(
-  {
+export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(function NumberInput(props, ref) {
+  const strings = useStratumStrings().numberInput;
+  const {
     value: valueProp,
     defaultValue = null,
     onValueChange,
@@ -168,9 +170,9 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(functi
     largeStep,
     hideStepper = false,
     allowEmpty = true,
-    incrementLabel = 'Increase',
-    decrementLabel = 'Decrease',
-    emptyValueLabel = 'Empty',
+    incrementLabel = strings.increment,
+    decrementLabel = strings.decrement,
+    emptyValueLabel = strings.emptyValue,
     suffix,
     size = 'md',
     disabled = false,
@@ -181,9 +183,7 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(functi
     onBlur,
     autoComplete = 'off',
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const innerRef = useRef<HTMLInputElement | null>(null);
   const mergedRef = useMergedRefs<HTMLInputElement>(innerRef, ref);
 

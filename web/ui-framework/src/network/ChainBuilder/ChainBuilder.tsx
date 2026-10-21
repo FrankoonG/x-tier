@@ -12,6 +12,7 @@ import { Combobox } from '../../components/Combobox/Combobox';
 import type { ComboboxOption } from '../../components/Combobox/Combobox';
 import { InlineMessage } from '../../components/InlineMessage/InlineMessage';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { PathChain, type HopStatus, type PathHop } from '../PathChain/PathChain';
 import {
   AddRowButton,
@@ -155,7 +156,11 @@ function optionLabel(option: ChainOption): string {
  * own health.
  */
 export const ChainBuilder = forwardRef<HTMLDivElement, ChainBuilderProps>(function ChainBuilder(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().chainBuilder;
+  const {
     steps,
     onStepsChange,
     resolveOptions,
@@ -167,33 +172,27 @@ export const ChainBuilder = forwardRef<HTMLDivElement, ChainBuilderProps>(functi
     showPreview = true,
     previewMaxHops = 8,
     onValidityChange,
-    placeholder = 'Choose a step',
-    labelStep = (position, total) => `Step ${position} of ${total}`,
-    labelAdd = 'Add step',
-    labelInsert = (position) => `Insert a step after step ${position}`,
-    labelRemove = (position) => `Remove step ${position}`,
-    labelEmptyStep = 'Not chosen yet.',
-    labelInvalidStep = (value) => `"${value}" is not available at this position.`,
-    labelUnknownStep = 'Could not be checked — no options are available for this position.',
-    labelUnavailableOption = 'Not available here',
-    labelDownstream = (count, position) =>
-      count === 1
-        ? `1 later step depends on step ${position} and may no longer apply.`
-        : `${count} later steps depend on step ${position} and may no longer apply.`,
-    labelClearDownstream = (count) => `Clear ${count} later ${count === 1 ? 'step' : 'steps'}`,
-    labelMaxReached = (max) => `Limit of ${max} steps reached.`,
-    labelMinReached = (min) => `At least ${min} ${min === 1 ? 'step' : 'steps'} required.`,
-    labelEmptyChain = 'No steps yet.',
-    labelPreview = 'Resulting chain',
-    announceAdded = (position, total) => `Step added at position ${position}. ${total} steps.`,
-    announceRemoved = (position, total) =>
-      `Step ${position} removed. ${total} ${total === 1 ? 'step' : 'steps'} remain.`,
-    announceCleared = (count) => `${count} later ${count === 1 ? 'step' : 'steps'} cleared.`,
+    placeholder = strings.placeholder,
+    labelStep = strings.step,
+    labelAdd = strings.add,
+    labelInsert = strings.insert,
+    labelRemove = strings.remove,
+    labelEmptyStep = strings.emptyStep,
+    labelInvalidStep = strings.invalidStep,
+    labelUnknownStep = strings.unknownStep,
+    labelUnavailableOption = strings.unavailableOption,
+    labelDownstream = strings.downstream,
+    labelClearDownstream = strings.clearDownstream,
+    labelMaxReached = strings.maxReached,
+    labelMinReached = strings.minReached,
+    labelEmptyChain = strings.emptyChain,
+    labelPreview = strings.preview,
+    announceAdded = strings.announceAdded,
+    announceRemoved = strings.announceRemoved,
+    announceCleared = strings.announceCleared,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const uid = useId();
   const total = steps.length;
   const { message, announce } = useAnnouncer();

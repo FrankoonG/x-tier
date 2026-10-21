@@ -1,5 +1,6 @@
 import { forwardRef, useMemo, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { UNOBSERVED, formatCount, formatPercent } from '../../network/format';
 import { ChartTable, clamp, type ChartTableRow, type SeriesColor } from '../chart';
 import './BarSeries.css';
@@ -94,14 +95,15 @@ interface Row extends NormalisedDatum {
  * dash for a value. Dropping it would hide that the entity exists; drawing a
  * zero-length bar would assert it was measured at zero. Neither is true.
  */
-export const BarSeries = forwardRef<HTMLDivElement, BarSeriesProps>(function BarSeries(
-  {
+export const BarSeries = forwardRef<HTMLDivElement, BarSeriesProps>(function BarSeries(props, ref) {
+  const strings = useStratumStrings().barSeries;
+  const {
     data,
     max,
     total,
     formatValue = (v) => (v == null || !Number.isFinite(v) ? UNOBSERVED : formatCount(v)),
     limit,
-    otherLabel = 'Other',
+    otherLabel = strings.other,
     sort = 'value',
     barHeight = 8,
     showValue = true,
@@ -109,18 +111,17 @@ export const BarSeries = forwardRef<HTMLDivElement, BarSeriesProps>(function Bar
     selectedId,
     labelWidth = '9rem',
     label,
-    emptyLabel = 'No data',
-    unobservedLabel = 'not observed',
-    tableCaption = 'Bar chart data',
-    valueColumnLabel = 'Value',
-    shareColumnLabel = 'Share',
+    emptyLabel = strings.empty,
+    unobservedLabel = strings.unobserved,
+    tableCaption = strings.tableCaption,
+    valueColumnLabel = strings.valueColumn,
+    shareColumnLabel = strings.shareColumn,
     accessibleTable = true,
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const model = useMemo(() => {
     const normalised: NormalisedDatum[] = data.map((d) => ({
       ...d,
@@ -195,17 +196,18 @@ export const BarSeries = forwardRef<HTMLDivElement, BarSeriesProps>(function Bar
   const hasData = model.observedCount > 0;
 
   const summary = useMemo(() => {
-    const head = label ? `${label}. ` : '';
-    if (!hasData) return `${head}${emptyLabel}`;
+    const titled = (text: string) => (label ? strings.titled(label, text) : text);
+    if (!hasData) return titled(emptyLabel);
     const missing = data.length - model.observedCount;
     const top = model.rows.find((r) => r.value != null);
-    return (
-      `${head}Bar chart, ${data.length} items` +
-      (missing > 0 ? `, ${missing} ${unobservedLabel}` : '') +
-      (top ? `, largest ${top.label ?? top.id} at ${formatValue(top.value)}` : '') +
-      '.'
+    return titled(
+      strings.summary(
+        data.length,
+        (missing > 0 ? strings.missing(missing, unobservedLabel) : '') +
+          (top ? strings.summaryLargest(top.label ?? top.id, formatValue(top.value)) : ''),
+      ),
     );
-  }, [label, hasData, emptyLabel, data.length, model.observedCount, model.rows, formatValue, unobservedLabel]);
+  }, [label, hasData, emptyLabel, data.length, model.observedCount, model.rows, formatValue, unobservedLabel, strings]);
 
   const tableRows = useMemo<ChartTableRow[]>(() => {
     if (!accessibleTable || !hasData) return [];
@@ -260,9 +262,10 @@ export const BarSeries = forwardRef<HTMLDivElement, BarSeriesProps>(function Bar
             // missing data is a partial total.
             const foldNote =
               r.folded > 0
-                ? `${r.folded} more${
-                    r.foldedUnobserved > 0 ? `, ${r.foldedUnobserved} ${unobservedLabel}` : ''
-                  }`
+                ? strings.foldedMore(
+                    r.folded,
+                    r.foldedUnobserved > 0 ? strings.missing(r.foldedUnobserved, unobservedLabel) : '',
+                  )
                 : null;
 
             const body = (
@@ -365,11 +368,11 @@ export const BarSeries = forwardRef<HTMLDivElement, BarSeriesProps>(function Bar
       {accessibleTable && hasData && (
         <ChartTable
           caption={label ? `${label} — ${tableCaption}` : tableCaption}
-          rowHeader="Item"
+          rowHeader={strings.item}
           columns={total != null && total > 0 ? [valueColumnLabel, shareColumnLabel] : [valueColumnLabel]}
           rows={tableRows}
           {...(model.hiddenCount > 0
-            ? { note: `${model.hiddenCount} further items are folded into "${otherLabel}".` }
+            ? { note: strings.foldedNote(model.hiddenCount, otherLabel) }
             : {})}
         />
       )}

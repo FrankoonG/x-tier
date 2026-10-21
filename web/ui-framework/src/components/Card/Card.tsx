@@ -13,6 +13,7 @@ import clsx from 'clsx';
 import { ScrollArea } from '../ScrollArea/ScrollArea';
 import type { ScrollAreaOrientation } from '../ScrollArea/ScrollArea';
 import { cardRoleAllowsAutomaticLabel } from './cardA11y';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Card.css';
 
 export type CardVariant = 'elevated' | 'outlined' | 'ghost';
@@ -179,17 +180,19 @@ export interface CardBodyProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 export const CardBody = forwardRef<HTMLDivElement, CardBodyProps>(function CardBody(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().card;
+  const {
     padding,
     scroll,
     scrollOrientation = 'vertical',
-    scrollLabel = 'Content',
+    scrollLabel = strings.scroll,
     className,
     children,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const context = useContext(CardContext);
   const isScrolling = scroll ?? context?.fill ?? false;
   const labelledBy = context?.hasTitle ? context.titleId : undefined;

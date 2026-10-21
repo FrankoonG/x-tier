@@ -18,6 +18,7 @@ import { useFieldControl } from '../Field/Field';
 import { InlineMessage } from '../InlineMessage/InlineMessage';
 import { useIsomorphicLayoutEffect } from '../Popover/overlayFocus';
 import { Tag } from '../Tag/Tag';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './TagInput.css';
 
 /* -------------------------------------------------------------------------- */
@@ -169,8 +170,9 @@ const WarnIcon = () => (
  *   had something to do, so dismissing a half-typed token cannot also close
  *   the dialog the field is sitting in.
  */
-export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function TagInput(
-  {
+export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function TagInput(props, ref) {
+  const strings = useStratumStrings().tagInput;
+  const {
     value: valueProp,
     defaultValue,
     onChange,
@@ -198,7 +200,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
     onValidityChange,
     labelRemove,
     labelEdit,
-    labelHelp = 'Type and press Enter to add. Press Backspace to edit the last item.',
+    labelHelp = strings.help,
     labelCount,
     labelAdded,
     labelDuplicate,
@@ -217,9 +219,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
     'aria-describedby': ariaDescribedByProp,
     'aria-invalid': ariaInvalidProp,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const uid = useId();
 
   // Adopt the enclosing Field's identity when there is one. Without this the
@@ -346,24 +346,24 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
 
       const parts: string[] = [];
       if (added > 0) {
-        parts.push(labelAdded ? labelAdded(added) : `${added} added.`);
+        parts.push(labelAdded ? labelAdded(added) : strings.added(added));
       }
       if (duplicateCount > 0) {
         if (duplicateCount === 1 && lastDuplicate !== null) {
           parts.push(
-            labelDuplicate ? labelDuplicate(lastDuplicate) : `"${lastDuplicate}" is already added.`,
+            labelDuplicate ? labelDuplicate(lastDuplicate) : strings.duplicate(lastDuplicate),
           );
         } else {
           parts.push(
             labelRejectedDuplicate
               ? labelRejectedDuplicate(duplicateCount)
-              : `${duplicateCount} duplicates skipped.`,
+              : strings.duplicatesSkipped(duplicateCount),
           );
         }
         if (duplicates === 'merge' && duplicateIndex !== null) setFlashIndex(duplicateIndex);
       }
       if (hitMax && max !== undefined) {
-        parts.push(labelMaxReached ? labelMaxReached(max) : `Limit of ${max} reached.`);
+        parts.push(labelMaxReached ? labelMaxReached(max) : strings.maxReached(max));
       }
       if (parts.length > 0) setAnnouncement(parts.join(' '));
     },
@@ -379,6 +379,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
       normalize,
       readOnly,
       setTokens,
+      strings,
       tokens,
     ],
   );
@@ -400,12 +401,12 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
       next.splice(index, 1);
       setTokens(next);
       setAnnouncement(
-        labelRemoved ? labelRemoved(token, next.length) : `${token} removed. ${next.length} left.`,
+        labelRemoved ? labelRemoved(token, next.length) : strings.removed(token, next.length),
       );
       if (moveFocus === 'input' || next.length === 0) setPendingFocus('input');
       else setPendingFocus(Math.min(index, next.length - 1));
     },
-    [disabled, labelRemoved, readOnly, setTokens, tokens],
+    [disabled, labelRemoved, readOnly, setTokens, strings, tokens],
   );
 
   const editAt = useCallback(
@@ -433,7 +434,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
       setTokens(next);
       setPending(token);
       setPendingFocus('input');
-      setAnnouncement(labelEditing ? labelEditing(token) : `Editing ${token}.`);
+      setAnnouncement(labelEditing ? labelEditing(token) : strings.editing(token));
     },
     [
       disabled,
@@ -446,6 +447,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
       readOnly,
       setPending,
       setTokens,
+      strings,
       tokens,
     ],
   );
@@ -487,7 +489,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
       if (last === undefined) return;
       setTokens(tokens.slice(0, -1));
       setPending(last);
-      setAnnouncement(labelEditing ? labelEditing(last) : `Editing ${last}.`);
+      setAnnouncement(labelEditing ? labelEditing(last) : strings.editing(last));
       return;
     }
 
@@ -572,7 +574,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
 
   const countText = labelCount
     ? labelCount(tokens.length)
-    : `${tokens.length} item${tokens.length === 1 ? '' : 's'}.`;
+    : strings.count(tokens.length);
 
   return (
     <div
@@ -604,7 +606,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
                 outline={message != null}
                 icon={message != null ? <WarnIcon /> : undefined}
                 onRemove={disabled || readOnly ? undefined : () => removeAt(index, 'token')}
-                removeLabel={labelRemove ? labelRemove(token) : `Remove ${token}`}
+                removeLabel={labelRemove ? labelRemove(token) : strings.remove(token)}
                 disabled={disabled}
               >
                 {token}
@@ -665,7 +667,7 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
         <InlineMessage variant="danger" size="xs" role="status">
           {labelIssueSummary
             ? labelIssueSummary(invalidTokens.length)
-            : `${invalidTokens.length} of ${tokens.length} need attention.`}
+            : strings.issueSummary(invalidTokens.length, tokens.length)}
         </InlineMessage>
       )}
 

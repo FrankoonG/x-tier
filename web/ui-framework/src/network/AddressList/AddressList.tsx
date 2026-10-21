@@ -16,6 +16,7 @@ import { InlineMessage } from '../../components/InlineMessage/InlineMessage';
 import { Switch } from '../../components/Switch/Switch';
 import { Tag } from '../../components/Tag/Tag';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { AddressInput } from '../AddressInput/AddressInput';
 import {
   ALL_ADDRESS_KINDS,
@@ -165,7 +166,11 @@ export interface AddressListProps
  * the same field in the next row, else the previous, else the add plate.
  */
 export const AddressList = forwardRef<HTMLDivElement, AddressListProps>(function AddressList(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().addressList;
+  const {
     entries,
     onChange,
     accept = ALL_ADDRESS_KINDS,
@@ -188,27 +193,22 @@ export const AddressList = forwardRef<HTMLDivElement, AddressListProps>(function
     placeholder,
     onValidityChange,
     onBulkPaste,
-    labelRow = (position, total) => `Address ${position} of ${total}`,
-    labelAdd = 'Add address',
-    labelRemove = (position, total) => `Remove address ${position} of ${total}`,
-    labelEnabled = (position, total) => `Use address ${position} of ${total}`,
-    labelPrimary = 'Primary',
-    labelMakePrimary = (position, total) => `Make address ${position} of ${total} the primary`,
-    labelDuplicate = (position) => `Same address as row ${position}.`,
-    labelSummary = (bad, total) => `${bad} of ${total} addresses need attention.`,
-    labelDuplicateSummary = (count) =>
-      count === 1 ? '1 address is repeated.' : `${count} addresses are repeated.`,
-    labelMaxReached = (max) => `Limit of ${max} addresses reached.`,
-    labelMinReached = (min) => `At least ${min} ${min === 1 ? 'address' : 'addresses'} required.`,
-    labelUnknownStatus = 'not probed',
-    announceAdded = (total) => `Address added. ${total} addresses.`,
-    announceRemoved = (position, remaining) =>
-      `Address ${position} removed. ${remaining} ${remaining === 1 ? 'address' : 'addresses'} remain.`,
-    announcePasted = (added, invalid) =>
-      invalid > 0
-        ? `${added} addresses added, ${invalid} need attention.`
-        : `${added} addresses added.`,
-    announcePrimary = (position) => `Address ${position} is now the primary.`,
+    labelRow = strings.row,
+    labelAdd = strings.add,
+    labelRemove = strings.remove,
+    labelEnabled = strings.enabled,
+    labelPrimary = strings.primary,
+    labelMakePrimary = strings.makePrimary,
+    labelDuplicate = strings.duplicate,
+    labelSummary = strings.summary,
+    labelDuplicateSummary = strings.duplicateSummary,
+    labelMaxReached = strings.maxReached,
+    labelMinReached = strings.minReached,
+    labelUnknownStatus = strings.unknownStatus,
+    announceAdded = strings.announceAdded,
+    announceRemoved = strings.announceRemoved,
+    announcePasted = strings.announcePasted,
+    announcePrimary = strings.announcePrimary,
     reorderLabels,
     className,
     allowUnderscore,
@@ -218,9 +218,7 @@ export const AddressList = forwardRef<HTMLDivElement, AddressListProps>(function
     allowZone,
     allowPortZero,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const uid = useId();
   const total = entries.length;
   const { message, announce } = useAnnouncer();

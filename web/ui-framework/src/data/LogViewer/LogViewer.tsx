@@ -13,6 +13,7 @@ import {
   type UIEvent as ReactUIEvent,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { formatRelativeTime, formatTimestamp } from '../../network/format';
 import { useCopyAction } from '../_shared/useCopyAction';
@@ -158,14 +159,15 @@ export interface LogViewerProps
 
 const ALL_LEVELS: readonly LogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
 
-const DEFAULT_LEVEL_LABELS: Record<LogLevel, string> = {
-  trace: 'Trace',
-  debug: 'Debug',
-  info: 'Info',
-  warn: 'Warn',
-  error: 'Error',
-  fatal: 'Fatal',
-};
+/** Each level's default name, as its entry in the `logViewer` strings. */
+const LEVEL_TEXT = {
+  trace: 'levelTrace',
+  debug: 'levelDebug',
+  info: 'levelInfo',
+  warn: 'levelWarn',
+  error: 'levelError',
+  fatal: 'levelFatal',
+} as const satisfies Record<LogLevel, string>;
 
 /** Characters in the width probe. More characters, better average advance. */
 const PROBE_CHARS = 64;
@@ -292,8 +294,9 @@ function findOffsetIndex(offsets: Float64Array, y: number): number {
  * intact. Selection cannot extend past the mounted window — an inherent property
  * of virtualization, and the reason `copy all` exists.
  */
-export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function LogViewer(
-  {
+export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function LogViewer(props, ref) {
+  const strings = useStratumStrings().logViewer;
+  const {
     lines,
     height = '24rem',
     density = 'compact',
@@ -323,35 +326,39 @@ export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function Log
     onLineActivate,
     onCopy,
     announceSummary = false,
-    label = 'Log',
-    labelFilter = 'Filter lines',
-    filterPlaceholder = 'Filter…',
-    labelClearFilter = 'Clear filter',
-    labelCopyLine = 'Copy line',
-    labelCopyAll = 'Copy all',
-    labelCopied = 'Copied',
-    labelCopyFailed = 'Copy failed',
-    labelWrap = 'Wrap lines',
-    labelFollow = 'Follow new lines',
-    labelJumpToLatest = 'Jump to latest',
-    labelNewLines = (n) => `${n} new line${n === 1 ? '' : 's'}`,
-    labelLevelFilter = 'Levels',
-    labelInvalidPattern = 'Incomplete pattern',
-    labelEmpty = 'No log lines.',
-    labelNoMatches = 'No lines match the current filter.',
-    labelUnobservedTime = 'time not observed',
-    labelUnobservedLevel = 'level not observed',
+    label = strings.label,
+    labelFilter = strings.filter,
+    filterPlaceholder = strings.filterPlaceholder,
+    labelClearFilter = strings.clearFilter,
+    labelCopyLine = strings.copyLine,
+    labelCopyAll = strings.copyAll,
+    labelCopied = strings.copied,
+    labelCopyFailed = strings.copyFailed,
+    labelWrap = strings.wrap,
+    labelFollow = strings.follow,
+    labelJumpToLatest = strings.jumpToLatest,
+    labelNewLines = strings.newLines,
+    labelLevelFilter = strings.levelFilter,
+    labelInvalidPattern = strings.invalidPattern,
+    labelEmpty = strings.empty,
+    labelNoMatches = strings.noMatches,
+    labelUnobservedTime = strings.unobservedTime,
+    labelUnobservedLevel = strings.unobservedLevel,
     columnLabels,
     levelLabels,
-    summaryLabel = ({ total, shown, following }) =>
-      `${shown} of ${total} lines shown, ${following ? 'following new lines' : 'scrolling detached'}.`,
+    summaryLabel = ({ total, shown, following }: LogViewerSummary) =>
+      following
+        ? strings.summaryFollowing(shown, total)
+        : strings.summaryDetached(shown, total),
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const baseId = useId();
+
+  /** A level's display name: the caller's label, else the built-in one. */
+  const levelName = (level: LogLevel): string => levelLabels?.[level] ?? strings[LEVEL_TEXT[level]];
 
   const [filterValue, setFilterValue] = useControllableState<string>({
     value: filter,
@@ -495,7 +502,7 @@ export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function Log
     if (!showLevel) return undefined;
     let longest = 0;
     const measure = (level: LogLevel) => {
-      const text = levelLabels?.[level] ?? DEFAULT_LEVEL_LABELS[level];
+      const text = levelLabels?.[level] ?? strings[LEVEL_TEXT[level]];
       if (text.length > longest) longest = text.length;
     };
     prepared.levels.forEach(measure);
@@ -503,7 +510,7 @@ export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function Log
     if (longest === 0) return undefined;
     const ch = Math.min(Math.max(longest + 0.5, MIN_LEVEL_GUTTER_CH), MAX_LEVEL_GUTTER_CH);
     return `${ch}ch`;
-  }, [showLevel, prepared.levels, levelOptions, levelLabels]);
+  }, [showLevel, prepared.levels, levelOptions, levelLabels, strings]);
 
   const lineHeight = metrics.lineHeight || FALLBACK_LINE_HEIGHT;
   const charWidth = metrics.charWidth || FALLBACK_CHAR_WIDTH;
@@ -967,7 +974,7 @@ export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function Log
     if (!row) continue;
     const stamp = showTimestamp ? renderTimestamp(row.line.timestamp) : null;
     const level = row.line.level;
-    const levelText = level ? (levelLabels?.[level] ?? DEFAULT_LEVEL_LABELS[level]) : null;
+    const levelText = level ? levelName(level) : null;
     const isActive = activeIndex === i;
 
     rows.push(
@@ -1120,7 +1127,7 @@ export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function Log
                       )
                     }
                   >
-                    {levelLabels?.[option] ?? DEFAULT_LEVEL_LABELS[option]}
+                    {levelName(option)}
                   </button>
                 );
               })}
@@ -1206,10 +1213,12 @@ export const LogViewer = forwardRef<HTMLDivElement, LogViewerProps>(function Log
 
           <div role="rowgroup" className="stratum-visually-hidden">
             <div role="row" aria-rowindex={1}>
-              <span role="columnheader">{columnLabels?.actions ?? 'Actions'}</span>
-              {showTimestamp && <span role="columnheader">{columnLabels?.timestamp ?? 'Time'}</span>}
-              {showLevel && <span role="columnheader">{columnLabels?.level ?? 'Level'}</span>}
-              <span role="columnheader">{columnLabels?.message ?? 'Message'}</span>
+              <span role="columnheader">{columnLabels?.actions ?? strings.columnActions}</span>
+              {showTimestamp && (
+                <span role="columnheader">{columnLabels?.timestamp ?? strings.columnTime}</span>
+              )}
+              {showLevel && <span role="columnheader">{columnLabels?.level ?? strings.columnLevel}</span>}
+              <span role="columnheader">{columnLabels?.message ?? strings.columnMessage}</span>
             </div>
           </div>
 

@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { Input } from '../../components/Input/Input';
 import { InlineMessage } from '../../components/InlineMessage/InlineMessage';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { formatCount } from '../format';
 import { formatPortRange, parsePortList } from '../PortRangeInput/portRange';
 import {
@@ -202,8 +203,9 @@ interface Analysed<T> {
  * With no `size` in the spec the covered count reads as uncounted rather than as
  * `0`, and a set containing unparsed rows says how many it left out.
  */
-function RangeListInner<T>(
-  {
+function RangeListInner<T>(props: RangeListProps<T>, ref: Ref<HTMLDivElement>) {
+  const strings = useStratumStrings().rangeList;
+  const {
     entries,
     onChange,
     spec,
@@ -225,35 +227,29 @@ function RangeListInner<T>(
     scopeLabel,
     showTotal = true,
     onValidityChange,
-    labelRow = (position, total) => `Range ${position} of ${total}`,
-    labelAdd = 'Add range',
-    labelRemove = (position, total) => `Remove range ${position} of ${total}`,
-    labelInverted = 'This range runs backwards. Write the lower bound first.',
-    labelOverlap = (other, intersection) => `Overlaps ${other} at ${intersection}.`,
-    labelEmptyRow = 'Enter a range.',
-    labelMerge = 'Merge overlapping ranges',
-    labelMergeHint = (count) =>
-      count === 1 ? '1 range can be merged.' : `${count} ranges can be merged.`,
-    labelTotal = (covered, ranges) =>
-      `${covered} covered across ${ranges} ${ranges === 1 ? 'range' : 'ranges'}.`,
-    labelUncounted = 'not counted',
-    labelExcluded = (count) =>
-      count === 1 ? '1 entry could not be read and is excluded.' : `${count} entries could not be read and are excluded.`,
-    labelSummary = (bad, total) => `${bad} of ${total} ranges need attention.`,
-    labelMaxReached = (max) => `Limit of ${max} ranges reached.`,
-    labelMinReached = (min) => `At least ${min} ${min === 1 ? 'range' : 'ranges'} required.`,
-    labelEntryName = (position) => `range ${position}`,
-    announceAdded = (total) => `Range added. ${total} ranges.`,
-    announceRemoved = (position, remaining) =>
-      `Range ${position} removed. ${remaining} ${remaining === 1 ? 'range' : 'ranges'} remain.`,
-    announceMerged = (before, after) => `${before} ranges merged into ${after}.`,
-    announcePasted = (added) => `${added} ranges added.`,
+    labelRow = strings.row,
+    labelAdd = strings.add,
+    labelRemove = strings.remove,
+    labelInverted = strings.inverted,
+    labelOverlap = strings.overlap,
+    labelEmptyRow = strings.emptyRow,
+    labelMerge = strings.merge,
+    labelMergeHint = strings.mergeHint,
+    labelTotal = strings.total,
+    labelUncounted = strings.uncounted,
+    labelExcluded = strings.excluded,
+    labelSummary = strings.summary,
+    labelMaxReached = strings.maxReached,
+    labelMinReached = strings.minReached,
+    labelEntryName = strings.entryName,
+    announceAdded = strings.announceAdded,
+    announceRemoved = strings.announceRemoved,
+    announceMerged = strings.announceMerged,
+    announcePasted = strings.announcePasted,
     reorderLabels,
     className,
     ...rest
-  }: RangeListProps<T>,
-  ref: Ref<HTMLDivElement>,
-) {
+  } = props;
   const uid = useId();
   const total = entries.length;
   const { message, announce } = useAnnouncer();

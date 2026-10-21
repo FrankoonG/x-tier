@@ -11,6 +11,7 @@ import type { BadgeVariant } from '../Badge/Badge';
 // Tag reuses Badge's colour contract and inner part classes verbatim, so the
 // two can never drift. The import is explicit rather than implied by the
 // re-used class names, so a consumer importing only `Tag` still gets them.
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import '../Badge/Badge.css';
 import './Tag.css';
 
@@ -81,8 +82,9 @@ const DefaultRemoveIcon = (
  * - The remove button is a real button, so it is reachable and operable on its
  *   own; the removal is never keyboard-only or pointer-only.
  */
-export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(
-  {
+export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(props, ref) {
+  const strings = useStratumStrings().tag;
+  const {
     variant = 'neutral',
     size = 'sm',
     outline = false,
@@ -90,7 +92,7 @@ export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(
     dot = false,
     icon,
     onRemove,
-    removeLabel = 'Remove',
+    removeLabel = strings.remove,
     removeIcon,
     selectable = false,
     selected,
@@ -100,9 +102,7 @@ export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(
     className,
     children,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const [isSelected, setSelected] = useControllableState<boolean>({
     value: selected,
     defaultValue: defaultSelected,

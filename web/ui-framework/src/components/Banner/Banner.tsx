@@ -14,6 +14,7 @@ import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
 import { statusGlyph, type StatusTone } from '../_shared/statusIcons';
 import { bannerGridColumns, bannerNarrowActionColumn } from './bannerLayout';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Banner.css';
 
 export type BannerVariant = 'info' | 'success' | 'warning' | 'danger' | 'neutral' | 'accent';
@@ -112,7 +113,11 @@ function readDismissed(key: string | undefined, kind: BannerStorage): boolean {
  *   is never overridden.
  */
 export const Banner = forwardRef<HTMLDivElement, BannerProps>(function Banner(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().banner;
+  const {
     variant = 'info',
     emphasis = 'subtle',
     size = 'md',
@@ -121,7 +126,7 @@ export const Banner = forwardRef<HTMLDivElement, BannerProps>(function Banner(
     icon,
     action,
     dismissible = false,
-    labelDismiss = 'Dismiss',
+    labelDismiss = strings.dismiss,
     onDismiss,
     storageKey,
     storage = 'local',
@@ -133,9 +138,7 @@ export const Banner = forwardRef<HTMLDivElement, BannerProps>(function Banner(
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const [persistedDismissed] = useState(() => readDismissed(storageKey, storage));
 
   const [isOpen, setOpen] = useControllableState<boolean>({

@@ -71,6 +71,8 @@ import {
   snapshotRows,
   type ReorderSnapshot,
 } from '../../_shared/reorderGeometry';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import { networkStrings } from '../../providers/_strings/network';
 import './rowList.css';
 
 /* ========================================================================== */
@@ -191,23 +193,8 @@ export interface ReorderLabels {
   instructions: string;
 }
 
-export const DEFAULT_REORDER_LABELS: ReorderLabels = {
-  handle: (p, t) => `Reorder, position ${p} of ${t}`,
-  moveUp: (p, t) => `Move up, from position ${p} of ${t}`,
-  moveDown: (p, t) => `Move down, from position ${p} of ${t}`,
-  moveTop: (p, t) => `Move to top, from position ${p} of ${t}`,
-  moveBottom: (p, t) => `Move to bottom, from position ${p} of ${t}`,
-  moved: (p, t) => `Moved to position ${p} of ${t}`,
-  atStart: 'Already first',
-  atEnd: 'Already last',
-  grabbed: (p, t) =>
-    `Grabbed, position ${p} of ${t}. Use the arrow keys to move, Enter to drop, Escape to cancel.`,
-  dropped: (p, t) => `Dropped at position ${p} of ${t}`,
-  cancelled: (p, t) => `Reorder cancelled, back at position ${p} of ${t}`,
-  instructions:
-    'Press Space to pick up, arrow keys to move, Enter to drop, Escape to cancel. ' +
-    'Alt with the up and down arrows moves the row without picking it up.',
-};
+/** The English reorder vocabulary; the strings provider can replace it. */
+export const DEFAULT_REORDER_LABELS: ReorderLabels = networkStrings.rowReorder;
 
 export interface UseReorderOptions {
   count: number;
@@ -603,9 +590,10 @@ export function useReorder({
   };
 }
 
-/** Merges caller overrides into the default reorder vocabulary, memoised. */
+/** Merges caller overrides into the provider's reorder vocabulary, memoised. */
 export function useReorderLabels(overrides?: Partial<ReorderLabels>): ReorderLabels {
-  return useMemo(() => ({ ...DEFAULT_REORDER_LABELS, ...overrides }), [overrides]);
+  const strings = useStratumStrings().rowReorder;
+  return useMemo(() => ({ ...strings, ...overrides }), [strings, overrides]);
 }
 
 /* ========================================================================== */
