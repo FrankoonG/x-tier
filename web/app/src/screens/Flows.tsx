@@ -84,21 +84,21 @@ export function Flows() {
   const columns: TableColumn<ObservedFlow>[] = [
     { key: 'flow', header: 'Flow', width: 170, cell: (flow) => (
       <Row gap="var(--stratum-space-2)" wrap={false} align="center">
-        <Code variant="plain" title={flow.id}>{shortHex(flow.id)}</Code>
+        <Code variant="plain" title={flow.id} style={{ whiteSpace: 'nowrap' }}>{shortHex(flow.id)}</Code>
         <CopyButton value={flow.id} size="xs" variant="ghost" label="Copy flow ID" />
       </Row>
     ) },
     { key: 'direction', header: 'Direction', width: 104, cell: (flow) => <Badge size="sm" variant="neutral" outline>{DIRECTION[flow.direction] ?? flow.direction}</Badge> },
     { key: 'state', header: 'State', width: 120, cell: (flow) => <Badge size="sm" variant={stateTone(flow.state)} dot>{stateLabel(flow.state)}</Badge> },
     { key: 'peer', header: 'Peer runtime', width: 150, cell: (flow) => flow.peer_runtime
-      ? <Code variant="plain" title={flow.peer_runtime}>{shortHex(flow.peer_runtime)}</Code>
+      ? <Code variant="plain" title={flow.peer_runtime} style={{ whiteSpace: 'nowrap' }}>{shortHex(flow.peer_runtime)}</Code>
       : <Muted>Not reported</Muted> },
     { key: 'created', header: 'Created', width: 120, cell: (flow) => {
       const created = observedTime(flow.created_at);
-      return created ? <Timestamp value={created} display="relative" size="sm" /> : <Muted>Not reported</Muted>;
+      return <span style={{ whiteSpace: 'nowrap' }}>{created ? <Timestamp value={created} display="relative" size="sm" /> : <Muted>Not reported</Muted>}</span>;
     } },
     { key: 'paths', header: 'Paths', cell: (flow) => flow.paths.length
-      ? <div style={{ display: 'grid', gap: 'var(--stratum-space-2)' }}>{orderedPaths(flow.paths).map((path) => <PathLine key={path.id} path={path} />)}</div>
+      ? <div style={{ display: 'grid', gap: 'var(--stratum-space-2)', minInlineSize: '22rem' }}>{orderedPaths(flow.paths).map((path) => <PathLine key={path.id} path={path} />)}</div>
       : <Muted>No paths</Muted> },
     { key: 'acked', header: 'Delivered', width: 110, align: 'end', cell: (flow) => flow.root_acked_application_bytes !== undefined
       ? <ByteSize bytes={flow.root_acked_application_bytes} size="sm" />

@@ -93,7 +93,7 @@ export function Rules() {
     { key: 'rule', header: 'Rule', width: 210, cell: (rule) => (
       <div style={{ display: 'grid', gap: 2, minInlineSize: 0 }}>
         <strong style={{ color: rule.enabled ? undefined : 'var(--stratum-text-muted)' }}>{rule.name}</strong>
-        {rule.name !== rule.id && <Code variant="plain" style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)' }}>{rule.id}</Code>}
+        {rule.name !== rule.id && <Code variant="plain" style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)', whiteSpace: 'nowrap' }}>{rule.id}</Code>}
       </div>
     ) },
     { key: 'match', header: 'Match', cell: (rule) => <MatchCell rule={rule} /> },
