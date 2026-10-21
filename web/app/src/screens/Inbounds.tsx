@@ -113,9 +113,14 @@ export function Inbounds() {
     </Tag> },
     { key: 'listen', header: 'Listen address', cell: (row) => row.listen ? <Code variant="plain">{row.listen}</Code>
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{inboundProtocol(row) === 'tun' ? 'Host interface' : 'Not set'}</span> },
-    { key: 'purpose', header: 'Purpose / exit', width: 185, cell: (row) => <div style={{ display: 'grid', gap: 2 }}>
-      <span>{row.purpose === 'node' ? 'Node interconnect' : 'Client proxy'}</span>
-      {row.purpose !== 'node' && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>{row.exit_peer || 'Direct'}</span>}
+    { key: 'purpose', header: 'Purpose / exit', width: 200, cell: (row) => <div style={{ display: 'grid', gap: 2 }}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-3)' }}>
+        {row.purpose === 'node' ? 'Node interconnect' : 'Client proxy'}
+        {row.managed_users && <Badge size="xs" variant="accent">Users</Badge>}
+      </span>
+      {row.purpose !== 'node' && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>
+        {row.route_intent_id ? `Route ${row.route_intent_id}` : row.exit_peer ? `Peer ${row.exit_peer}` : 'Direct'}
+      </span>}
     </div> },
     { key: 'runtime', header: 'Runtime', width: 135, cell: (row) => {
       if (!row.enabled) return <Badge size="sm" variant="neutral">Disabled</Badge>;
