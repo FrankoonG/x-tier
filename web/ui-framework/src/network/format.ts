@@ -119,6 +119,15 @@ export function formatDuration(
 }
 
 /**
+ * The locale a formatter uses when the caller passes none: the document's
+ * `lang`, which the host sets to the language the user chose, so dates and
+ * relative times follow the page's text instead of the browser's own default.
+ */
+export function documentLocale(): string | undefined {
+  return (typeof document !== 'undefined' && document.documentElement.lang) || undefined;
+}
+
+/**
  * Compact relative time: `'12s ago'`, `'in 4m'`.
  *
  * Uses `Intl.RelativeTimeFormat` so it localises, and picks the largest unit
@@ -137,7 +146,7 @@ export function formatRelativeTime(
   const deltaSeconds = Math.round((t - n) / 1000);
   const abs = Math.abs(deltaSeconds);
 
-  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
+  const rtf = new Intl.RelativeTimeFormat(locale ?? documentLocale(), { numeric: 'auto', style: 'narrow' });
   if (abs < 45) return rtf.format(deltaSeconds, 'second');
   if (abs < 2700) return rtf.format(Math.round(deltaSeconds / 60), 'minute');
   if (abs < 79_200) return rtf.format(Math.round(deltaSeconds / 3600), 'hour');
@@ -171,7 +180,7 @@ export function formatTimestamp(
   if (precision !== 'minute') base.second = '2-digit';
   if (precision === 'millisecond') base.fractionalSecondDigits = 3;
 
-  return new Intl.DateTimeFormat(locale, base).format(d);
+  return new Intl.DateTimeFormat(locale ?? documentLocale(), base).format(d);
 }
 
 /** Percentage with fixed width. `formatPercent(0.4231)` -> `'42.3%'`. */
@@ -190,7 +199,7 @@ export function formatCount(
   locale?: string,
 ): string {
   if (n == null || !Number.isFinite(n)) return UNOBSERVED;
-  return new Intl.NumberFormat(locale).format(n);
+  return new Intl.NumberFormat(locale ?? documentLocale()).format(n);
 }
 
 /**

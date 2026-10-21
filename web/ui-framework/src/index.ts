@@ -271,7 +271,7 @@ export { TopologyLegend } from './network/TopologyGraph/TopologyLegend';
 export type { TopologyLegendProps } from './network/TopologyGraph/TopologyLegend';
 export { TOPOLOGY_LAYOUTS, arrowPath, buildGraphIndex, computeLayout, edgeGeometry, edgeTraffic, edgeWidth, forceLayout, hashSeed, hierarchicalLayout, isTransit, mulberry32, nodeRadius, presetLayout, radialLayout, resolveLayout, round2, selfLoopGeometry } from './network/TopologyGraph/layout';
 export type { EdgeGeometry, EdgeStatus, EdgeTraffic, GraphEdge, GraphIndex, GraphNode, GraphPoint, GraphRole, LayoutMode, LayoutOptions, LayoutResult, TopologyEdgeStatus, TopologyLayout, TopologyLayoutComponent, TopologyLayoutInput, TopologyLayoutViewport, TopologyRole, TopologyRoleShape, TopologyRoleStyle, TopologyStatusStyle, TrafficKind } from './network/TopologyGraph/layout';
-export { UNOBSERVED, formatBytes, formatCount, formatDuration, formatPercent, formatRate, formatRelativeTime, formatTimestamp, latencyStatus, truncateId } from './network/format';
+export { UNOBSERVED, formatBytes, formatCount, formatDuration, formatPercent, formatRate, documentLocale, formatRelativeTime, formatTimestamp, latencyStatus, truncateId } from './network/format';
 export type { ByteFormatOptions } from './network/format';
 
 /* ------------------------------------------------------------------------ */

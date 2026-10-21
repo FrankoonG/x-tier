@@ -1,6 +1,6 @@
 /* Minimal i18n: typed flat dictionaries, `{name}` interpolation, the choice
  * kept in localStorage. Missing translations fall back to English. */
-import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Select } from '@stratum/ui';
 import type { MessageKey } from './en.ts';
 import { initialLocale, translate, type Locale } from './core.ts';
@@ -34,18 +34,23 @@ const Context = createContext<I18n>({
   tx: (key, vars) => interpolateNodes(translate('en', key), vars),
 });
 
+/* Set before the re-render, not in an effect: screen readers and CJK font
+ * selection read it, and the framework's date and number formatters default
+ * to it, so the render that shows the new language must already see it. */
+function applyDocumentLanguage(locale: Locale) {
+  if (typeof document !== 'undefined') document.documentElement.lang = locale === 'zh' ? 'zh-CN' : locale;
+}
+
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(() => {
     let stored: string | null = null;
     try { stored = localStorage.getItem(STORAGE_KEY); } catch { /* storage unavailable */ }
-    return initialLocale(stored, typeof navigator === 'undefined' ? [] : navigator.languages);
+    const first = initialLocale(stored, typeof navigator === 'undefined' ? [] : navigator.languages);
+    applyDocumentLanguage(first);
+    return first;
   });
-  // The document language follows the locale from the first render, not only
-  // after a switch, so screen readers and CJK font selection match on load.
-  useEffect(() => {
-    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : locale;
-  }, [locale]);
   const setLocale = useCallback((next: Locale) => {
+    applyDocumentLanguage(next);
     setLocaleState(next);
     try { localStorage.setItem(STORAGE_KEY, next); } catch { /* storage unavailable */ }
   }, []);
