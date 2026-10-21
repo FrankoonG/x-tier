@@ -78,6 +78,7 @@ import {
 } from '../path/grammar';
 import { buildTopology, hopCandidates, type Topology } from '../path/topology';
 import { check, type Finding } from '../path/check';
+import { useT, type MessageKey } from '../i18n';
 
 const STRATEGIES: { value: Strategy; label: string }[] = [
   { value: 'selector', label: 'selector' },
@@ -87,20 +88,20 @@ const STRATEGIES: { value: Strategy; label: string }[] = [
 ];
 
 /** What order means, which is different for every strategy and load-bearing for one. */
-const ORDER_MEANS: Record<Strategy, string> = {
-  selector: 'Order sets the selector preference. The first path is tried first.',
-  race: 'Order does not matter. All paths are raced together.',
-  bond: 'Order does not matter. All paths carry traffic together.',
-  peak: 'Order decides the peak candidate — it is the last path.',
+const ORDER_MEANS: Record<Strategy, MessageKey> = {
+  selector: 'paths.ed.order.selector',
+  race: 'paths.ed.order.race',
+  bond: 'paths.ed.order.bond',
+  peak: 'paths.ed.order.peak',
 };
 
-const ENDPOINTS: { value: EndpointKind; label: string; description: string }[] = [
-  { value: 'rendr_stream', label: 'rendr stream', description: 'Stream-oriented rendr endpoint.' },
-  { value: 'rendr_packet', label: 'rendr packet', description: 'Packet-oriented rendr endpoint.' },
+const ENDPOINTS: { value: EndpointKind; label: MessageKey; description: MessageKey }[] = [
+  { value: 'rendr_stream', label: 'paths.endpoint.stream', description: 'paths.endpoint.streamHelp' },
+  { value: 'rendr_packet', label: 'paths.endpoint.packet', description: 'paths.endpoint.packetHelp' },
   {
     value: 'egress',
-    label: 'egress',
-    description: 'Leaves the mesh at the terminal. The only endpoint that does not require the terminal to speak rendr.',
+    label: 'paths.endpoint.egress',
+    description: 'paths.endpoint.egressHelp',
   },
 ];
 
@@ -141,6 +142,7 @@ function ExpressionField({
   onCaret: (caret: number) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
+  const { t } = useT();
   return (
     <Textarea
       ref={textareaRef}
@@ -152,7 +154,7 @@ function ExpressionField({
       autoComplete="off"
       autoCorrect="off"
       autoCapitalize="off"
-      aria-label="Path expression"
+      aria-label={t('paths.ed.expressionLabel')}
       aria-describedby="xtier-expr-help"
       rows={2}
       onChange={(e) => onChange(e.target.value, e.target.selectionStart)}
@@ -166,6 +168,7 @@ function ExpressionField({
 
 export function PathEditor({ query, onLeave }: { query: string; onLeave: () => void }) {
   const { local, revision, revisionRead } = useControl();
+  const { t, tx } = useT();
   // Peers are their own read: `local status` carries counts, not the book.
   const peers = useDomainRead<PeersResponse>('peers', getPeers, [revision]);
 
@@ -309,17 +312,17 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
     <Screen
       header={
         <PageHeader
-          title="Edit intent"
-          description="Compose and compare paths to the same destination."
+          title={t('paths.ed.title')}
+          description={t('paths.ed.description')}
           meta={
             <Badge variant="neutral" size="sm">
-              plan only
+              {t('paths.planOnly')}
             </Badge>
           }
           actions={
             <Row gap="var(--stratum-space-4)" wrap={false}>
               <Button size="sm" variant="ghost" onClick={onLeave}>
-                Back to Paths
+                {t('paths.ed.back')}
               </Button>
               <Button
                 size="sm"
@@ -329,7 +332,7 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                   copy('link', `${window.location.origin}${window.location.pathname}#/paths/edit?${draftQuery(draft)}`)
                 }
               >
-                {copied === 'link' ? 'Copied' : 'Copy link'}
+                {copied === 'link' ? t('paths.ed.copied') : t('paths.ed.copyLink')}
               </Button>
               <Button
                 size="sm"
@@ -338,15 +341,15 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                 disabled={live.length === 0}
                 onClick={() => copy('cli', cliText)}
               >
-                {copied === 'cli' ? 'Copied' : 'Copy command'}
+                {copied === 'cli' ? t('paths.ed.copied') : t('paths.ed.copyCommand')}
               </Button>
             </Row>
           }
         />
       }
     >
-      <Banner variant="info" size="sm" title="Unsaved route plan">
-        Copy the link to keep this draft. Compiling does not change active routes.
+      <Banner variant="info" size="sm" title={t('paths.ed.unsaved')}>
+        {t('paths.ed.unsavedBody')}
       </Banner>
 
       {/* -- The document ---------------------------------------------- */}
@@ -354,8 +357,8 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
         <CardHeader
           padding="sm"
           headingLevel={2}
-          title="Expression"
-          description="Comma separates paths. Slash separates hops. This node is hop zero and is never written."
+          title={t('paths.ed.expression')}
+          description={t('paths.ed.expressionHelp')}
         />
         <CardBody padding="sm">
           <ExpressionField
@@ -377,27 +380,29 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
             }}
           >
             {live.length === 0 ? (
-              'No paths yet.'
+              t('paths.ed.noPathsYet')
             ) : (
               <>
-                {live.length} {live.length === 1 ? 'path' : 'paths'} ·{' '}
+                {live.length === 1 ? t('paths.ed.count.one') : t('paths.ed.count.other', { count: live.length })} ·{' '}
                 {verdict.sharedTerminal ? (
-                  <>
-                    terminal <strong>{verdict.sharedTerminal}</strong>
-                  </>
+                  tx('paths.ed.terminal', { terminal: <strong>{verdict.sharedTerminal}</strong> })
                 ) : (
-                  <strong style={{ color: 'var(--stratum-danger-fg)' }}>terminals disagree</strong>
+                  <strong style={{ color: 'var(--stratum-danger-fg)' }}>{t('paths.ed.terminalsDisagree')}</strong>
                 )}
                 {' · '}
                 {!bookRead
-                  ? 'address book not read, so nothing has been checked'
+                  ? t('paths.ed.bookNotRead')
                   : blocking.length === 0
-                    ? 'no local objection'
-                    : `${blocking.length} local ${blocking.length === 1 ? 'objection' : 'objections'}`}
+                    ? t('paths.ed.noObjection')
+                    : blocking.length === 1
+                      ? t('paths.ed.objections.one')
+                      : t('paths.ed.objections.other', { count: blocking.length })}
                 {verdict.peakCandidate >= 0 && (
                   <>
-                    {' · peak candidate '}
-                    <strong>path {(parsed.paths[verdict.peakCandidate]?.ordinal ?? 0) + 1}</strong>
+                    {' · '}
+                    {tx('paths.ed.peakCandidateAt', {
+                      path: <strong>{t('paths.ed.pathN', { n: (parsed.paths[verdict.peakCandidate]?.ordinal ?? 0) + 1 })}</strong>,
+                    })}
                   </>
                 )}
               </>
@@ -408,7 +413,7 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
 
       {/* -- Structure --------------------------------------------------- */}
       <Card variant="outlined" padding="none">
-        <CardHeader padding="sm" headingLevel={2} title="Structure" />
+        <CardHeader padding="sm" headingLevel={2} title={t('paths.ed.structure')} />
         <CardBody padding="sm">
           <div style={{ display: 'grid', gap: 'var(--stratum-space-10)' }}>
             <div
@@ -428,7 +433,7 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                 * caught this as a critical `button-name` violation on exactly
                 * this node, which is why the editor is in the a11y sweep.
                 */}
-              <Field label="Strategy" description={ORDER_MEANS[draft.strategy]}>
+              <Field label={t('paths.strategy')} description={t(ORDER_MEANS[draft.strategy])}>
                 {(control) => (
                   <SegmentedControl
                     size="sm"
@@ -441,8 +446,8 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                 )}
               </Field>
               <Field
-                label="Endpoint"
-                description={ENDPOINTS.find((e) => e.value === draft.endpoint)?.description}
+                label={t('paths.ed.endpoint')}
+                description={(() => { const e = ENDPOINTS.find((item) => item.value === draft.endpoint); return e ? t(e.description) : undefined; })()}
               >
                 {(control) => (
                   <Select
@@ -455,8 +460,8 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                     onChange={(v) => v && setDraft((d) => ({ ...d, endpoint: v as EndpointKind }))}
                     options={ENDPOINTS.map((e) => ({
                       value: e.value,
-                      label: e.label,
-                      description: e.description,
+                      label: t(e.label),
+                      description: t(e.description),
                     }))}
                   />
                 )}
@@ -465,8 +470,7 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
 
             {draft.strategy === 'peak' && live.length === 1 && (
               <InlineMessage variant="warning">
-                Peak needs two or more paths to do anything. With one path the daemon builds a plain
-                selector, and nothing in the compiled plan will say so.
+                {t('paths.ed.peakNeedsTwo')}
               </InlineMessage>
             )}
 
@@ -478,22 +482,22 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
               addable
               removable
               minRows={1}
-              itemLabel="Path"
-              addLabel="Add path"
+              itemLabel={t('paths.ed.path')}
+              addLabel={t('paths.ed.addPath')}
               createItem={() => ({ i: -1, raw: '' })}
               emptyState={
                 <EmptyState
                   size="sm"
                   icon={<IconPath />}
-                  title="No paths yet"
-                  description="Add a path, then choose the hops it goes through."
+                  title={t('paths.ed.noPaths')}
+                  description={t('paths.ed.noPathsHelp')}
                 />
               }
               labelMoved={(from, to, count) => {
                 if (draft.strategy !== 'peak') {
-                  return `Path ${from + 1} moved to position ${to + 1} of ${count}.`;
+                  return t('paths.ed.moved', { from: from + 1, to: to + 1, count });
                 }
-                return `Path ${from + 1} moved to position ${to + 1} of ${count}. The peak candidate is now the path in position ${count}.`;
+                return t('paths.ed.movedPeak', { from: from + 1, to: to + 1, count });
               }}
               renderRow={(item) => {
                 const p = parsed.paths[item.i];
@@ -510,7 +514,7 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                           color: 'var(--stratum-text-subtle)',
                         }}
                       >
-                        this node
+                        {t('shell.thisNode')}
                       </span>
                       {p.hops.length === 0 ? (
                         <span
@@ -520,7 +524,7 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                             fontStyle: 'italic',
                           }}
                         >
-                          empty — ignored by the resolver
+                          {t('paths.ed.emptyIgnored')}
                         </span>
                       ) : (
                         p.hops.map((h, hi) => {
@@ -549,17 +553,16 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
                         <Tooltip
                           trigger={
                             <Badge size="xs" variant="accent">
-                              peak candidate
+                              {t('paths.ed.peakCandidate')}
                             </Badge>
                           }
                         >
-                          The last path is the peak candidate. Move a different path here to change
-                          it.
+                          {t('paths.ed.peakCandidateHelp')}
                         </Tooltip>
                       )}
                       {res?.terminal && res.ok && (
                         <Badge size="xs" variant="neutral">
-                          {res.carrier === 'direct' ? 'direct' : 'relay chain'}
+                          {res.carrier === 'direct' ? t('paths.carrier.direct') : t('paths.carrier.relayChain')}
                         </Badge>
                       )}
                     </Row>
@@ -584,13 +587,13 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
             headingLevel={2}
             title={
               active.ordinal >= 0
-                ? `Path ${active.ordinal + 1} of ${live.length}`
-                : 'Empty segment'
+                ? t('paths.ed.pathOf', { n: active.ordinal + 1, total: live.length })
+                : t('paths.ed.emptySegment')
             }
             description={
               active.ordinal >= 0
-                ? 'Hops resolve by node ID. The list shows what can be dialled from the hop before it.'
-                : 'This segment has no hops, so the resolver drops it.'
+                ? t('paths.ed.hopsHelp')
+                : t('paths.ed.emptySegmentHelp')
             }
           />
           <CardBody padding="sm">
@@ -615,16 +618,12 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
             disabled={live.length === 0}
             onClick={() => void compile()}
           >
-            Compile
+            {t('paths.compile')}
           </Button>
           <span style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)' }}>
-            {revisionRead ? (
-              <>Local checks ran against revision {revision}.</>
-            ) : (
-              'The address book has not been read, so nothing has been checked locally.'
-            )}{' '}
-            Compiling resolves the hops and returns a plan. It installs nothing and moves no
-            traffic.
+            {revisionRead
+              ? t('paths.ed.checkedAt', { revision })
+              : t('paths.ed.notChecked')}
           </span>
         </Row>
         {advice.length > 0 && (
@@ -666,6 +665,7 @@ function HopInspector({
   bookRead: boolean;
   onSplice: (s: Splice) => void;
 }) {
+  const { t, tx } = useT();
   const p = parsed.paths[pathIndex];
   if (!p) return null;
 
@@ -692,17 +692,17 @@ function HopInspector({
         disabled: !usable,
         group: usable
           ? isFinal
-            ? 'Dialable'
-            : 'Dialable · may transit'
+            ? t('paths.group.dialable')
+            : t('paths.ed.group.transit')
           : !c.dialable
-            ? 'Cannot be dialled from here'
-            : 'Destination only — cannot be a middle hop',
+            ? t('paths.ed.group.notHere')
+            : t('paths.ed.group.destinationOnly'),
         description: !c.dialable
           ? c.reason
           : !isFinal && !c.transitable
-            ? 'The link is not enabled for nested expansion.'
+            ? t('paths.ed.notNested')
             : c.reversed
-              ? 'Reachable because the link accepts inbound in the other direction.'
+              ? t('paths.ed.reversed')
               : undefined,
       };
     });
@@ -720,8 +720,7 @@ function HopInspector({
     <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
       {!bookRead && (
         <InlineMessage variant="warning" size="sm">
-          The address book could not be read, so the choices below are unavailable. Hops can still
-          be typed in the expression, and compiling will tell you the truth.
+          {t('paths.ed.bookUnreadable')}
         </InlineMessage>
       )}
 
@@ -757,8 +756,8 @@ function HopInspector({
               defaultInputValue={h.text}
               options={optionsFor(i)}
               allowCustomValue
-              placeholder="Node ID"
-              aria-label={`Hop ${i + 1}`}
+              placeholder={t('peers.col.nodeId')}
+              aria-label={t('paths.ed.hopN', { n: i + 1 })}
               onChange={(v) => onSplice(replaceHop(parsed, pathIndex, i, v ?? ''))}
             />
           </div>
@@ -766,9 +765,9 @@ function HopInspector({
             size="xs"
             variant="ghost"
             onClick={() => onSplice(removeHop(parsed, pathIndex, i))}
-            aria-label={`Remove hop ${i + 1}`}
+            aria-label={t('paths.ed.removeHopN', { n: i + 1 })}
           >
-            Remove
+            {t('paths.ed.remove')}
           </Button>
         </Row>
       ))}
@@ -780,20 +779,19 @@ function HopInspector({
             variant="default"
             onClick={() => onSplice(insertHopAfter(parsed, pathIndex, p.hops.length - 1))}
           >
-            Add hop
+            {t('paths.ed.addHop')}
           </Button>
         ) : (
           <Tooltip
             trigger={
               <span style={{ display: 'inline-flex' }}>
                 <Button size="sm" variant="default" disabled>
-                  Add hop
+                  {t('paths.ed.addHop')}
                 </Button>
               </span>
             }
           >
-            The link into <code>{lastId}</code> is not enabled for nested expansion, so{' '}
-            <code>{lastId}</code> can only be the last hop.
+            {tx('paths.ed.cannotExtend', { node: <code>{lastId}</code> })}
           </Tooltip>
         )}
       </Row>
@@ -804,6 +802,7 @@ function HopInspector({
 /* -- What came back -------------------------------------------------------- */
 
 function CompiledPlan({ result }: { result: CompileResult }) {
+  const { t } = useT();
   const compiled = result.compiled;
   if (!compiled) return null;
   return (
@@ -811,8 +810,8 @@ function CompiledPlan({ result }: { result: CompileResult }) {
       <CardHeader
         padding="sm"
         headingLevel={2}
-        title="Compiled plan"
-        description="Resolved by the daemon. It installed nothing and moved no traffic."
+        title={t('paths.ed.compiled')}
+        description={t('paths.ed.compiledHelp')}
         actions={
           <Badge size="sm" variant="neutral">
             {compiled.target?.kind ?? <Absent />} · {compiled.session_kind ?? <Absent />}
@@ -831,12 +830,12 @@ function CompiledPlan({ result }: { result: CompileResult }) {
                 * same unreadable string, so it is named instead — which is also
                 * how the expression treats it: never written. */}
               <code style={{ fontSize: 'var(--stratum-text-xs)' }}>
-                this node
+                {t('shell.thisNode')}
                 {p.hops.slice(1).map((h) => ` / ${h}`).join('')}
               </code>
               <Badge size="xs" variant={p.legacy_carrier_kind === 'direct' ? 'neutral' : 'accent'}>
                 {p.legacy_carrier_kind === 'relay_chain'
-                  ? 'relay chain'
+                  ? t('paths.carrier.relayChain')
                   : (p.legacy_carrier_kind ?? <Absent />)}
               </Badge>
             </Row>

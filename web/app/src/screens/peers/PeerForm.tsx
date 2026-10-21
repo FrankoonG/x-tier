@@ -56,6 +56,7 @@ import {
   peerProfileErrors,
   peerProfileOwner,
 } from './peerProfileValidation';
+import { useT } from '../../i18n';
 
 export interface PeerFormProps {
   /** `null` composes an add; a peer composes a patch. */
@@ -112,6 +113,7 @@ export function PeerForm({
   onSubmit,
   onCancel,
 }: PeerFormProps) {
+  const { t } = useT();
   const isNew = peer === null;
   const [draft, setDraft] = useState<PeerDraft>(() => initialDraft ?? toDraft(peer));
   const [touched, setTouched] = useState<Partial<Record<keyof PeerDraft, boolean>>>({});
@@ -120,7 +122,7 @@ export function PeerForm({
     const next = { ...draft, [key]: value };
     setDraft(next);
     onDraftChange?.(next);
-    setTouched((t) => ({ ...t, [key]: true }));
+    setTouched((previous) => ({ ...previous, [key]: true }));
   };
 
   const all = useMemo(() => flatten(existing), [existing]);
@@ -146,46 +148,46 @@ export function PeerForm({
     if (isNew) {
       const name = draft.name.trim();
       const nodeID = draft.node_id.trim();
-      if (!name) e.name = 'Enter a peer name.';
+      if (!name) e.name = t('peers.err.name');
       else if (all.some((p) => p.name === name)) {
-        e.name = 'A peer already has this name.';
+        e.name = t('peers.err.nameTaken');
       }
       if (!nodeID) {
-        e.node_id = 'Enter the remote node ID.';
+        e.node_id = t('peers.err.nodeId');
       } else if (all.some((p) => p.node_id === nodeID)) {
-        e.node_id = 'Another peer already uses this node ID.';
+        e.node_id = t('peers.err.nodeIdTaken');
       } else if (nodeID === name || all.some((p) => p.name === nodeID)) {
-        e.node_id = 'A node ID cannot collide with any peer name, including this one.';
+        e.node_id = t('peers.err.nodeIdCollides');
       }
       /* `FindPeer` matches on NAME OR NODE ID (config.go:381-388), so a name
        * that collides with another peer's node id is refused too. Checking only
        * names let that through to a round trip. */
       if (name && all.some((p) => p.node_id === name)) {
-        e.name = 'Another peer already uses this as its node ID.';
+        e.name = t('peers.err.nameIsNodeId');
       }
     }
     /* A peer this node may dial has to have somewhere to dial. `validatePeers`
      * refuses an outbound or bidirectional peer with no address at all, so a
      * field labelled "optional" was inviting a command the daemon rejects. */
     if (dialable && !draft.addr.trim()) {
-      e.addr = 'An address is required for outbound connections.';
+      e.addr = t('peers.err.addr');
     }
     if (losesInboundPermission && hasNodeEgressGrant === null) {
-      e.direction = 'Node egress grants were not read, so an attached grant cannot be revoked atomically.';
+      e.direction = t('peers.err.grantsNotRead');
     }
-    Object.assign(e, peerProfileErrors(draft.xray_profile_id, profiles, profileRequired));
+    Object.assign(e, peerProfileErrors(draft.xray_profile_id, profiles, profileRequired, t));
     if (profileRequired && !e.xray_profile_id && selectedProfileOwner) {
-      e.xray_profile_id = `This profile is already assigned to enabled peer ${selectedProfileOwner}.`;
+      e.xray_profile_id = t('peers.err.profileAssigned', { owner: selectedProfileOwner });
     }
     return e;
-  }, [draft, all, dialable, isNew, profiles, profileRequired, selectedProfileOwner, losesInboundPermission, hasNodeEgressGrant]);
+  }, [draft, all, dialable, isNew, profiles, profileRequired, selectedProfileOwner, losesInboundPermission, hasNodeEgressGrant, t]);
 
   const valid = Object.values(errors).every((message) => message === undefined);
 
   const profileOptions = useMemo(
     () => {
       const options: SelectOption[] = [
-        ...(!profileRequired ? [{ value: '', label: 'None' }] : []),
+        ...(!profileRequired ? [{ value: '', label: t('peers.form.none') }] : []),
         ...vlessProfiles.map((p) => {
           const owner = peerProfileOwner(p.id, profiles, profileOwners);
           return {
@@ -193,7 +195,7 @@ export function PeerForm({
             label: p.id,
             /* The equality-only group comes from the daemon; key material is
              * never available to this panel. */
-            description: owner ? `VLESS; assigned to ${owner}` : 'VLESS',
+            description: owner ? t('peers.form.vlessAssigned', { owner }) : 'VLESS',
             disabled: profileRequired && owner !== undefined,
           };
         }),
@@ -203,14 +205,16 @@ export function PeerForm({
         const configured = profiles?.find((profile) => profile.id === selected);
         options.push({
           value: selected,
-          label: `${selected} (${profiles === null ? 'profiles not read' : configured ? `${configured.kind}; incompatible` : 'undefined'})`,
-          description: 'Current value; select a VLESS profile before applying',
+          label: profiles === null ? t('peers.form.currentNotRead', { id: selected })
+            : configured ? t('peers.form.currentIncompatible', { id: selected, kind: configured.kind })
+            : t('peers.form.currentUndefined', { id: selected }),
+          description: t('peers.form.currentHelp'),
           disabled: true,
         });
       }
       return options;
     },
-    [draft.xray_profile_id, profileOwners, profileRequired, profiles, vlessProfiles],
+    [draft.xray_profile_id, profileOwners, profileRequired, profiles, vlessProfiles, t],
   );
 
   const submission = useMemo(() => {
@@ -259,10 +263,10 @@ export function PeerForm({
         onSubmit(
           submission.operation,
           isNew
-            ? `Add peer ${draft.name.trim()}`
+            ? t('peers.form.addNamed', { name: draft.name.trim() })
             : submission.revokesNodeEgressGrant
-              ? `Update ${peer!.name} and revoke its egress grant`
-              : `Update ${peer!.name}`,
+              ? t('peers.form.updateRevokeNamed', { name: peer!.name })
+              : t('peers.form.updateNamed', { name: peer!.name }),
           submission.revokesNodeEgressGrant,
         );
       }}
@@ -270,13 +274,13 @@ export function PeerForm({
     >
       <FormGrid columns={2} minColumnWidth="14rem">
         <Field
-          label="Name"
+          label={t('peers.detail.name')}
           required={isNew}
           error={touched.name ? errors.name : undefined}
           description={
             isNew
               ? undefined
-              : 'Cannot be changed after creation.'
+              : t('peers.form.fixed')
           }
         >
           <Input
@@ -290,13 +294,13 @@ export function PeerForm({
         </Field>
 
         <Field
-          label="Node ID"
+          label={t('peers.col.nodeId')}
           required={isNew}
           error={touched.node_id ? errors.node_id : undefined}
           description={
             isNew
-              ? 'The remote identifier used in paths.'
-              : 'Cannot be changed after creation.'
+              ? t('peers.form.nodeIdHelp')
+              : t('peers.form.fixed')
           }
         >
           <Input
@@ -313,13 +317,13 @@ export function PeerForm({
 
         <FormGridItem span="full">
           <Field
-            label="Address"
+            label={t('peers.col.address')}
             required={draft.direction !== 'inbound'}
             optional={draft.direction === 'inbound'}
             error={touched.addr || touched.direction ? errors.addr : undefined}
             description={
               draft.direction === 'inbound'
-                ? 'Optional for inbound-only peers.'
+                ? t('peers.form.addrOptional')
                 : undefined
             }
           >
@@ -334,18 +338,18 @@ export function PeerForm({
 
         <FormGridItem span="full">
           <Field
-            label="May dial"
+            label={t('peers.col.mayDial')}
             group
             error={touched.direction ? errors.direction : undefined}
           >
             <SegmentedControl
-              label="May dial"
+              label={t('peers.col.mayDial')}
               value={draft.direction}
               onValueChange={(v) => set('direction', v as Direction)}
               items={[
-                { value: 'outbound', children: 'We dial them' },
-                { value: 'inbound', children: 'They dial us' },
-                { value: 'bidirectional', children: 'Either way' },
+                { value: 'outbound', children: t('peers.dial.outbound') },
+                { value: 'inbound', children: t('peers.dial.inbound') },
+                { value: 'bidirectional', children: t('peers.dial.bidirectional') },
               ]}
             />
           </Field>
@@ -353,17 +357,17 @@ export function PeerForm({
 
         <FormGridItem span="full">
           <Field
-            label="Transport profile"
+            label={t('peers.form.profile')}
             required={profileRequired}
             optional={!profileRequired}
             error={touched.xray_profile_id || touched.direction ? errors.xray_profile_id : undefined}
             description={
               !profileRequired
-                ? 'Optional while disabled. Enabling requires a unique VLESS profile.'
+                ? t('peers.form.profileOptional')
                 : draft.direction === 'inbound'
-                  ? 'Credential accepted from this peer.'
+                  ? t('peers.form.profileInbound')
                   : draft.direction === 'bidirectional'
-                    ? 'Credential used for incoming and outgoing connections.'
+                    ? t('peers.form.profileBidirectional')
                     : undefined
             }
           >
@@ -371,13 +375,13 @@ export function PeerForm({
               options={profileOptions}
               value={draft.xray_profile_id || ''}
               onChange={(v) => set('xray_profile_id', v ?? '')}
-              placeholder={profileRequired ? 'Select a VLESS profile' : 'None'}
-              emptyLabel="No VLESS profiles available"
+              placeholder={profileRequired ? t('peers.form.selectProfile') : t('peers.form.none')}
+              emptyLabel={t('peers.form.noProfiles')}
               disabled={profiles === null}
               invalid={Boolean(
                 (touched.xray_profile_id || touched.direction) && errors.xray_profile_id,
               )}
-              aria-label="Transport profile"
+              aria-label={t('peers.form.profile')}
               fullWidth
             />
           </Field>
@@ -386,9 +390,7 @@ export function PeerForm({
         {!profileRequired && selectedProfileOwner && (
           <FormGridItem span="full">
             <InlineMessage variant="warning">
-              This profile is already active on peer {selectedProfileOwner}. This peer can stay
-              disabled with that value, but it cannot be enabled until a unique VLESS profile is
-              selected.
+              {t('peers.form.profileShared', { owner: selectedProfileOwner })}
             </InlineMessage>
           </FormGridItem>
         )}
@@ -397,19 +399,19 @@ export function PeerForm({
           <Switch
             checked={draft.nested_enabled}
             onCheckedChange={(v) => set('nested_enabled', v)}
-            description="Allow paths to continue through this peer."
+            description={t('peers.form.nestedHelp')}
           >
-            May be an intermediate hop
+            {t('peers.form.nested')}
           </Switch>
         </FormGridItem>
       </FormGrid>
 
       <FormActions align="end" divider>
         <Button type="button" variant="subtle" onClick={onCancel}>
-          Cancel
+          {t('peers.form.cancel')}
         </Button>
         <Button type="submit" variant="primary" disabled={!valid || unchanged}>
-          Review change
+          {t('peers.form.review')}
         </Button>
       </FormActions>
     </form>

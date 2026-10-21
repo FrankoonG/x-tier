@@ -94,24 +94,28 @@ import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { Absent } from '../components/Absent';
 import { FailureNotice } from '../components/FailureNotice';
+import { useT, type MessageKey } from '../i18n';
 
-const STRATEGIES: Record<Strategy, { label: string; blurb: string; caveat?: string }> = {
+type T = ReturnType<typeof useT>['t'];
+
+/* Strategy names are the daemon's enum values and stay untranslated. */
+const STRATEGIES: Record<Strategy, { label: string; blurb: MessageKey; caveat?: MessageKey }> = {
   selector: {
     label: 'selector',
-    blurb: 'One path is chosen and used. The others stand by.',
+    blurb: 'paths.strategy.selector',
   },
   race: {
     label: 'race',
-    blurb: 'Every path is attempted; the first to answer wins.',
+    blurb: 'paths.strategy.race',
   },
   bond: {
     label: 'bond',
-    blurb: 'Paths are used together as one aggregate.',
+    blurb: 'paths.strategy.bond',
   },
   peak: {
     label: 'peak',
-    blurb: 'Shifts to a faster member once a transfer proves large enough to be worth moving.',
-    caveat: 'Uses selector paths, with the last path as the peak candidate.',
+    blurb: 'paths.strategy.peak',
+    caveat: 'paths.strategy.peakCaveat',
   },
 };
 
@@ -120,39 +124,39 @@ const STRATEGIES: Record<Strategy, { label: string; blurb: string; caveat?: stri
  * to point the same way in both places for anyone scanning rather than reading. */
 const DIRECTION: Record<
   Direction,
-  { label: string; variant: BadgeVariant; icon: ReactNode; meaning: string }
+  { label: MessageKey; variant: BadgeVariant; icon: ReactNode; meaning: MessageKey }
 > = {
   outbound: {
-    label: 'outbound',
+    label: 'peers.dir.outbound',
     variant: 'info',
     icon: <IconArrowRight />,
-    meaning: 'This node may dial the peer. The peer may not dial back.',
+    meaning: 'peers.dir.outboundMeaning',
   },
   inbound: {
-    label: 'inbound',
+    label: 'peers.dir.inbound',
     variant: 'accent',
     icon: <IconArrowLeft />,
-    meaning: 'The peer may dial this node. This node may not dial out to it.',
+    meaning: 'peers.dir.inboundMeaning',
   },
   bidirectional: {
-    label: 'bidirectional',
+    label: 'peers.dir.bidirectional',
     variant: 'success',
     icon: <IconArrowBoth />,
-    meaning: 'Either end may dial the other.',
+    meaning: 'peers.dir.bidirectionalMeaning',
   },
 };
 
-const ENDPOINTS: { value: EndpointKind; label: string; description: string }[] = [
-  { value: 'rendr_stream', label: 'rendr stream', description: 'Stream-oriented rendr endpoint.' },
-  { value: 'rendr_packet', label: 'rendr packet', description: 'Packet-oriented rendr endpoint.' },
+const ENDPOINTS: { value: EndpointKind; label: MessageKey; description: MessageKey }[] = [
+  { value: 'rendr_stream', label: 'paths.endpoint.stream', description: 'paths.endpoint.streamHelp' },
+  { value: 'rendr_packet', label: 'paths.endpoint.packet', description: 'paths.endpoint.packetHelp' },
   {
     value: 'egress',
-    label: 'egress',
+    label: 'paths.endpoint.egress',
     // The distinction that matters: the two rendr kinds check
     // finalNode.RendrCapable and refuse a terminal that does not advertise it
     // (resolver.go:100-104). Egress does not, so it is the only way to end a
     // path on a node that does not speak rendr.
-    description: 'Leaves the mesh at the terminal. The only endpoint that does not require the terminal to speak rendr.',
+    description: 'paths.endpoint.egressHelp',
   },
 ];
 
@@ -168,10 +172,10 @@ const ENDPOINTS: { value: EndpointKind; label: string; description: string }[] =
  * lives inside a panel that is narrower than the page, so the columns have to
  * be able to give way. Fixed widths would overflow the panel instead.
  */
-const EDGE_COLUMNS: TableColumn<Edge>[] = [
+const edgeColumns = (t: T): TableColumn<Edge>[] => [
   {
     key: 'hop',
-    header: 'Hop',
+    header: t('paths.col.hop'),
     cell: (edge) => (
       <div style={{ display: 'grid', gap: '1px', minWidth: 0 }}>
         <span style={{ fontWeight: 500 }}>{edge.peer_name ?? edge.to}</span>
@@ -188,7 +192,7 @@ const EDGE_COLUMNS: TableColumn<Edge>[] = [
   },
   {
     key: 'direction',
-    header: 'May dial',
+    header: t('peers.col.mayDial'),
     width: 160,
     cell: (edge) => {
       const d = DIRECTION[edge.direction];
@@ -196,45 +200,45 @@ const EDGE_COLUMNS: TableColumn<Edge>[] = [
         <Tooltip
           trigger={
             <Badge variant={d.variant} size="sm" icon={d.icon}>
-              {d.label}
+              {t(d.label)}
             </Badge>
           }
         >
-          {d.meaning}
+          {t(d.meaning)}
         </Tooltip>
       );
     },
   },
   {
     key: 'transit',
-    header: 'Transit',
+    header: t('peers.col.transit'),
     width: 150,
     cell: (edge) =>
       edge.nested_enabled ? (
         <Tooltip
           trigger={
             <Tag variant="accent" size="sm" icon={<IconRelay />}>
-              permitted
+              {t('peers.transit.permitted')}
             </Tag>
           }
         >
-          May carry traffic onward as an intermediate hop.
+          {t('peers.transit.permittedMeaning')}
         </Tooltip>
       ) : (
         <Tooltip
           trigger={
             <Tag variant="neutral" size="sm" outline>
-              endpoint only
+              {t('peers.transit.endpoint')}
             </Tag>
           }
         >
-          Final hop only. Still a valid single-hop destination — this is a permission, not a fault.
+          {t('peers.transit.endpointMeaning')}
         </Tooltip>
       ),
   },
   {
     key: 'profile',
-    header: 'Profile',
+    header: t('peers.col.profile'),
     width: 130,
     cell: (edge) =>
       edge.xray_profile_id ? (
@@ -249,6 +253,7 @@ const EDGE_COLUMNS: TableColumn<Edge>[] = [
 
 export function Paths() {
   const { revision, epoch } = useControl();
+  const { t } = useT();
   const peersRead = useDomainRead<PeersResponse>('peers', getPeers, [revision, epoch]);
   // The RESPONSE decides read-vs-unread; the field inside it decides empty.
   // `peers` arrives as `null` for an empty address book, so testing the field
@@ -286,16 +291,16 @@ export function Paths() {
 
     return peers.map<ChainOption>((p) => {
       const disabledReason = !p.enabled
-        ? `Administratively disabled${p.disabled_cause ? ` — ${p.disabled_cause}` : ''}. Paths through it will not compile.`
+        ? p.disabled_cause ? t('paths.hop.disabledCause', { cause: p.disabled_cause }) : t('paths.hop.disabled')
         // An inbound-only peer may not be DIALLED, so it cannot appear on an
         // outbound path in any position — not just as a transit hop. The
         // daemon says `path.edge_not_outbound`; saying it here is better.
         : p.direction === 'inbound'
-          ? 'Inbound-only: this node may not dial it, so it cannot be a hop at all.'
+          ? t('paths.hop.inboundOnly')
           : !isFinal && !p.nested_enabled
-            ? 'May not be an intermediate hop. Still valid as the final hop.'
+            ? t('paths.hop.notTransit')
             : used.has(p.node_id)
-              ? 'Already used earlier in this path.'
+              ? t('paths.hop.used')
               : undefined;
 
       return {
@@ -303,8 +308,8 @@ export function Paths() {
         // The operator recognises the name; the daemon needs the node ID. Both
         // are shown so the mapping is learnable rather than magic.
         label: p.display_name || p.name,
-        description: `node id ${p.node_id}${p.addr ? ` · ${p.addr}` : ''}`,
-        group: p.direction === 'inbound' ? 'Cannot be dialled' : 'Dialable',
+        description: [t('paths.nodeId', { id: p.node_id }), p.addr].filter(Boolean).join(' · '),
+        group: p.direction === 'inbound' ? t('paths.group.notDialable') : t('paths.group.dialable'),
         disabled: Boolean(disabledReason),
         disabledReason,
         // Neither 'ok' nor 'broken': nothing on this list has been dialled.
@@ -361,7 +366,7 @@ export function Paths() {
       // RESOLVED, not tested — nothing on it has been dialled, so painting a
       // hop green because it parsed would be the exact overclaim this screen
       // exists to avoid.
-      detail: `node id ${h}${i === hops.length - 1 ? ' · final hop' : ' · transit'}`,
+      detail: t(i === hops.length - 1 ? 'paths.hopFinal' : 'paths.hopTransit', { id: h }),
     }));
   };
 
@@ -373,11 +378,11 @@ export function Paths() {
     <Screen
       header={
         <PageHeader
-          title="Paths"
-          description="Choose peers and inspect a route plan."
+          title={t('paths.title')}
+          description={t('paths.description')}
           meta={
             <Badge variant="neutral" size="sm">
-              plan only
+              {t('paths.planOnly')}
             </Badge>
           }
           /*
@@ -396,7 +401,7 @@ export function Paths() {
                 window.location.hash = `#/paths/edit?e=${e}&s=${strategy}&k=${endpoint}`;
               }}
             >
-              Open editor
+              {t('paths.openEditor')}
             </Button>
           }
         />
@@ -406,18 +411,18 @@ export function Paths() {
       <Banner
         variant="warning"
         size="sm"
-        title="Preview only"
+        title={t('paths.preview.title')}
         dismissible
         storageKey="xtier.paths.plan-notice"
       >
-        Checks the path without connecting or changing active routes.
+        {t('paths.preview.body')}
       </Banner>
 
       <Card variant="outlined">
         <CardHeader
           headingLevel={2}
-          title="Build a path"
-          description="Add peers in the order traffic should pass through them."
+          title={t('paths.build.title')}
+          description={t('paths.build.description')}
         />
         <CardBody>
           <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
@@ -425,45 +430,45 @@ export function Paths() {
 
             {!known && peersRead.loading ? <SkeletonText lines={3} /> : !known ? (
               <EmptyState
-                title="Address book not read"
+                title={t('peers.empty.notRead')}
                 headingLevel={3}
                 icon={<IconPeers />}
-                description="Refresh the address book to choose a peer."
-                actions={<Button onClick={() => void peersRead.reload()}>Try again</Button>}
+                description={t('paths.build.notReadHelp')}
+                actions={<Button onClick={() => void peersRead.reload()}>{t('peers.tryAgain')}</Button>}
                 bordered
               />
             ) : known && known.length === 0 ? (
               <EmptyState
-                title="No peers to route through"
+                title={t('paths.build.noPeers')}
                 headingLevel={3}
                 icon={<IconPeers />}
-                description="Add a peer to start building a path."
-                actions={<Button onClick={() => { window.location.hash = '#/peers'; }}>Open peers</Button>}
+                description={t('paths.build.noPeersHelp')}
+                actions={<Button onClick={() => { window.location.hash = '#/peers'; }}>{t('paths.build.openPeers')}</Button>}
                 bordered
               />
             ) : (
               <ChainBuilder
-                label="Path hops"
+                label={t('paths.build.hops')}
                 steps={steps}
                 onStepsChange={setSteps}
                 onValidityChange={({ valid }) => setChainValid(valid)}
                 resolveOptions={resolveOptions}
                 minSteps={1}
                 maxSteps={6}
-                placeholder="Choose a peer…"
-                labelEmptyChain="No hops chosen yet"
+                placeholder={t('paths.build.choosePeer')}
+                labelEmptyChain={t('paths.build.noHops')}
                 separator=" › "
               />
             )}
 
             <Columns min="20rem">
-              <Field group label="Strategy">
+              <Field group label={t('paths.strategy')}>
                 <div style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
                   <SegmentedControl
                     /* Must MATCH the visible text above it. An accessible name
                      * that merely paraphrases the label breaks voice control:
                      * "click Strategy" then matches nothing. */
-                    label="Strategy"
+                    label={t('paths.strategy')}
                     value={strategy}
                     onValueChange={(v) => setStrategy(v as Strategy)}
                     items={(Object.keys(STRATEGIES) as Strategy[]).map((s) => ({
@@ -477,29 +482,29 @@ export function Paths() {
                       color: 'var(--stratum-text-muted)',
                     }}
                   >
-                    {STRATEGIES[strategy].blurb}
+                    {t(STRATEGIES[strategy].blurb)}
                   </span>
                   {/* The modelling caveat travels with the option rather than
                     * living in documentation nobody opens. */}
                   {STRATEGIES[strategy].caveat && (
                     <InlineMessage variant="info" size="xs" role="none">
-                      {STRATEGIES[strategy].caveat}
+                      {t(STRATEGIES[strategy].caveat)}
                     </InlineMessage>
                   )}
                 </div>
               </Field>
 
-              <Field group label="Endpoint kind">
+              <Field group label={t('paths.endpointKind')}>
                 <div style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
                   <Select
-                    options={ENDPOINTS}
+                    options={ENDPOINTS.map((e) => ({ value: e.value, label: t(e.label), description: t(e.description) }))}
                     value={endpoint}
                     onChange={(v) => setEndpoint((v as EndpointKind) ?? 'rendr_stream')}
                     /* `Select` takes its name only from aria-*: it does not
                      * consume the field context, and `Field group` renders a
                      * plain span rather than a `<label for>` precisely because
                      * a label may only point at one control. */
-                    aria-label="Endpoint kind"
+                    aria-label={t('paths.endpointKind')}
                     fullWidth
                   />
                   <span
@@ -508,7 +513,7 @@ export function Paths() {
                       color: 'var(--stratum-text-muted)',
                     }}
                   >
-                    {ENDPOINTS.find((e) => e.value === endpoint)?.description}
+                    {(() => { const e = ENDPOINTS.find((item) => item.value === endpoint); return e ? t(e.description) : null; })()}
                   </span>
                 </div>
               </Field>
@@ -524,7 +529,7 @@ export function Paths() {
             loading={running}
             disabled={!expression || !chainValid || !known || Boolean(peersRead.failure)}
           >
-            Compile
+            {t('paths.compile')}
           </Button>
           {(result || failure) && (
             <Button
@@ -535,7 +540,7 @@ export function Paths() {
                 setFailure(null);
               }}
             >
-              Clear result
+              {t('paths.clearResult')}
             </Button>
           )}
         </CardFooter>
@@ -559,10 +564,10 @@ export function Paths() {
         <Card variant="outlined">
           <CardBody>
             <EmptyState
-              title="No plan yet"
+              title={t('paths.noPlan')}
               headingLevel={2}
               icon={<IconPath />}
-              description="No path has been compiled."
+              description={t('paths.noPlanHelp')}
             />
           </CardBody>
         </Card>
@@ -572,48 +577,48 @@ export function Paths() {
         <Card variant="outlined">
           <CardHeader
             headingLevel={2}
-            title="Resolved plan"
-            description="Resolved hops and permissions."
+            title={t('paths.resolved.title')}
+            description={t('paths.resolved.description')}
             actions={
               <Badge variant="neutral" size="sm">
-                revision {result.revision}
+                {t('paths.revision', { revision: result.revision })}
               </Badge>
             }
           />
           <CardBody>
             <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
               <StateMatrix
-                label="What the resolver returned"
+                label={t('paths.resolved.matrix')}
                 layout="grid"
                 size="sm"
                 dimensions={[
                   {
                     key: 'strategy',
-                    label: 'Strategy',
+                    label: t('paths.strategy'),
                     value: result.compiled.intent.strategy,
                     status: 'info',
                     explicit: true,
                   },
                   {
                     key: 'endpoint',
-                    label: 'Endpoint kind',
+                    label: t('paths.endpointKind'),
                     value: result.compiled.intent.endpoint_kind,
                     status: 'info',
                     explicit: true,
                   },
                   {
                     key: 'paths',
-                    label: 'Paths resolved',
+                    label: t('paths.resolved.count'),
                     value: String(resolved.length),
                     status: 'ok',
                   },
                   {
                     key: 'installed',
-                    label: 'Installed',
+                    label: t('paths.resolved.installed'),
                     /* Structurally absent. The apply path has no caller, so
                      * there is nothing to report — not "no" and not "0". */
                     value: null,
-                    note: 'Compilation creates no generation, so there is nothing here to observe.',
+                    note: t('paths.resolved.installedNote'),
                   },
                 ]}
               />
@@ -623,10 +628,10 @@ export function Paths() {
                  * is a reading, not a missing one, so it gets an empty state
                  * rather than an absence marker. */
                 <EmptyState
-                  title="No path resolved"
+                  title={t('paths.resolved.none')}
                   headingLevel={3}
                   icon={<IconPath />}
-                  description="The response carried no resolved path. That is what the resolver returned, not a failure to read it."
+                  description={t('paths.resolved.noneHelp')}
                   bordered
                 />
               ) : (
@@ -649,39 +654,39 @@ export function Paths() {
                      */
                     actions={
                       <Tag size="sm" variant="neutral">
-                        {path.legacy_carrier_kind === 'relay_chain' ? 'relay chain' : 'direct'}
+                        {path.legacy_carrier_kind === 'relay_chain' ? t('paths.carrier.relayChain') : t('paths.carrier.direct')}
                       </Tag>
                     }
                   >
                     <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
                       <StateMatrix
-                        label="Where this path terminates"
+                        label={t('paths.terminates')}
                         layout="inline"
                         size="sm"
                         /* Not "not observed": these fields were returned, and
                          * an empty one means the resolver named nothing. */
-                        unobservedLabel="not reported"
+                        unobservedLabel={t('paths.notReported')}
                         dimensions={[
                           {
                             key: 'terminal',
-                            label: 'Terminal',
+                            label: t('paths.terminal'),
                             value: path.rendr_terminal || null,
                             status: 'info',
-                            note: 'The node the path ends at. A rendr endpoint kind requires this node to be rendr-capable.',
+                            note: t('paths.terminalNote'),
                           },
                           {
                             key: 'session',
-                            label: 'Session',
+                            label: t('paths.session'),
                             value: path.session_kind || null,
                             status: 'info',
-                            note: 'Whether the endpoint carries a byte stream or discrete packets. Follows from the endpoint kind.',
+                            note: t('paths.sessionNote'),
                           },
                           {
                             key: 'leaf',
-                            label: 'Leaf transport',
+                            label: t('paths.leaf'),
                             value: path.leaf_transport || null,
                             status: 'info',
-                            note: 'The transport used on the last hop.',
+                            note: t('paths.leafNote'),
                           },
                         ]}
                       />
@@ -690,20 +695,20 @@ export function Paths() {
                         <InlineMessage variant="warning">{path.disabled_reason}</InlineMessage>
                       )}
 
-                      <ScrollArea orientation="horizontal" label="Resolved path edges">
+                      <ScrollArea orientation="horizontal" label={t('paths.edges')}>
                         <Table
                           data={path.edges ?? []}
-                          columns={EDGE_COLUMNS}
+                          columns={edgeColumns(t)}
                           rowKey={(edge, i) => `${edge.from}-${edge.to}-${i}`}
                           layout="auto"
                           density="default"
                           zebra
-                          captionHidden caption="Per-hop permissions. Written config, not a dial result."
+                          captionHidden caption={t('paths.edgesCaption')}
                           emptyState={
                             <EmptyState
-                              title="No edges returned"
+                              title={t('paths.noEdges')}
                               headingLevel={4}
-                              description="The resolver named this path but listed no edges for it."
+                              description={t('paths.noEdgesHelp')}
                             />
                           }
                         />
@@ -717,8 +722,8 @@ export function Paths() {
                 * reconciling this screen against the daemon. */}
               <Disclosure
                 size="sm"
-                title="Raw resolver output"
-                description="The unedited response, for reconciling this plan against the daemon."
+                title={t('paths.raw')}
+                description={t('paths.rawHelp')}
               >
                 <JsonViewer data={result} initialDepth={3} maxHeight="24rem" />
               </Disclosure>

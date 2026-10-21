@@ -1,4 +1,8 @@
 import type { PeerConfig, XrayProfile } from '../../api/types';
+import { translate } from '../../i18n/core.ts';
+import type { Translate } from '../rules/ruleDraft.ts';
+
+const english: Translate = (key, vars) => translate('en', key, vars);
 
 export type PeerProfileErrors = Partial<Record<'xray_profile_id', string>>;
 
@@ -36,22 +40,23 @@ export function peerProfileErrors(
   profileID: string,
   profiles: XrayProfile[] | null,
   required: boolean,
+  t: Translate = english,
 ): PeerProfileErrors {
   const selectedID = profileID.trim();
   if (!selectedID) {
-    return required ? { xray_profile_id: 'Required for an enabled peer.' } : {};
+    return required ? { xray_profile_id: t('peers.err.profileRequired') } : {};
   }
   if (profiles === null) {
-    return { xray_profile_id: 'Profiles were not read, so this selection cannot be verified.' };
+    return { xray_profile_id: t('peers.err.profilesNotRead') };
   }
 
   const selected = profiles.find((profile) => profile.id === selectedID);
   if (!selected) {
-    return { xray_profile_id: `The configuration does not define profile ${selectedID}.` };
+    return { xray_profile_id: t('peers.err.profileUndefined', { id: selectedID }) };
   }
   if (selected.kind !== 'vless') {
     return {
-      xray_profile_id: `Enabled peers require a VLESS profile; ${selectedID} is ${selected.kind}.`,
+      xray_profile_id: t('peers.err.profileNotVless', { id: selectedID, kind: selected.kind }),
     };
   }
   return {};

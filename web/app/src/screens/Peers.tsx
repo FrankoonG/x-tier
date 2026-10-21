@@ -86,31 +86,32 @@ import { Absent } from '../components/Absent';
 import { PeerForm, type PeerDraft } from './peers/PeerForm';
 import { PeerDetail } from './peers/PeerDetail';
 import { PeerEgressGrantEditor } from './peers/PeerEgressGrantEditor';
+import { useT, type MessageKey } from '../i18n';
 
 /* Direction is the most misread field in a mesh panel: it looks like a traffic
  * direction and is not. The label says "may dial" every time, and the arrow
  * carries the same meaning for anyone scanning rather than reading. */
 const DIRECTION: Record<
   Direction,
-  { label: string; variant: BadgeVariant; icon: React.ReactNode; meaning: string }
+  { label: MessageKey; variant: BadgeVariant; icon: React.ReactNode; meaning: MessageKey }
 > = {
   outbound: {
-    label: 'outbound',
+    label: 'peers.dir.outbound',
     variant: 'info',
     icon: <IconArrowRight />,
-    meaning: 'This node may dial the peer. The peer may not dial back.',
+    meaning: 'peers.dir.outboundMeaning',
   },
   inbound: {
-    label: 'inbound',
+    label: 'peers.dir.inbound',
     variant: 'accent',
     icon: <IconArrowLeft />,
-    meaning: 'The peer may dial this node. This node may not dial out to it.',
+    meaning: 'peers.dir.inboundMeaning',
   },
   bidirectional: {
-    label: 'bidirectional',
+    label: 'peers.dir.bidirectional',
     variant: 'success',
     icon: <IconArrowBoth />,
-    meaning: 'Either end may dial the other.',
+    meaning: 'peers.dir.bidirectionalMeaning',
   },
 };
 
@@ -118,10 +119,9 @@ const DIRECTION: Record<
  * below the table have to say the same thing, and two copies of a sentence are
  * two sentences that drift. */
 const TRANSIT = {
-  permitted: 'May carry traffic onward as an intermediate hop.',
-  endpoint:
-    'Final hop only. Still a valid single-hop destination — this is a permission, not a fault.',
-} as const;
+  permitted: 'peers.transit.permittedMeaning',
+  endpoint: 'peers.transit.endpointMeaning',
+} as const satisfies Record<string, MessageKey>;
 
 type DirectionFilter = 'all' | Direction;
 
@@ -145,33 +145,34 @@ type DirectionFilter = 'all' | Direction;
  * the column header already says "May dial" and the labels do most of the work.
  */
 function BadgeGlossary() {
+  const { t } = useT();
   const entries: { key: string; term: React.ReactNode; definition: string }[] = [
     ...(Object.keys(DIRECTION) as Direction[]).map((key) => ({
       key,
       term: (
         <Badge variant={DIRECTION[key].variant} size="sm" icon={DIRECTION[key].icon}>
-          {DIRECTION[key].label}
+          {t(DIRECTION[key].label)}
         </Badge>
       ),
-      definition: DIRECTION[key].meaning,
+      definition: t(DIRECTION[key].meaning),
     })),
     {
       key: 'transit',
       term: (
         <Tag variant="accent" size="sm" icon={<IconRelay />}>
-          permitted
+          {t('peers.transit.permitted')}
         </Tag>
       ),
-      definition: TRANSIT.permitted,
+      definition: t(TRANSIT.permitted),
     },
     {
       key: 'endpoint',
       term: (
         <Tag variant="neutral" size="sm" outline>
-          endpoint only
+          {t('peers.transit.endpoint')}
         </Tag>
       ),
-      definition: TRANSIT.endpoint,
+      definition: t(TRANSIT.endpoint),
     },
   ];
 
@@ -220,6 +221,7 @@ function ChangeSummary({
   rows: { label: string; from: string | null; to: string | null }[];
   note?: string;
 }) {
+  const { t } = useT();
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
       <div style={{ display: 'grid', gap: 'var(--stratum-space-4)' }}>
@@ -239,7 +241,7 @@ function ChangeSummary({
               {r.from ?? <Absent />}
             </span>
             <IconArrowRight aria-hidden />
-            <strong>{r.to ?? <Absent>removed</Absent>}</strong>
+            <strong>{r.to ?? <Absent>{t('peers.removed')}</Absent>}</strong>
           </div>
         ))}
       </div>
@@ -264,6 +266,7 @@ export function Peers() {
     'node-egress-grants', getNodeEgressGrants, [revision, epoch],
   );
   const mutation = useMutationDialog();
+  const { t } = useT();
 
   const [query, setQuery] = useState('');
   const [direction, setDirection] = useState<DirectionFilter>('all');
@@ -331,7 +334,7 @@ export function Peers() {
   const columns: TableColumn<PeerConfig>[] = [
     {
       key: 'name',
-      header: 'Peer',
+      header: t('peers.col.peer'),
       width: 190,
       cell: (p) => (
         <div style={{ display: 'grid', gap: '1px', minWidth: 0 }}>
@@ -354,7 +357,7 @@ export function Peers() {
     },
     {
       key: 'node_id',
-      header: 'Node ID',
+      header: t('peers.col.nodeId'),
       width: 170,
       /* A v2 node ID is canonical (`xtier-v2-ed25519-` + base32 of the key
        * fingerprint), so it gets the same truncation as the local ID and a copy
@@ -363,13 +366,13 @@ export function Peers() {
       cell: (p) => /^xtier-v2-ed25519-[a-z2-7]{52}$/.test(p.node_id)
         ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-2)' }}>
             <Identifier value={p.node_id} head={12} tail={6} size="sm" />
-            <CopyButton value={p.node_id} size="xs" variant="ghost" aria-label={`Copy node ID of ${p.name}`} />
+            <CopyButton value={p.node_id} size="xs" variant="ghost" aria-label={t('peers.copyNodeId', { name: p.name })} />
           </span>
         : <Code variant="subtle">{p.node_id}</Code>,
     },
     {
       key: 'direction',
-      header: 'May dial',
+      header: t('peers.col.mayDial'),
       width: 160,
       cell: (p) => {
         const d = DIRECTION[p.direction];
@@ -377,51 +380,51 @@ export function Peers() {
           <Tooltip
             trigger={
               <Badge variant={d.variant} size="sm" icon={d.icon}>
-                {d.label}
+                {t(d.label)}
               </Badge>
             }
           >
-            {d.meaning}
+            {t(d.meaning)}
           </Tooltip>
         );
       },
     },
     {
       key: 'addr',
-      header: 'Address',
+      header: t('peers.col.address'),
       width: 160,
-      cell: (p) => (p.addr ? <Code variant="plain">{p.addr}</Code> : <Absent>not set</Absent>),
+      cell: (p) => (p.addr ? <Code variant="plain">{p.addr}</Code> : <Absent>{t('peers.notSet')}</Absent>),
     },
     {
       key: 'transit',
-      header: 'Transit',
+      header: t('peers.col.transit'),
       width: 130,
       cell: (p) =>
         p.nested_enabled ? (
           <Tooltip
             trigger={
               <Tag variant="accent" size="sm" icon={<IconRelay />}>
-                permitted
+                {t('peers.transit.permitted')}
               </Tag>
             }
           >
-            {TRANSIT.permitted}
+            {t(TRANSIT.permitted)}
           </Tooltip>
         ) : (
           <Tooltip
             trigger={
               <Tag variant="neutral" size="sm" outline>
-                endpoint only
+                {t('peers.transit.endpoint')}
               </Tag>
             }
           >
-            {TRANSIT.endpoint}
+            {t(TRANSIT.endpoint)}
           </Tooltip>
         ),
     },
     {
       key: 'profile',
-      header: 'Profile',
+      header: t('peers.col.profile'),
       width: 120,
       /* `not set`, not a bare dash. A peer with no profile is a peer nobody
        * named one for — a fact about the configuration — and the glyph alone
@@ -434,26 +437,26 @@ export function Peers() {
             {p.xray_profile_id}
           </Tag>
         ) : (
-          <Absent>not set</Absent>
+          <Absent>{t('peers.notSet')}</Absent>
         ),
     },
     {
       key: 'egress',
-      header: 'Node egress',
+      header: t('peers.col.egress'),
       width: 120,
       cell: (p) => {
-        if (!grantsCurrent) return <Absent>not current</Absent>;
-        if (p.direction === 'outbound') return <Absent>not applicable</Absent>;
+        if (!grantsCurrent) return <Absent>{t('peers.egress.notCurrent')}</Absent>;
+        if (p.direction === 'outbound') return <Absent>{t('peers.egress.notApplicable')}</Absent>;
         return grantFor(p) ? (
-          <Tag size="sm" variant="accent">granted</Tag>
+          <Tag size="sm" variant="accent">{t('peers.egress.granted')}</Tag>
         ) : (
-          <Tag size="sm" variant="neutral" outline>default deny</Tag>
+          <Tag size="sm" variant="neutral" outline>{t('peers.egress.defaultDeny')}</Tag>
         );
       },
     },
     {
       key: 'enabled',
-      header: 'Enabled',
+      header: t('peers.col.enabled'),
       width: 140,
       /* A Switch, because this is a decision an operator makes — not a reading
        * the system took. The cause sits underneath because "why" is the first
@@ -473,11 +476,9 @@ export function Peers() {
                   next ? '' : 'disabled from the panel',
                 ),
                 expectedRevision: peerRevision,
-                title: next ? `Enable ${p.name}` : `Disable ${p.name}`,
-                description: next
-                  ? 'Marks the peer usable. Nothing is dialled.'
-                  : 'Marks the peer unusable. Paths stop resolving; its node egress grant is retained.',
-                confirmLabel: next ? 'Enable' : 'Disable',
+                title: t(next ? 'peers.enableNamed' : 'peers.disableNamed', { name: p.name }),
+                description: next ? t('peers.enableHelp') : t('peers.disableHelp'),
+                confirmLabel: next ? t('peers.enable') : t('peers.disable'),
                 destructive: !next,
                 summarise: (payload) => {
                   const peer = resultPeer(payload);
@@ -485,25 +486,23 @@ export function Peers() {
                     <ChangeSummary
                       rows={[
                         {
-                          label: 'Enabled',
-                          from: p.enabled ? 'yes' : 'no',
-                          to: peer ? (peer.enabled ? 'yes' : 'no') : next ? 'yes' : 'no',
+                          label: t('peers.col.enabled'),
+                          from: p.enabled ? t('peers.yes') : t('peers.no'),
+                          to: (peer ? peer.enabled : next) ? t('peers.yes') : t('peers.no'),
                         },
                         ...(peer && !peer.enabled && peer.disabled_cause
-                          ? [{ label: 'Recorded cause', from: p.disabled_cause || null, to: peer.disabled_cause }]
+                          ? [{ label: t('peers.recordedCause'), from: p.disabled_cause || null, to: peer.disabled_cause }]
                           : []),
                       ]}
                       note={
-                        next
-                          ? 'Paths through this peer will resolve again.'
-                          : 'Any path that traverses this peer stops resolving immediately. Its node egress grant remains saved.'
+                        next ? t('peers.enableNote') : t('peers.disableNote')
                       }
                     />
                   );
                 },
               });
             }}
-            aria-label={`${p.enabled ? 'Disable' : 'Enable'} ${p.name}`}
+            aria-label={t(p.enabled ? 'peers.disableNamed' : 'peers.enableNamed', { name: p.name })}
           />
           {!p.enabled && p.disabled_cause ? (
             <span
@@ -518,7 +517,7 @@ export function Peers() {
     {
       key: 'actions',
       header: '',
-      headerLabel: 'Row actions',
+      headerLabel: t('peers.col.actions'),
       width: 48,
       align: 'end',
       cell: (p) => (
@@ -529,17 +528,17 @@ export function Peers() {
               size="xs"
               iconOnly
               icon={<IconMore />}
-              aria-label={`Actions for ${p.name}`}
+              aria-label={t('peers.actionsFor', { name: p.name })}
             />
           }
         >
-          <MenuItem onSelect={() => setDetail(p)}>Inspect</MenuItem>
+          <MenuItem onSelect={() => setDetail(p)}>{t('peers.inspect')}</MenuItem>
           <MenuItem
             closeOnSelect={false}
             disabled={!peerFormCurrent}
             onSelect={() => beginEditing(p)}
           >
-            Edit…
+            {t('peers.editMenu')}
           </MenuItem>
           <MenuSeparator />
           <MenuItem
@@ -552,29 +551,23 @@ export function Peers() {
               mutation.open({
                 operation: mutations.peerRemove(p.name),
                 expectedRevision: peerRevision,
-                title: `Remove ${p.name}`,
-                description: 'Deletes the entry from the address book.',
-                confirmLabel: 'Remove',
+                title: t('peers.removeNamed', { name: p.name }),
+                description: t('peers.removeHelp'),
+                confirmLabel: t('peers.remove'),
                 destructive: true,
                 summarise: () => (
                   <ChangeSummary
                     rows={[
-                      { label: 'Peer', from: p.name, to: null },
-                      { label: 'Node ID', from: p.node_id, to: null },
+                      { label: t('peers.col.peer'), from: p.name, to: null },
+                      { label: t('peers.col.nodeId'), from: p.node_id, to: null },
                     ]}
-                    note={
-                      `Any path naming ${p.node_id} stops resolving. `
-                      + (grantFor(p)
-                        ? 'Its node egress grant is revoked in the same commit. '
-                        : 'Any attached node egress grant is removed in the same commit. ')
-                      + 'This cannot be undone from the panel.'
-                    }
+                    note={t(grantFor(p) ? 'peers.removeNoteGranted' : 'peers.removeNote', { nodeId: p.node_id })}
                   />
                 ),
               });
             }}
           >
-            Remove…
+            {t('peers.removeMenu')}
           </MenuItem>
         </Menu>
       ),
@@ -586,15 +579,15 @@ export function Peers() {
       fill
       header={
         <PageHeader
-          title="Peers"
+          title={t('nav.peers')}
           meta={
             known ? (
               <Badge variant="neutral" size="sm">
-                {known.length} {known.length === 1 ? 'entry' : 'entries'}
+                {known.length === 1 ? t('peers.count.one') : t('peers.count.other', { count: known.length })}
               </Badge>
             ) : (
               <Badge variant="unknown" size="sm">
-                not read
+                {t('peers.notRead')}
               </Badge>
             )
           }
@@ -607,7 +600,7 @@ export function Peers() {
                 beginEditing('new');
               }}
             >
-              Add peer
+              {t('peers.add')}
             </Button>
           }
         />
@@ -619,11 +612,11 @@ export function Peers() {
       <Banner
         variant="neutral"
         size="sm"
-        title="Configured peers"
+        title={t('peers.banner.title')}
         dismissible
         storageKey="xtier.peers.intent-notice"
       >
-        Enabled is a routing permission. Reachability has not been measured.
+        {t('peers.banner.body')}
       </Banner>
 
       {read.failure && (
@@ -632,7 +625,7 @@ export function Peers() {
           actions={
             !read.failure.blocked ? (
               <Button size="sm" variant="default" onClick={() => void read.reload()}>
-                Try again
+                {t('peers.tryAgain')}
               </Button>
             ) : undefined
           }
@@ -645,7 +638,7 @@ export function Peers() {
           actions={
             !grantsRead.failure.blocked ? (
               <Button size="sm" variant="default" onClick={() => void grantsRead.reload()}>
-                Try again
+                {t('peers.tryAgain')}
               </Button>
             ) : undefined
           }
@@ -658,7 +651,7 @@ export function Peers() {
           actions={
             !profilesRead.failure.blocked ? (
               <Button size="sm" variant="default" onClick={() => void profilesRead.reload()}>
-                Try profiles again
+                {t('peers.tryProfilesAgain')}
               </Button>
             ) : undefined
           }
@@ -676,11 +669,11 @@ export function Peers() {
         <CardHeader
           padding="sm"
           headingLevel={2}
-          title="Address book"
+          title={t('peers.addressBook')}
           actions={
             known ? (
               <Badge variant="neutral" size="sm">
-                {visible.length} of {known.length} shown
+                {t('peers.shown', { shown: visible.length, total: known.length })}
               </Badge>
             ) : undefined
           }
@@ -700,23 +693,23 @@ export function Peers() {
         >
             <SearchInput
               size="sm"
-              placeholder="Name, node ID, address…"
+              placeholder={t('peers.filterPlaceholder')}
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
               onSearch={setQuery}
-              aria-label="Filter peers"
+              aria-label={t('peers.filter')}
               style={{ inlineSize: '15rem' }}
             />
             <SegmentedControl
               size="sm"
-              label="May dial"
+              label={t('peers.col.mayDial')}
               value={direction}
               onValueChange={(v) => setDirection(v as DirectionFilter)}
               items={[
-                { value: 'all', children: 'All' },
-                { value: 'outbound', children: 'Outbound' },
-                { value: 'inbound', children: 'Inbound' },
-                { value: 'bidirectional', children: 'Both' },
+                { value: 'all', children: t('peers.filter.all') },
+                { value: 'outbound', children: t('peers.filter.outbound') },
+                { value: 'inbound', children: t('peers.filter.inbound') },
+                { value: 'bidirectional', children: t('peers.filter.both') },
               ]}
             />
             {filtered && (
@@ -730,7 +723,7 @@ export function Peers() {
                     setDirection('all');
                   }}
                 >
-                  Clear filters
+                  {t('peers.clearFilters')}
                 </Button>
               </>
             )}
@@ -756,19 +749,19 @@ export function Peers() {
             zebra
             loading={read.pristine && read.loading}
             onRowClick={(p) => setDetail(p)}
-            captionHidden caption="Each row is a written permission, not an observation"
+            captionHidden caption={t('peers.caption')}
             emptyState={
               !known ? (
                 <EmptyState
-                  title="Address book not read"
+                  title={t('peers.empty.notRead')}
                   headingLevel={3}
-                  description="The daemon did not return the peer list, so what is configured is unknown. This is not an empty address book."
+                  description={t('peers.empty.notReadHelp')}
                 />
               ) : known.length === 0 ? (
                 <EmptyState
-                  title="No peers configured"
+                  title={t('peers.empty.none')}
                   headingLevel={3}
-                  description="Nothing to route through yet. Add a peer to give paths something to resolve."
+                  description={t('peers.empty.noneHelp')}
                   actions={
                     <Button
                       variant="primary"
@@ -778,15 +771,15 @@ export function Peers() {
                         beginEditing('new');
                       }}
                     >
-                      Add peer
+                      {t('peers.add')}
                     </Button>
                   }
                 />
               ) : (
                 <EmptyState
-                  title="No peers match"
+                  title={t('peers.empty.noMatch')}
                   headingLevel={3}
-                  description={`${known.length} configured, none matching the current filter.`}
+                  description={t('peers.empty.noMatchHelp', { count: known.length })}
                   actions={
                     <Button
                       variant="default"
@@ -795,7 +788,7 @@ export function Peers() {
                         setDirection('all');
                       }}
                     >
-                      Clear filters
+                      {t('peers.clearFilters')}
                     </Button>
                   }
                 />
@@ -812,7 +805,7 @@ export function Peers() {
             size="sm"
             variant="plain"
             headingLevel={3}
-            title="Permissions"
+            title={t('peers.permissions')}
             style={{ flex: 1, minInlineSize: 0 }}
           >
             <BadgeGlossary />
@@ -834,17 +827,16 @@ export function Peers() {
         onOpenChange={(open) => !open && closeEditor()}
         side="right"
         size="lg"
-        title={editing === 'new' ? 'Add peer' : `Edit ${editing?.name ?? ''}`}
+        title={editing === 'new' ? t('peers.add') : t('peers.editNamed', { name: editing?.name ?? '' })}
       >
         {editing && !peerFormCurrent ? (
           <InlineMessage variant="warning">
-            Waiting for current peers and transport profiles. Your draft is retained.
+            {t('peers.waiting')}
           </InlineMessage>
         ) : editing && editingRevision !== peerRevision ? (
           <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
             <InlineMessage variant="warning">
-              The configuration changed while you were editing. Reload the record to start a new
-              draft from revision {peerRevision}.
+              {t('peers.changed', { revision: peerRevision ?? '' })}
             </InlineMessage>
             <Button
               variant="default"
@@ -854,13 +846,12 @@ export function Peers() {
                 else closeEditor();
               }}
             >
-              Reload record
+              {t('peers.reloadRecord')}
             </Button>
           </div>
         ) : editing !== null && editing !== 'new' && currentEditingPeer === null ? (
           <InlineMessage variant="warning">
-            This peer is no longer present at revision {revision}. Close this drawer and select a
-            current entry.
+            {t('peers.gone', { revision })}
           </InlineMessage>
         ) : editing && (
           <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
@@ -885,9 +876,9 @@ export function Peers() {
                   expectedRevision: peerRevision,
                   title,
                   description: revokesNodeEgressGrant
-                    ? 'The direction change and grant revocation are one atomic configuration mutation.'
+                    ? t('peers.atomicRevoke')
                     : undefined,
-                  confirmLabel: 'Apply',
+                  confirmLabel: t('peers.apply'),
                   destructive: revokesNodeEgressGrant,
                 });
               }}
@@ -899,7 +890,7 @@ export function Peers() {
                 <Separator decorative />
                 {currentEditingPeer!.direction === 'outbound' ? (
                   <InlineMessage variant="info">
-                    Change to inbound or bidirectional before granting node egress.
+                    {t('peers.egressNeedsInbound')}
                   </InlineMessage>
                 ) : grantsRead.data === null && grantsRead.failure ? (
                   <FailureNotice
@@ -907,13 +898,13 @@ export function Peers() {
                     actions={
                       !grantsRead.failure.blocked ? (
                         <Button size="sm" variant="default" onClick={() => void grantsRead.reload()}>
-                          Try again
+                          {t('peers.tryAgain')}
                         </Button>
                       ) : undefined
                     }
                   />
                 ) : grantsRead.data === null ? (
-                  <InlineMessage variant="info">Reading node egress grants at the current revision…</InlineMessage>
+                  <InlineMessage variant="info">{t('peers.readingGrants')}</InlineMessage>
                 ) : (
                   <PeerEgressGrantEditor
                     key={currentEditingPeer!.node_id}
