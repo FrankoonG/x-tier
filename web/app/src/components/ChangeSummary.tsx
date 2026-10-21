@@ -1,15 +1,17 @@
+import { useMemo } from 'react';
 import { Table, type TableColumn } from '@stratum/ui';
 import type { DomainMutation } from '../api/control';
+import { useT } from '../i18n';
 import { mutationChangePreview, type ChangeRow } from './mutationPreview';
-
-const columns: TableColumn<ChangeRow>[] = [
-  { key: 'field', header: 'Field', width: '40%', cell: (row) => row.label },
-  { key: 'proposed', header: 'Proposed', cell: (row) => <strong>{row.proposed}</strong> },
-];
 
 /** Typed public values from the daemon's dry run, using the lab's plain Table. */
 export function ChangeSummary({ operation, preview }: { operation: DomainMutation; preview: unknown }) {
-  const summary = mutationChangePreview(operation, preview);
+  const { t } = useT();
+  const summary = mutationChangePreview(operation, preview, t);
+  const columns = useMemo<TableColumn<ChangeRow>[]>(() => [
+    { key: 'field', header: t('chg.col.field'), width: '40%', cell: (row) => row.label },
+    { key: 'proposed', header: t('chg.col.proposed'), cell: (row) => <strong>{row.proposed}</strong> },
+  ], [t]);
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-5)', overflowWrap: 'anywhere' }}>
       {summary.rows.length > 0 && (
@@ -18,7 +20,7 @@ export function ChangeSummary({ operation, preview }: { operation: DomainMutatio
           columns={columns}
           rowKey={(row) => row.label}
           layout="fixed"
-          aria-label="Proposed changes"
+          aria-label={t('chg.aria')}
           style={{ fontSize: 'var(--stratum-text-md)', color: 'var(--stratum-text)' }}
         />
       )}

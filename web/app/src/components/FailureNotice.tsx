@@ -17,6 +17,7 @@
 import { Banner, Code, InlineMessage } from '@stratum/ui';
 import type { BannerVariant, InlineMessageVariant } from '@stratum/ui';
 import type { ErrorSeverity, FailureView } from '../api/errors';
+import { useT } from '../i18n';
 
 const BANNER: Record<ErrorSeverity, BannerVariant> = {
   danger: 'danger',
@@ -39,6 +40,7 @@ export interface FailureNoticeProps {
 }
 
 export function FailureNotice({ failure, actions, variant = 'banner' }: FailureNoticeProps) {
+  const { tx } = useT();
   if (variant === 'inline') {
     return (
       <InlineMessage variant={INLINE[failure.severity]}>
@@ -63,7 +65,7 @@ export function FailureNotice({ failure, actions, variant = 'banner' }: FailureN
             key={`${preparation.kind}-${preparation.node_id ?? index}`}
             style={{ margin: 0, fontSize: 'var(--stratum-text-sm)' }}
           >
-            Prepared <Code>{preparation.kind}</Code>: {preparation.state}
+            {tx('err.prepared', { kind: <Code>{preparation.kind}</Code>, state: preparation.state })}
             {preparation.node_id ? <> · <Code>{preparation.node_id}</Code></> : null}
           </p>
         ))}

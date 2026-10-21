@@ -67,6 +67,7 @@ import {
 import type { MutationResponse } from '../api/types';
 import { describeFailure, type FailureView } from '../api/errors';
 import { useControl } from '../state/store';
+import { useT } from '../i18n';
 import { FailureNotice } from './FailureNotice';
 import { ChangeSummary } from './ChangeSummary';
 import { safeMutationPayload } from './mutationPreview';
@@ -136,6 +137,7 @@ type Phase =
 
 export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps) {
   const { mutate, revision, refresh } = useControl();
+  const { t, tx } = useT();
   const operationKey = spec
     ? `${spec.operation.method}\u0000${spec.operation.path}\u0000${JSON.stringify(spec.operation.body)}`
     : null;
@@ -153,6 +155,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
   const scopeRevisionRef = useRef<number | undefined>(spec?.expectedRevision);
   const [scopeRevision, setScopeRevision] = useState<number | undefined>(spec?.expectedRevision);
   const scopeInput = { scope, storeRevision: revision, scopeRevision };
+  const label = revisionLabel(scope, t);
 
   // Guards a dry run that returns after the dialog moved on — closed, or a
   // second check started. Without it a slow first check can overwrite the
@@ -284,7 +287,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
        */
       const after = (applied as MutationResponse | null)?.after_revision;
       toast.success(
-        after != null ? `Applied at ${revisionLabel(scope)} ${after}` : 'Applied',
+        after != null ? t('mut.toast.appliedAt', { label, revision: after }) : t('mut.toast.applied'),
         { title: spec.title },
       );
       onApplied?.(applied);
@@ -303,8 +306,8 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
         toast({
           variant: 'warning',
           duration: null,
-          title: 'Outcome unknown',
-          message: `${spec.title} — the daemon did not answer. It may have been applied.`,
+          title: t('mut.toast.unknownTitle'),
+          message: t('mut.toast.unknown', { title: spec.title }),
         });
         // Re-read so whatever IS visible on screen is current, and so the
         // revision tells the operator whether something moved.
@@ -332,8 +335,8 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
       if (view.applied) {
         toast({
           variant: 'warning',
-          title: 'Applied with an error',
-          message: `${spec.title} was applied, but the daemon reported ${view.code}.`,
+          title: t('mut.toast.appliedErrorTitle'),
+          message: t('mut.toast.appliedError', { title: spec.title, code: view.code }),
         });
         onApplied?.(null);
       }
@@ -388,7 +391,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
           }}
         >
           <Button variant="subtle" onClick={close} disabled={busy}>
-            {phase === 'applied' || phase === 'unknown' ? 'Close' : 'Cancel'}
+            {phase === 'applied' || phase === 'unknown' ? t('mut.close') : t('mut.cancel')}
           </Button>
 
           {/* Offered whenever the dry run's answer can no longer be trusted:
@@ -400,7 +403,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             * had just lost a revision race with no way to re-check. */}
           {(phase === 'refused' || phase === 'failed' || stale) && (
             <Button variant="default" onClick={() => void recheck()} disabled={busy}>
-              {unpreviewed ? 'Try again' : 'Check again'}
+              {unpreviewed ? t('mut.tryAgain') : t('mut.checkAgain')}
             </Button>
           )}
 
@@ -418,7 +421,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
                * landed against a state nobody had previewed. */
               disabled={phase === 'applying' || stale}
             >
-              {spec?.confirmLabel ?? 'Apply'}
+              {spec?.confirmLabel ?? t('mut.apply')}
             </Button>
           )}
 
@@ -427,7 +430,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             * runtime reload reconciles the same revision idempotently. */}
           {replayableUnknown && (
             <Button variant="default" onClick={() => void apply()}>
-              Ask the daemon again
+              {t('mut.askAgain')}
             </Button>
           )}
         </div>
@@ -438,7 +441,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
           <Row gap="var(--stratum-space-6)" wrap={false}>
             <Spinner size="sm" />
             <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>
-              Checking changes…
+              {t('mut.checking')}
             </span>
           </Row>
         )}
@@ -453,7 +456,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             {/* A separate path, not a skipped check: nothing was asked yet,
               * so nothing is reported as passed. */}
             <InlineMessage variant="warning">
-              {spec?.unpreviewedNotice ?? 'This action cannot be checked in advance. Applying runs it directly.'}
+              {spec?.unpreviewedNotice ?? t('mut.unpreviewed')}
             </InlineMessage>
           </div>
         )}
@@ -477,14 +480,14 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             ) : spec ? <ChangeSummary operation={spec.operation} preview={safePreview} /> : null}
 
             <InlineMessage variant="success" role="none" icon={<IconCheck />}>
-              Check passed at {revisionLabel(scope)} {checkedAt}.
+              {t('mut.checkPassed', { label, revision: checkedAt })}
             </InlineMessage>
 
             {/* Subordinate, not the subject. The panel and the CLI are two ways
               * into the same daemon — neither is a skin over the other — so the
               * request belongs here as evidence for anyone who wants it, not as
               * the thing the operator is being asked to approve. */}
-            <Disclosure size="sm" title="Request detail" meta={`${revisionLabel(scope)} ${checkedAt}`}>
+            <Disclosure size="sm" title={t('mut.requestDetail')} meta={t('mut.revisionMeta', { label, revision: checkedAt })}>
               <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
                 <JsonViewer data={safePreview} initialDepth={2} maxHeight="12rem" />
               </div>
@@ -495,8 +498,8 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
         {stale && (
           <InlineMessage variant="warning">
             {scope === 'books'
-              ? <>The address book changed to revision {scopeRevision ?? 'unknown'}. Check again before applying.</>
-              : <>Configuration changed to revision {revision}. Check again before applying.</>}
+              ? t('mut.staleBooks', { revision: scopeRevision ?? t('mut.unknownRevision') })
+              : t('mut.staleConfig', { revision })}
           </InlineMessage>
         )}
 
@@ -506,18 +509,19 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
 
         {replayableUnknown && (
           <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
-            <Banner variant="warning" title="The outcome of this change is unknown">
+            <Banner variant="warning" title={t('mut.unknown.title')}>
               <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
                 <p style={{ margin: 0 }}>
-                  The daemon did not answer. The change may have been applied.
+                  {t('mut.unknown.noAnswer')}
                 </p>
                 <p style={{ margin: 0 }}>
-                  Sent at {revisionLabel(scope)} <Code>{applyRevision.current}</Code>
-                  {scope === 'books' ? '. ' : <>; current revision <Code>{revision}</Code>. </>}
-                  The revision alone cannot confirm this request's outcome.
+                  {scope === 'books'
+                    ? tx('mut.unknown.sentBooks', { label, sent: <Code>{applyRevision.current}</Code> })
+                    : tx('mut.unknown.sentConfig', { label, sent: <Code>{applyRevision.current}</Code>, current: <Code>{revision}</Code> })}
+                  {' '}{t('mut.unknown.revisionAlone')}
                 </p>
                 <p style={{ margin: 0 }}>
-                  Ask again to retrieve the outcome using the same request and revision.
+                  {t('mut.unknown.askAgain')}
                 </p>
               </div>
             </Banner>
@@ -534,16 +538,16 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             ) : scope === 'books' ? (
               <InlineMessage variant="success" icon={<IconCheck />}>
                 {(result as MutationResponse | null)?.changed === false
-                  ? <>Nothing to change. The address-book revision stays <Code>{(result as MutationResponse).after_revision}</Code>.</>
-                  : <>Applied. The address-book revision is now <Code>{(result as MutationResponse | null)?.after_revision ?? 'unknown'}</Code>.</>}
+                  ? tx('mut.books.unchanged', { revision: <Code>{(result as MutationResponse).after_revision}</Code> })
+                  : tx('mut.books.applied', { revision: <Code>{(result as MutationResponse | null)?.after_revision ?? t('mut.unknownRevision')}</Code> })}
               </InlineMessage>
             ) : (
               <InlineMessage variant="success" icon={<IconCheck />}>
-                Applied. The configuration is now at revision <Code>{revision}</Code>.
+                {tx('mut.config.applied', { revision: <Code>{revision}</Code> })}
               </InlineMessage>
             )}
             {result ? (
-              <Disclosure size="sm" title="What the daemon returned">
+              <Disclosure size="sm" title={t('mut.returned')}>
                 <JsonViewer data={safeResult} initialDepth={2} maxHeight="12rem" />
               </Disclosure>
             ) : null}

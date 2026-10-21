@@ -15,6 +15,18 @@ export function initialLocale(stored: string | null, browser: readonly string[])
   return 'en';
 }
 
+/* The locale the provider last chose, for text built outside React (the error
+ * catalogue, pure helpers). English until the provider sets it. */
+let current: Locale = 'en';
+
+export function currentLocale(): Locale {
+  return current;
+}
+
+export function setCurrentLocale(locale: Locale): void {
+  current = locale;
+}
+
 export function translate(locale: Locale, key: MessageKey, vars?: Record<string, string | number>): string {
   const text: string = DICTIONARIES[locale][key] ?? en[key];
   return vars ? text.replace(/\{(\w+)\}/g, (all, name: string) => (name in vars ? String(vars[name]) : all)) : text;

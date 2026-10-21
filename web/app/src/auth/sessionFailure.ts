@@ -1,18 +1,25 @@
 import { adviseCode, type FailureView } from '../api/errors.ts';
 import type { SessionFailure } from '../api/session.ts';
+import { translate } from '../i18n/core.ts';
+import type { MessageKey } from '../i18n/en.ts';
+
+type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+const english: Translate = (key, vars) => translate('en', key, vars);
+
+const ACCOUNT_FAILURES: Record<string, MessageKey> = {
+  'webbridge.account_invalid': 'auth.fail.accountInvalid',
+  'webbridge.account_exists': 'auth.fail.accountExists',
+  'webbridge.setup_forbidden': 'auth.fail.setupForbidden',
+  'webbridge.account_unavailable': 'auth.fail.accountUnavailable',
+  'webbridge.credential_invalid': 'auth.fail.credentialInvalid',
+  'webbridge.rate_limited': 'auth.fail.rateLimited',
+  'webbridge.body_invalid': 'auth.fail.bodyInvalid',
+};
 
 /** Local, non-reflective messages: account responses must never echo a password. */
-export function accountFailureMessage(failure: { code: string; detail: string }): string {
-  const messages: Record<string, string> = {
-    'webbridge.account_invalid': 'Check the username and password requirements.',
-    'webbridge.account_exists': 'An administrator already exists. Sign in instead.',
-    'webbridge.setup_forbidden': 'Create the administrator on the host running X-Tier.',
-    'webbridge.account_unavailable': 'The account could not be read or saved. Check the host and try again.',
-    'webbridge.credential_invalid': 'The username or password is incorrect.',
-    'webbridge.rate_limited': 'Too many attempts. Wait before trying again.',
-    'webbridge.body_invalid': 'The account request was not accepted. Check the fields and try again.',
-  };
-  return messages[failure.code] ?? failure.detail;
+export function accountFailureMessage(failure: { code: string; detail: string }, t: Translate = english): string {
+  const key = ACCOUNT_FAILURES[failure.code];
+  return key ? t(key) : failure.detail;
 }
 
 /**
