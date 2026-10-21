@@ -315,12 +315,19 @@ func decodeArchive(raw []byte) (result archive, err error) {
 	result.snapshot = statestore.ProtectedSnapshot{ConfigName: m.ConfigName, ConfigKey: m.ConfigKey, StoreID: m.StoreID, Objects: map[string][]byte{}}
 	previous := ""
 	total := int64(0)
+	// Every accepted entry is one USTAR header block plus block-padded
+	// content, so the exact encoding length is known. tar.Reader treats a
+	// stream that ends at an entry boundary, after one zero block, or inside
+	// seekable final padding as a clean EOF; the explicit length and trailer
+	// check rejects those truncated encodings.
+	encoded := tarBlockSize + tarPaddedSize(first.Size)
 	for _, file := range m.Files {
 		if !validArchiveName(file.Name) || file.Name <= previous || file.Bytes < 0 || file.Bytes > statestore.MaxSnapshotObjectBytes || len(file.SHA256) != 64 || strings.ToLower(file.SHA256) != file.SHA256 {
 			return result, ErrInvalid
 		}
 		previous = file.Name
 		total += file.Bytes
+		encoded += tarBlockSize + tarPaddedSize(file.Bytes)
 		if total > statestore.MaxSnapshotBytes {
 			return result, ErrInvalid
 		}
@@ -348,11 +355,30 @@ func decodeArchive(raw []byte) (result archive, err error) {
 	if br.Len() != 0 {
 		return result, ErrInvalid
 	}
+	encoded += 2 * tarBlockSize
+	if int64(len(raw)) != encoded || !allZero(raw[encoded-2*tarBlockSize:]) {
+		return result, ErrInvalid
+	}
 	if statestore.ValidateProtectedSnapshot(result.snapshot) != nil {
 		return result, ErrInvalid
 	}
 	return result, nil
 }
+const tarBlockSize = int64(512)
+
+func tarPaddedSize(size int64) int64 {
+	return (size + tarBlockSize - 1) / tarBlockSize * tarBlockSize
+}
+
+func allZero(raw []byte) bool {
+	for _, value := range raw {
+		if value != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func regularHeader(h *tar.Header) bool {
 	return h.Format == tar.FormatUSTAR && h.Typeflag == tar.TypeReg && h.Linkname == "" && h.Mode == 0600 && h.Uid == 0 && h.Gid == 0 && h.Uname == "" && h.Gname == "" && h.Devmajor == 0 && h.Devminor == 0 && len(h.PAXRecords) == 0 && len(h.Xattrs) == 0
 }
