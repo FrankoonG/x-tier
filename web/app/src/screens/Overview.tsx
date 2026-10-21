@@ -72,7 +72,7 @@ export function Overview() {
   for (const inbound of inbounds ?? []) {
     const name = inbound.name || inbound.id || inbound.kind || 'inbound';
     if (!inbound.enabled && inbound.disabled_cause) {
-      attention.push({ key: `in-${name}`, severity: 'warning', screen: 'inbounds', action: 'Open inbounds', text: <><strong>{name}</strong> is disabled{/^disabled/i.test(inbound.disabled_cause) ? ' ' + inbound.disabled_cause.replace(/^disabled\s*/i, '') : `: ${inbound.disabled_cause}`}.</> });
+      attention.push({ key: `in-${name}`, severity: 'warning', screen: 'inbounds', action: 'Open inbounds', text: <><strong>{name}</strong> is disabled{/^disabled\b/i.test(inbound.disabled_cause) ? ' ' + inbound.disabled_cause.replace(/^disabled\s*/i, '') : `: ${inbound.disabled_cause}`}.</> });
     }
     const observed = inbound.enabled && daemon && inbound.runtime_tag ? daemon.xray.inbounds.find((item) => item.tag === inbound.runtime_tag) : null;
     if (observed && observed.state !== 'bound') {
