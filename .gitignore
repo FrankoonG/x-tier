@@ -2,7 +2,7 @@
 /test/
 AGENTS.md
 CLAUDE.md
-build/
+/build/
 test-results/
 xtier.json
 xtier.json.*
