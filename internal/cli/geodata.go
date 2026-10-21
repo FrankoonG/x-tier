@@ -83,7 +83,7 @@ func localGeodata(g globals, args []string, out io.Writer) error {
 		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
 			meta, provider, err := assets.Preview(g.ctx, name, *kind, data, cfg.GeoData)
 			if err != nil {
-				return nil, err
+				return nil, geodataImportError(err)
 			}
 			next := *cfg
 			next.GeoData = maps.Clone(cfg.GeoData)
@@ -105,7 +105,7 @@ func localGeodata(g globals, args []string, out io.Writer) error {
 		// following config CAS/publication fails; no old name binding is replaced.
 		meta, err := assets.Stage(g.ctx, name, *kind, data)
 		if err != nil {
-			return nil, err
+			return nil, geodataImportError(err)
 		}
 		next := *cfg
 		next.GeoData = maps.Clone(cfg.GeoData)
@@ -119,6 +119,18 @@ func localGeodata(g globals, args []string, out io.Writer) error {
 		*cfg = next
 		return map[string]any{"asset": meta}, nil
 	})
+}
+
+// geodataImportError names the two refusals an operator can act on; storage
+// and publication failures keep their own handling.
+func geodataImportError(err error) error {
+	switch {
+	case errors.Is(err, geoassets.ErrLimit):
+		return commandError{"geodata.limit", errors.New("geodata file exceeds the entry, record or storage limit")}
+	case errors.Is(err, geoassets.ErrInvalid):
+		return commandError{"geodata.invalid", errors.New("file is not a public GeoIPList/GeoSiteList of the selected kind, or the name is invalid")}
+	}
+	return err
 }
 
 // Config rollback and last-known-good repair must retain their referenced

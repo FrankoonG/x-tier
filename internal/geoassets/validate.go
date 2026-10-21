@@ -12,9 +12,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// Record caps sized for the published datasets with headroom: v2fly's
+// geoip.dat carries about 1.4M CIDRs across 253 codes, 253k of them under US.
+// MaxBlobBytes already bounds the bytes; these bound decoded allocations.
 const maxEntries = 16384
-const maxRecordsPerEntry = 65536
-const maxTotalRecords = 1 << 20
+const maxRecordsPerEntry = 1 << 19
+const maxTotalRecords = 1 << 22
 
 func ValidName(name string) bool {
 	if len(name) < 5 || len(name) > 64 || !strings.HasSuffix(name, ".dat") || strings.Contains(name, "..") {
