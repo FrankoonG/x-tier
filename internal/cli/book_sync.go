@@ -58,3 +58,8 @@ func localBookSync(g globals, args []string, out io.Writer) error {
 	}
 	return nil
 }
+
+// BookSyncCommand reports `local book sync pull`. Like presence publish, the
+// daemon takes the book security barrier itself, so callers must not take it
+// around this command as well.
+func BookSyncCommand(args []string) bool { return bookSyncCommand(args) }

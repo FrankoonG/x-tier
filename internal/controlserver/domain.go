@@ -1453,7 +1453,7 @@ func classifyDomainError(err error) (string, string) {
 
 func domainErrorStatus(code string) int {
 	switch {
-	case code == "config.revision_conflict", code == "config.peer_exists", code == "config.in_use",
+	case code == "config.revision_conflict", code == "config.peer_exists", code == "config.in_use", strings.HasSuffix(code, "_in_use"),
 		code == configops.CodeNodeEgressGrantRevokeRequired, code == "config.node_egress_grant_key_collision", code == "domain.request_id_conflict":
 		return http.StatusConflict
 	case strings.HasSuffix(code, "_unknown"), code == "domain.not_found":

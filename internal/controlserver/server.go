@@ -612,7 +612,7 @@ func (s *Server) executeBootstrapExchange(req controlapi.Request) controlapi.Res
 }
 
 func (s *Server) executeConfigCLICommand(ctx context.Context, req controlapi.Request) (response controlapi.Response) {
-	if cli.BookResourceCommand(req.Args) && cli.CommandMutates(req.Args) && !cli.BookPresenceCommand(req.Args) && !req.DryRun {
+	if cli.BookResourceCommand(req.Args) && cli.CommandMutates(req.Args) && !cli.BookPresenceCommand(req.Args) && !cli.BookSyncCommand(req.Args) && !req.DryRun {
 		if lifecycle, ok := s.status.(BookSecurityLifecycle); ok {
 			if err := lifecycle.PauseBookSecurity(ctx); err != nil {
 				return runtimeCommandErrorResponse(req.JSON, publicerr.Errorf("service.book_security_pause_failed", "live book sessions could not be stopped before mutation"))

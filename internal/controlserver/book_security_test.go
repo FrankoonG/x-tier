@@ -85,3 +85,23 @@ func TestBookSecurityMutationBarrierOrdersAndPreservesCommitOutcome(t *testing.T
 		})
 	}
 }
+
+// The daemon's PullBook and presence publish take the single-holder book
+// security gate themselves. Taking it again around the command would wait
+// on a gate the same request already holds, until the mutation deadline.
+func TestBookSecuritySelfBarrieredCommandsAreNotWrapped(t *testing.T) {
+	for _, args := range [][]string{
+		{"local", "book", "sync", "pull", "book", "--peer", "node", "--target", "192.0.2.1:443", "--inbound", "sync"},
+		{"local", "book", "presence", "publish", "book", "--lifetime", "1m"},
+	} {
+		probe := &bookSecurityProbe{}
+		s := &Server{configPath: "synthetic", status: probe, execute: func(context.Context, []string, io.Writer, io.Writer) cli.ExecutionResult {
+			probe.events = append(probe.events, "execute")
+			return cli.ExecutionResult{Applied: true, Outcome: controlapi.MutationOutcomeApplied}
+		}}
+		s.executeConfigCLICommand(context.Background(), controlapi.Request{Args: args, JSON: true, Revision: 3})
+		if !reflect.DeepEqual(probe.events, []string{"execute"}) {
+			t.Fatalf("%s took the outer book barrier: %v", strings.Join(args[:4], " "), probe.events)
+		}
+	}
+}
