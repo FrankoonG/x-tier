@@ -42,6 +42,7 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { discardProfileDraft, type ProfileKind } from './profileDraft';
 import { getCertificates, type CertificateInventory } from '../api/certificates';
+import { useT, type MessageKey } from '../i18n';
 
 type SupportedKind = ProfileKind;
 
@@ -59,20 +60,20 @@ const SUPPORT: Record<
   SupportedKind,
   {
     label: string;
-    role: string;
+    role: MessageKey;
     transport: string;
     variant: BadgeVariant;
   }
 > = {
   vless: {
     label: 'VLESS',
-    role: 'Node interconnect',
+    role: 'profiles.role.vless',
     transport: 'TCP',
     variant: 'warning',
   },
   socks: {
     label: 'SOCKS5',
-    role: 'Authenticated client proxy',
+    role: 'profiles.role.socks',
     transport: 'TCP CONNECT',
     variant: 'info',
   },
@@ -86,6 +87,7 @@ export function Profiles() {
     'xray-profiles', getXrayProfiles, [revision, epoch],
   );
   const mutation = useMutationDialog();
+  const { t, tx } = useT();
   const certificates = useDomainRead<CertificateInventory>('certificates', getCertificates, [epoch]);
 
   const [creating, setCreating] = useState(false);
@@ -114,12 +116,12 @@ export function Profiles() {
   const trimmedID = id.trim();
   const trimmedUsername = username.trim();
   const trimmedCredential = credential.trim();
-  const idError = submitted && !trimmedID ? 'Profile ID is required.' : null;
+  const idError = submitted && !trimmedID ? t('profiles.err.id') : null;
   const usernameError = submitted && kind === 'socks' && !trimmedUsername
-    ? 'A username is required for authenticated SOCKS5.'
+    ? t('profiles.err.username')
     : null;
   const credentialError = submitted && !trimmedCredential
-    ? 'A credential is required.'
+    ? t('profiles.err.credential')
     : null;
   const formReady = Boolean(
     trimmedID && trimmedCredential && (kind === 'vless' || trimmedUsername)
@@ -177,12 +179,12 @@ export function Profiles() {
   const columns: TableColumn<XrayProfile>[] = [
     {
       key: 'id',
-      header: 'Profile ID',
+      header: t('profiles.col.id'),
       cell: (profile) => <Code variant="plain">{profile.id}</Code>,
     },
     {
       key: 'kind',
-      header: 'Protocol',
+      header: t('profiles.col.protocol'),
       width: 180,
       cell: (profile) =>
         isSupported(profile.kind) ? (
@@ -191,29 +193,29 @@ export function Profiles() {
           </Tag>
         ) : (
           <Tag size="sm" variant="danger" outline>
-            {profile.kind || 'unknown'}
+            {profile.kind || t('profiles.unknownKind')}
           </Tag>
         ),
     },
     {
       key: 'use',
-      header: 'Use',
+      header: t('profiles.col.use'),
       cell: (profile) =>
-        isSupported(profile.kind) ? SUPPORT[profile.kind].role : 'Unsupported by this build',
+        isSupported(profile.kind) ? t(SUPPORT[profile.kind].role) : t('profiles.unsupported'),
     },
     {
       key: 'validation',
-      header: 'Validation',
+      header: t('profiles.col.validation'),
       width: 150,
       cell: (profile) => {
         const reading = validated[profile.id];
         return profilesCurrent && reading?.revision === revision ? (
           <Tag size="sm" variant="success" icon={<IconCheck />}>
-            Validated
+            {t('profiles.validated')}
           </Tag>
         ) : (
           <span style={{ color: 'var(--stratum-text-subtle)', fontSize: 'var(--stratum-text-xs)' }}>
-            not checked
+            {t('profiles.notChecked')}
           </span>
         );
       },
@@ -221,7 +223,7 @@ export function Profiles() {
     {
       key: 'actions',
       header: '',
-      headerLabel: 'Profile actions',
+      headerLabel: t('profiles.col.actions'),
       width: 190,
       align: 'end',
       cell: (profile) => (
@@ -234,7 +236,7 @@ export function Profiles() {
             disabled={validatingID !== null || !profilesCurrent}
             onClick={() => void validate(profile)}
           >
-            Validate
+            {t('profiles.validate')}
           </Button>
           <Tooltip
             trigger={
@@ -243,20 +245,19 @@ export function Profiles() {
                 variant="ghost"
                 iconOnly
                 icon={<IconTrash />}
-                aria-label={`Remove profile ${profile.id}`}
+                aria-label={t('profiles.removeProfileNamed', { id: profile.id })}
                 disabled={!profilesCurrent}
                 onClick={() =>
                   mutation.open({
                     operation: mutations.xrayProfileRemove(profile.id),
                     expectedRevision: read.data!.revision,
-                    title: `Remove ${profile.id}`,
-                    description:
-                      'A profile still used by a peer or inbound cannot be removed.',
-                    confirmLabel: 'Remove',
+                    title: t('profiles.removeNamed', { id: profile.id }),
+                    description: t('profiles.removeHelp'),
+                    confirmLabel: t('profiles.remove'),
                     destructive: true,
                     summarise: () => (
                       <>
-                        Remove <Code>{profile.id}</Code>? This cannot be undone.
+                        {tx('profiles.removeConfirm', { id: <Code>{profile.id}</Code> })}
                       </>
                     ),
                   })
@@ -264,7 +265,7 @@ export function Profiles() {
               />
             }
           >
-            Remove profile
+            {t('profiles.removeProfile')}
           </Tooltip>
         </Row>
       ),
@@ -276,16 +277,16 @@ export function Profiles() {
       fill
       header={
         <PageHeader
-          title="Xray profiles"
-          description="Transport profiles for node links and client proxies."
+          title={t('nav.profiles')}
+          description={t('profiles.description')}
           meta={
             profiles ? (
               <Badge variant="neutral" size="sm">
-                {profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'}
+                {profiles.length === 1 ? t('profiles.count.one') : t('profiles.count.other', { count: profiles.length })}
               </Badge>
             ) : (
               <Badge variant="unknown" size="sm">
-                not read
+                {t('profiles.notRead')}
               </Badge>
             )
           }
@@ -297,14 +298,14 @@ export function Profiles() {
               disabled={!profilesCurrent}
               onClick={() => setCreating(true)}
             >
-              Add profile
+              {t('profiles.add')}
             </Button>
           }
         />
       }
     >
       {profiles?.some((profile) => profile.kind === 'vless' && profile.security !== 'tls') && (
-        <Banner variant="warning" size="sm">Plaintext VLESS profiles are for private, protected networks only.</Banner>
+        <Banner variant="warning" size="sm">{t('profiles.plaintextBanner')}</Banner>
       )}
 
       {read.failure && (
@@ -318,7 +319,7 @@ export function Profiles() {
                 icon={<IconRefresh />}
                 onClick={() => void read.reload()}
               >
-                Try again
+                {t('profiles.tryAgain')}
               </Button>
             ) : undefined
           }
@@ -332,11 +333,11 @@ export function Profiles() {
         onOpenChange={(open) => !open && resetForm()}
         side="right"
         size="md"
-        title="Add profile"
+        title={t('profiles.add')}
         footer={
           <FormActions align="end">
             <Button type="button" variant="subtle" onClick={resetForm}>
-              Cancel
+              {t('profiles.cancel')}
             </Button>
             <Button
               type="submit"
@@ -344,7 +345,7 @@ export function Profiles() {
               variant="primary"
               disabled={!formReady || !profilesCurrent}
             >
-              Review change
+              {t('profiles.review')}
             </Button>
           </FormActions>
         }
@@ -359,16 +360,19 @@ export function Profiles() {
               mutation.open({
                 operation: addOperation(),
                 expectedRevision: read.data!.revision,
-                title: `${replacing ? 'Replace' : 'Add'} ${trimmedID}`,
+                title: t(replacing ? 'profiles.replaceNamed' : 'profiles.addNamed', { id: trimmedID }),
                 description: replacing
-                  ? 'This replaces the existing profile, including its credentials.'
+                  ? t('profiles.replaceHelp')
                   : undefined,
-                confirmLabel: replacing ? 'Replace' : 'Add',
+                confirmLabel: replacing ? t('profiles.replace') : t('profiles.addConfirm'),
                 destructive: replacing,
                 summarise: () => (
                   <>
-                    Profile <Code>{trimmedID}</Code> will use <Code>{SUPPORT[kind].label}</Code>{' '}
-                    with {kind === 'vless' && security === 'tls' ? 'TLS over TCP' : SUPPORT[kind].transport}.
+                    {tx('profiles.summary', {
+                      id: <Code>{trimmedID}</Code>,
+                      kind: <Code>{SUPPORT[kind].label}</Code>,
+                      transport: kind === 'vless' && security === 'tls' ? t('profiles.tlsOverTcp') : SUPPORT[kind].transport,
+                    })}
                   </>
                 ),
               });
@@ -377,12 +381,12 @@ export function Profiles() {
           >
             {!profilesCurrent && (
               <InlineMessage variant="warning" size="sm">
-                Waiting for the latest profiles. Your draft is kept.
+                {t('profiles.waiting')}
               </InlineMessage>
             )}
-            <Field label="Profile type" required group>
+            <Field label={t('profiles.type')} required group>
               <SegmentedControl
-                label="Profile type"
+                label={t('profiles.type')}
                 value={kind}
                 onValueChange={(value) =>
                   setDraft((current) => ({ ...current, kind: value as SupportedKind }))
@@ -397,36 +401,36 @@ export function Profiles() {
 
             {kind === 'vless' ? (
               <>
-                <Field label="Security" group required>
-                  <SegmentedControl label="VLESS security" value={security} fullWidth
+                <Field label={t('profiles.security')} group required>
+                  <SegmentedControl label={t('profiles.vlessSecurity')} value={security} fullWidth
                     onValueChange={(value) => setSecurity(value as 'tls' | 'none')}
-                    items={[{ value: 'tls', children: 'TLS' }, { value: 'none', children: 'Plaintext' }]} />
+                    items={[{ value: 'tls', children: 'TLS' }, { value: 'none', children: t('profiles.plaintext') }]} />
                 </Field>
                 {security === 'tls' ? <>
-                  <Field label="Server name" required description="Must match the server certificate.">
+                  <Field label={t('profiles.serverName')} required description={t('profiles.serverNameHelp')}>
                     <Input value={serverName} onValueChange={setServerName} fullWidth placeholder="node.example.com" />
                   </Field>
-                  <Field label="Trust certificate" description="Use the system trust store or a certificate from Certificates.">
-                    <Combobox fullWidth aria-label="Trust certificate" value={trustCertificate || '@system'}
+                  <Field label={t('profiles.trust')} description={t('profiles.trustHelp')}>
+                    <Combobox fullWidth aria-label={t('profiles.trust')} value={trustCertificate || '@system'}
                       onChange={(value) => setTrustCertificate(value === '@system' ? '' : value ?? '')}
-                      options={[{ value: '@system', label: 'System trust store' }, ...(certificates.data?.certificates ?? []).map((cert) => ({
+                      options={[{ value: '@system', label: t('profiles.systemTrust') }, ...(certificates.data?.certificates ?? []).map((cert) => ({
                         value: cert.id, label: cert.name, description: cert.domains.join(', '),
                       }))]} />
                   </Field>
-                  {certificates.failure && <InlineMessage variant="warning">Certificates could not be read. <Button size="xs" variant="ghost" onClick={() => void certificates.reload()}>Try again</Button></InlineMessage>}
-                </> : <InlineMessage variant="warning" size="sm">Plaintext TCP for private, protected networks only.</InlineMessage>}
+                  {certificates.failure && <InlineMessage variant="warning">{t('profiles.certsUnread')} <Button size="xs" variant="ghost" onClick={() => void certificates.reload()}>{t('profiles.tryAgain')}</Button></InlineMessage>}
+                </> : <InlineMessage variant="warning" size="sm">{t('profiles.plaintextWarning')}</InlineMessage>}
               </>
             ) : (
               <InlineMessage variant="info" size="sm">
-                Authenticated SOCKS5 over TCP. UDP is not supported.
+                {t('profiles.socksNote')}
               </InlineMessage>
             )}
 
             <Field
-              label="Profile ID"
+              label={t('profiles.col.id')}
               required
               error={idError}
-              description="Used to select this profile in peers and inbounds."
+              description={t('profiles.idHelp')}
             >
               <Input
                 value={id}
@@ -442,7 +446,7 @@ export function Profiles() {
 
             {kind === 'socks' && (
               <Field
-                label="SOCKS username"
+                label={t('profiles.socksUsername')}
                 required
                 error={usernameError}
               >
@@ -460,10 +464,10 @@ export function Profiles() {
             )}
 
             <Field
-              label={kind === 'vless' ? 'UUID credential' : 'SOCKS password'}
+              label={kind === 'vless' ? t('profiles.uuidCredential') : t('profiles.socksPassword')}
               required
               error={credentialError}
-              description="Saved credentials cannot be viewed again."
+              description={t('profiles.credentialHelp')}
             >
               <PasswordInput
                 key={kind}
@@ -477,10 +481,10 @@ export function Profiles() {
                 autoComplete="new-password"
                 generate
                 generateValue={kind === 'vless' ? () => crypto.randomUUID() : undefined}
-                generateLabel={kind === 'vless' ? 'Generate UUID' : 'Generate password'}
-                revealLabel={kind === 'vless' ? 'Show UUID' : 'Show password'}
+                generateLabel={kind === 'vless' ? t('profiles.generateUuid') : t('profiles.generatePassword')}
+                revealLabel={kind === 'vless' ? t('profiles.showUuid') : t('profiles.showPassword')}
                 revealOnGenerate={false}
-                placeholder={kind === 'vless' ? 'Paste or generate a UUID' : 'Enter or generate a password'}
+                placeholder={kind === 'vless' ? t('profiles.uuidPlaceholder') : t('profiles.passwordPlaceholder')}
                 spellCheck={false}
                 invalid={Boolean(credentialError)}
                 required
@@ -490,7 +494,7 @@ export function Profiles() {
 
             {replacing && (
               <InlineMessage variant="warning" size="sm">
-                <Code>{trimmedID}</Code> already exists. Continuing will replace its settings and credentials.
+                {tx('profiles.exists', { id: <Code>{trimmedID}</Code> })}
               </InlineMessage>
             )}
           </form>
@@ -501,7 +505,7 @@ export function Profiles() {
         <CardHeader
           padding="sm"
           headingLevel={2}
-          title="Stored profiles"
+          title={t('profiles.stored')}
         />
         <CardBody padding="none" scrollOrientation="both">
           <Table
@@ -513,15 +517,15 @@ export function Profiles() {
             stickyHeader
             zebra
             loading={read.pristine && read.loading}
-            captionHidden caption="Xray transport profiles stored in the configuration"
+            captionHidden caption={t('profiles.caption')}
             emptyState={
               <EmptyState
-                title={read.data ? 'No profiles configured' : 'Profiles not read'}
+                title={read.data ? t('profiles.empty.none') : t('profiles.empty.notRead')}
                 headingLevel={3}
                 description={
                   read.data
-                    ? 'Add a profile to use with a peer or inbound.'
-                    : 'Profiles are unavailable. Their contents are unknown.'
+                    ? t('profiles.empty.noneHelp')
+                    : t('profiles.empty.notReadHelp')
                 }
               />
             }

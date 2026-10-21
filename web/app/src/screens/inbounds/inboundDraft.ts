@@ -1,5 +1,10 @@
 import type { InboundConfig, InboundProtocol, NativeInboundInput } from '../../api/types.ts';
 import type { InboundInstanceInput } from '../../api/control.ts';
+import type { MessageKey } from '../../i18n/en.ts';
+import { translate } from '../../i18n/core.ts';
+import type { Translate } from '../rules/ruleDraft.ts';
+
+const english: Translate = (key, vars) => translate('en', key, vars);
 
 export type BlockMode = 'keep' | 'form' | 'json';
 export interface InboundAccountDraft { username: string; secret: string; email: string }
@@ -100,30 +105,33 @@ export function structuredStream(draft: InboundDraft): Record<string, unknown> {
   };
 }
 
-function parseBlock(text: string, label: string): Record<string, unknown> {
-  if (text.length > 128 * 1024) throw new Error(label + ' is too large.');
+function parseBlock(text: string, labelKey: MessageKey, t: Translate): Record<string, unknown> {
+  const label = t(labelKey);
+  if (text.length > 128 * 1024) throw new Error(t('inbounds.err.blockTooLarge', { label }));
   let value: unknown;
-  try { value = JSON.parse(text); } catch { throw new Error(label + ' must be a valid JSON object.'); }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(label + ' must be a JSON object.');
+  try { value = JSON.parse(text); } catch { throw new Error(t('inbounds.err.blockInvalidJson', { label })); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(t('inbounds.err.blockNotObject', { label }));
   return value as Record<string, unknown>;
 }
 
-export function buildInboundInput(draft: InboundDraft, existing: InboundConfig | null, descriptor?: InboundProtocol): InboundInstanceInput {
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(draft.id)) throw new Error('Use an ID of 1–64 letters, numbers, _, . or -, starting with a letter or number.');
-  if (!draft.protocol) throw new Error('Select a protocol.');
-  if (draft.name.length > 128) throw new Error('Name must be no longer than 128 characters.');
-  if ((draft.purpose === 'node' || descriptor?.listen_required !== false) && !draft.listen.trim()) throw new Error('Enter a listen address.');
-  if (draft.purpose === 'node' && draft.protocol !== 'vless') throw new Error('Node interconnects require managed VLESS.');
-  if (existing && draft.id !== inboundID(existing)) throw new Error('An inbound ID cannot be changed.');
+export function buildInboundInput(
+  draft: InboundDraft, existing: InboundConfig | null, descriptor?: InboundProtocol, t: Translate = english,
+): InboundInstanceInput {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(draft.id)) throw new Error(t('inbounds.err.id'));
+  if (!draft.protocol) throw new Error(t('inbounds.err.protocol'));
+  if (draft.name.length > 128) throw new Error(t('inbounds.err.name'));
+  if ((draft.purpose === 'node' || descriptor?.listen_required !== false) && !draft.listen.trim()) throw new Error(t('inbounds.err.listen'));
+  if (draft.purpose === 'node' && draft.protocol !== 'vless') throw new Error(t('inbounds.err.nodeVless'));
+  if (existing && draft.id !== inboundID(existing)) throw new Error(t('inbounds.err.idFixed'));
   const native: NativeInboundInput = {};
   const legacy = legacyInbound(existing);
   if (draft.managedUsers && (draft.purpose !== 'user' || legacy || !managedProtocols.has(draft.protocol))) {
-    throw new Error('User accounts are available only on client inbounds of a supported protocol.');
+    throw new Error(t('inbounds.err.managedUnsupported'));
   }
   if (draft.purpose === 'user' && !legacy) {
     if (draft.settingsMode === 'form' && draft.managedUsers) {
       if (draft.protocol === 'shadowsocks' && isSS2022(draft.method) && !draft.serverKey) {
-        throw new Error('Enter the Shadowsocks 2022 server key.');
+        throw new Error(t('inbounds.err.serverKey'));
       }
       native.settings = structuredSettings(draft);
     } else if (draft.settingsMode === 'form') {
@@ -131,33 +139,33 @@ export function buildInboundInput(draft: InboundDraft, existing: InboundConfig |
       if (authRequired) {
         if (!draft.accounts.length || draft.accounts.some((account) => !account.secret
           || (['socks', 'http', 'mixed'].includes(draft.protocol) && !account.username))) {
-          throw new Error('Complete every account credential before reviewing.');
+          throw new Error(t('inbounds.err.accounts'));
         }
         if (['vless', 'vmess'].includes(draft.protocol) && draft.accounts.some((account) =>
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(account.secret))) {
-          throw new Error('Enter or generate a valid UUID for every account.');
+          throw new Error(t('inbounds.err.uuid'));
         }
       }
       native.settings = structuredSettings(draft);
-    } else if (draft.settingsMode === 'json') native.settings = parseBlock(draft.settingsJSON, 'Protocol settings');
+    } else if (draft.settingsMode === 'json') native.settings = parseBlock(draft.settingsJSON, 'inbounds.block.settings', t);
     else if (!existing) native.settings = {};
     if (draft.streamMode === 'form') native.stream_settings = structuredStream(draft);
-    else if (draft.streamMode === 'json') native.stream_settings = parseBlock(draft.streamJSON, 'Transport settings');
-    if (draft.sniffingMode === 'json') native.sniffing = parseBlock(draft.sniffingJSON, 'Sniffing');
+    else if (draft.streamMode === 'json') native.stream_settings = parseBlock(draft.streamJSON, 'inbounds.block.transportSettings', t);
+    if (draft.sniffingMode === 'json') native.sniffing = parseBlock(draft.sniffingJSON, 'inbounds.block.sniffing', t);
   }
   const selectedTLS = draft.purpose === 'node' ? draft.security === 'tls'
     : native.stream_settings?.security === 'tls';
-  if (selectedTLS && !draft.certificateID) throw new Error('Select a TLS certificate with a private key.');
+  if (selectedTLS && !draft.certificateID) throw new Error(t('inbounds.err.tlsCertificate'));
   if (!existing && native.settings) {
     if (draft.protocol === 'wireguard' && (!native.settings.secretKey || !Array.isArray(native.settings.peers)
       || !native.settings.peers.length || native.settings.peers.some((peer) => !peer || typeof peer !== 'object' || !(peer as Record<string, unknown>).publicKey))) {
-      throw new Error('Set the WireGuard private key and each peer public key in Settings JSON.');
+      throw new Error(t('inbounds.err.wireguard'));
     }
     if (draft.protocol === 'hysteria' && (!Array.isArray(native.settings.users) || !native.settings.users.length
       || native.settings.users.some((user) => !user || typeof user !== 'object' || !(user as Record<string, unknown>).auth))) {
-      throw new Error('Set an authentication password for each Hysteria user in Settings JSON.');
+      throw new Error(t('inbounds.err.hysteria'));
     }
-    if (draft.protocol === 'tun' && !native.settings.name) throw new Error('Set the TUN interface name in Settings JSON.');
+    if (draft.protocol === 'tun' && !native.settings.name) throw new Error(t('inbounds.err.tun'));
   }
   const input: InboundInstanceInput = {
     id: draft.id, name: legacy ? undefined : draft.name.trim(), listen: draft.listen.trim(),

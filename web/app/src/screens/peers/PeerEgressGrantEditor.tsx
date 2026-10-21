@@ -27,6 +27,7 @@ import {
   nodeEgressGrantPutOperation,
   nodeEgressGrantRevokeOperation,
 } from './nodeEgressGrantEditor';
+import { useT } from '../../i18n';
 
 export interface PeerEgressGrantEditorProps {
   peer: PeerConfig;
@@ -69,6 +70,7 @@ export function PeerEgressGrantEditor({
   onReview,
 }: PeerEgressGrantEditorProps) {
   const id = useId().replaceAll(':', '');
+  const { t, tx } = useT();
   const [baseRevision] = useState(revision);
   const [publicCIDRs, setPublicCIDRs] = useState<AddressEntry[]>(() =>
     entries(`${id}-public`, grant?.allow_cidrs ?? []));
@@ -110,10 +112,9 @@ export function PeerEgressGrantEditor({
   const reviewReplacement = () => onReview({
     operation: nodeEgressGrantPutOperation(peer, replacement),
     expectedRevision: baseRevision,
-    title: mode === 'replace' ? `Replace egress grant for ${peer.name}` : `Grant egress to ${peer.name}`,
-    description:
-      `Replace the complete TCP destination policy bound to authenticated source ${peer.node_id}.`,
-    confirmLabel: mode === 'replace' ? 'Replace grant' : 'Create grant',
+    title: t(mode === 'replace' ? 'peers.grant.replaceNamed' : 'peers.grant.createNamed', { name: peer.name }),
+    description: t('peers.grant.replaceHelp', { nodeId: peer.node_id }),
+    confirmLabel: mode === 'replace' ? t('peers.grant.replace') : t('peers.grant.create'),
   });
 
   return (
@@ -129,35 +130,33 @@ export function PeerEgressGrantEditor({
       >
         <div style={{ display: 'grid', gap: 'var(--stratum-space-2)', minInlineSize: 0 }}>
           <h2 id={`${id}-heading`} style={{ margin: 0, fontSize: 'var(--stratum-text-md)' }}>
-            Node egress
+            {t('peers.col.egress')}
           </h2>
           <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>
-            Destinations this authenticated peer may reach through the local node.
+            {t('peers.grant.description')}
           </span>
         </div>
         <Badge variant={grant ? 'success' : 'neutral'} size="sm" icon={<IconShield />}>
-          {grant ? 'granted' : 'default deny'}
+          {grant ? t('peers.egress.granted') : t('peers.egress.defaultDeny')}
         </Badge>
       </div>
 
       <InlineMessage variant="info" size="sm">
-        Source <Code>{peer.node_id}</Code> is bound to TCP. Disabled CIDR rows are omitted from the
-        replacement; disabling this peer itself leaves the saved grant intact.
+        {tx('peers.grant.sourceNote', { nodeId: <Code>{peer.node_id}</Code> })}
       </InlineMessage>
 
       {stale && (
         <InlineMessage variant="warning" size="sm">
-          This draft was opened at revision {baseRevision}, but the current grant snapshot is not
-          the same revision. Close and reopen the peer before reviewing a replacement.
+          {t('peers.grant.stale', { revision: baseRevision })}
         </InlineMessage>
       )}
 
       <FormGrid columns={2} minColumnWidth="15rem">
         <FormGridItem span="full">
           <Field
-            label="Public allow CIDRs"
+            label={t('peers.grant.public')}
             optional
-            description="Public destination ranges. Private, CGNAT and ULA ranges belong in the private list."
+            description={t('peers.grant.publicHelp')}
           >
             <AddressList
               entries={publicCIDRs}
@@ -167,8 +166,8 @@ export function PeerEgressGrantEditor({
               minEntries={0}
               reorderable={false}
               normalizeOnBlur
-              label="Public allow CIDRs"
-              labelAdd="Add public CIDR"
+              label={t('peers.grant.public')}
+              labelAdd={t('peers.grant.addPublic')}
               placeholder="8.8.8.0/24"
               size="sm"
             />
@@ -177,9 +176,9 @@ export function PeerEgressGrantEditor({
 
         <FormGridItem span="full">
           <Field
-            label="Private allow CIDRs"
+            label={t('peers.grant.private')}
             optional
-            description="Explicit RFC1918, CGNAT or ULA ranges. At least one public or private range is required."
+            description={t('peers.grant.privateHelp')}
           >
             <AddressList
               entries={privateCIDRs}
@@ -189,8 +188,8 @@ export function PeerEgressGrantEditor({
               minEntries={0}
               reorderable={false}
               normalizeOnBlur
-              label="Private allow CIDRs"
-              labelAdd="Add private CIDR"
+              label={t('peers.grant.private')}
+              labelAdd={t('peers.grant.addPrivate')}
               placeholder="10.0.0.0/8"
               size="sm"
             />
@@ -199,9 +198,9 @@ export function PeerEgressGrantEditor({
 
         <FormGridItem span="full">
           <Field
-            label="Deny CIDRs"
+            label={t('peers.grant.deny')}
             optional
-            description="Exceptions removed from the allowed ranges. Built-in special-address denies still apply."
+            description={t('peers.grant.denyHelp')}
           >
             <AddressList
               entries={denyCIDRs}
@@ -211,8 +210,8 @@ export function PeerEgressGrantEditor({
               minEntries={0}
               reorderable={false}
               normalizeOnBlur
-              label="Deny CIDRs"
-              labelAdd="Add denied CIDR"
+              label={t('peers.grant.deny')}
+              labelAdd={t('peers.grant.addDeny')}
               placeholder="8.8.8.8/32"
               size="sm"
             />
@@ -221,9 +220,9 @@ export function PeerEgressGrantEditor({
 
         <FormGridItem span="full">
           <Field
-            label="Allowed TCP ports"
+            label={t('peers.grant.ports')}
             required
-            description="Inclusive destination ports. Overlapping and adjacent input is canonicalized before replacement."
+            description={t('peers.grant.portsHelp')}
           >
             <PortRangeInput
               value={portsText}
@@ -233,7 +232,7 @@ export function PeerEgressGrantEditor({
               required
               size="sm"
               placeholder="443, 8000-8099"
-              aria-label="Allowed TCP ports"
+              aria-label={t('peers.grant.ports')}
             />
           </Field>
         </FormGridItem>
@@ -241,7 +240,7 @@ export function PeerEgressGrantEditor({
 
       {!hasAllowedNetwork && (
         <InlineMessage variant="warning" size="sm">
-          Add at least one enabled public or private CIDR before reviewing this grant.
+          {t('peers.grant.needNetwork')}
         </InlineMessage>
       )}
 
@@ -254,15 +253,14 @@ export function PeerEgressGrantEditor({
             onClick={() => onReview({
               operation: nodeEgressGrantRevokeOperation(peer),
               expectedRevision: baseRevision,
-              title: `Revoke egress grant for ${peer.name}`,
-              description:
-                'Remove this source-bound grant. Future egress requests from the peer are denied by default.',
-              confirmLabel: 'Revoke grant',
+              title: t('peers.grant.revokeNamed', { name: peer.name }),
+              description: t('peers.grant.revokeHelp'),
+              confirmLabel: t('peers.grant.revokeConfirm'),
               destructive: true,
             })}
             disabled={stale}
           >
-            Revoke
+            {t('peers.grant.revoke')}
           </Button>
         )}
         <Button
@@ -271,7 +269,7 @@ export function PeerEgressGrantEditor({
           disabled={!valid || unchanged || stale}
           onClick={reviewReplacement}
         >
-          Review replacement
+          {t('peers.grant.review')}
         </Button>
       </FormActions>
     </section>
