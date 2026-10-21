@@ -44,6 +44,7 @@ import { LoginScreen } from './LoginScreen.tsx';
 import { describeSessionFailure } from './sessionFailure.ts';
 import { isHTTPS } from './secureTransport.ts';
 import { SecureConnectionRequired } from './SecureConnectionRequired.tsx';
+import { currentLocale, translate, useT } from '../i18n';
 import './login.css';
 
 /**
@@ -70,6 +71,7 @@ export interface AuthGateProps {
 }
 
 export function AuthGate({ children }: AuthGateProps) {
+  const { t } = useT();
   const secure = isHTTPS();
   const [phase, setPhase] = useState<Phase>({ name: 'checking' });
   const [probeToken, setProbeToken] = useState(0);
@@ -99,7 +101,7 @@ export function AuthGate({ children }: AuthGateProps) {
           setProbeToken((token) => token + 1);
           return;
         }
-        const failure = isSessionFailure(outcome) ? outcome : SESSION_CHANGED;
+        const failure = isSessionFailure(outcome) ? outcome : sessionChanged();
         setPhase({ name: 'logout_failed', notice: describeSessionFailure(failure) });
         return;
       }
@@ -148,11 +150,11 @@ export function AuthGate({ children }: AuthGateProps) {
           return {
             name: 'anonymous', notice: null, retryProbe: false,
             message: accountNotice === 'changed'
-              ? 'Account updated. Sign in with your new details.'
-              : 'Your new password may already be active. Sign in to check; do not repeat the account change.',
+              ? translate(currentLocale(), 'auth.accountUpdated')
+              : translate(currentLocale(), 'auth.accountUncertain'),
           };
         }
-        return { name: 'anonymous', notice: describeSessionFailure(EXPIRED), retryProbe: false };
+        return { name: 'anonymous', notice: describeSessionFailure(expired()), retryProbe: false };
       });
     });
   }, []);
@@ -171,7 +173,7 @@ export function AuthGate({ children }: AuthGateProps) {
   if (!secure) return <SecureConnectionRequired />;
 
   if (checking || phase.name === 'signing_out') {
-    return <CheckingScreen label={checking ? 'Checking session' : 'Signing out'} />;
+    return <CheckingScreen label={checking ? t('auth.checkingSession') : t('auth.signingOut')} />;
   }
 
   if (phase.name === 'anonymous') {
@@ -222,7 +224,7 @@ function useSignOut(setPhase: Dispatch<SetStateAction<Phase>>) {
           setPhase({ name: 'anonymous', notice: null, retryProbe: false });
           return;
         }
-        const failure = isSessionFailure(outcome) ? outcome : SESSION_CHANGED;
+        const failure = isSessionFailure(outcome) ? outcome : sessionChanged();
         setPhase((current) => current.name === 'anonymous'
           ? current
           : { name: 'logout_failed', notice: describeSessionFailure(failure) });
@@ -244,6 +246,7 @@ function useSignOut(setPhase: Dispatch<SetStateAction<Phase>>) {
 }
 
 function LogoutFailedScreen({ notice, onRetry }: { notice: FailureView; onRetry: () => void }) {
+  const { t } = useT();
   return (
     <main className="xtier-login">
       <div className="xtier-login__column">
@@ -253,12 +256,12 @@ function LogoutFailedScreen({ notice, onRetry }: { notice: FailureView; onRetry:
         </div>
         <Card className="xtier-login__card" padding="lg">
           <Card.Body className="xtier-login__body">
-            <h1 className="xtier-login__title">Sign-out not confirmed</h1>
+            <h1 className="xtier-login__title">{t('auth.signOutUnconfirmed')}</h1>
             <FailureNotice
               failure={notice}
               actions={(
                 <Button size="sm" variant="default" onClick={onRetry}>
-                  Retry sign out
+                  {t('auth.retrySignOut')}
                 </Button>
               )}
             />
@@ -298,14 +301,14 @@ function CheckingScreen({ label }: { label: string }) {
  * It is catalogued under the bridge's own session code because that is exactly
  * what happened and what the operator should read.
  */
-const EXPIRED = {
+const expired = () => ({
   kind: 'refused',
   code: 'webbridge.session_invalid',
-  detail: 'The session ended. Sign in to continue.',
-} as const;
+  detail: translate(currentLocale(), 'auth.sessionEnded'),
+} as const);
 
-const SESSION_CHANGED = {
+const sessionChanged = () => ({
   kind: 'refused',
   code: 'control.session_changed',
-  detail: 'Browser session authority changed while the request was in flight.',
-} as const;
+  detail: translate(currentLocale(), 'auth.authorityChanged'),
+} as const);

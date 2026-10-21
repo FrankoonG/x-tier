@@ -6,6 +6,12 @@
  * change supplies it and the dialog compares against that, never against the
  * configuration revision. */
 
+import { translate } from '../i18n/core.ts';
+import type { MessageKey } from '../i18n/en.ts';
+
+type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+const english: Translate = (key, vars) => translate('en', key, vars);
+
 export type RevisionScope = 'config' | 'books';
 
 /** How a change is confirmed. `none` is for actions the daemon cannot preview. */
@@ -41,6 +47,6 @@ export function checkIsStale(checkedAt: number, input: ScopeInput): boolean {
 }
 
 /** The readable name of the counter, for success lines and toasts. */
-export function revisionLabel(scope: RevisionScope): string {
-  return scope === 'books' ? 'address-book revision' : 'revision';
+export function revisionLabel(scope: RevisionScope, t: Translate = english): string {
+  return t(scope === 'books' ? 'mut.revision.books' : 'mut.revision.config');
 }

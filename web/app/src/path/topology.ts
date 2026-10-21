@@ -30,7 +30,27 @@
  * LOCAL node. A disabled peer therefore surfaces as `path.edge_disabled`, never
  * `path.node_disabled` — the flag lives on the link, and so must the message.
  * ======================================================================== */
-import type { Direction, PeerConfig } from '../api/types';
+import type { Direction, EndpointKind, PeerConfig } from '../api/types';
+import { currentLocale, translate } from '../i18n/core.ts';
+import type { MessageKey } from '../i18n/en.ts';
+
+export type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+
+/* The Path check screen calls these without a translator, so by default the
+ * words follow the locale the provider last chose (English under the tests). */
+export const inCurrentLocale: Translate = (key, vars) => translate(currentLocale(), key, vars);
+
+/** A direction token in words; an unknown token passes through. */
+export function directionWord(direction: Direction | undefined, t: Translate): string {
+  return direction === 'inbound' || direction === 'outbound' || direction === 'bidirectional'
+    ? t(`peers.dir.${direction}`) : String(direction);
+}
+
+/** A rendr endpoint kind in words; others pass through. */
+export function endpointWord(endpoint: EndpointKind, t: Translate): string {
+  return endpoint === 'rendr_stream' ? t('paths.endpoint.stream')
+    : endpoint === 'rendr_packet' ? t('paths.endpoint.packet') : endpoint;
+}
 
 export interface TopoNode {
   id: string;
@@ -184,7 +204,12 @@ export interface HopCandidate {
  * the operator nothing, while a peer shown as "destination only" teaches them
  * the rule.
  */
-export function hopCandidates(t: Topology, origin: string, exclude: Set<string>): HopCandidate[] {
+export function hopCandidates(
+  t: Topology,
+  origin: string,
+  exclude: Set<string>,
+  say: Translate = inCurrentLocale,
+): HopCandidate[] {
   const out: HopCandidate[] = [];
   for (const node of t.nodes.values()) {
     if (node.id === origin || node.id === t.local || exclude.has(node.id)) continue;
@@ -198,7 +223,7 @@ export function hopCandidates(t: Topology, origin: string, exclude: Set<string>)
         dialable: false,
         transitable: false,
         rendrCapable: node.rendrCapable,
-        reason: `The link is ${exact.direction}, so this node cannot be dialled from here.`,
+        reason: say('pathchk.hop.notOutbound', { direction: directionWord(exact.direction, say) }),
         reversed: false,
       });
       continue;
@@ -211,10 +236,12 @@ export function hopCandidates(t: Topology, origin: string, exclude: Set<string>)
       transitable: enabled && dial.edge.nestedEnabled,
       rendrCapable: node.rendrCapable,
       reason: !enabled
-        ? `The link is disabled${dial.edge.disabledCause ? `: ${dial.edge.disabledCause}` : ''}.`
+        ? dial.edge.disabledCause
+          ? say('pathchk.hop.disabledCause', { cause: dial.edge.disabledCause })
+          : say('pathchk.hop.disabled')
         : dial.edge.nestedEnabled
           ? ''
-          : 'The link is not enabled for nested expansion, so this can only be the last hop.',
+          : say('pathchk.hop.notNested'),
       reversed: dial.reversed,
     });
   }

@@ -7,9 +7,11 @@ import { accountFailureMessage } from './sessionFailure.ts';
 import { passwordError, usernameError } from './accountValidation.ts';
 import { isHTTPS } from './secureTransport.ts';
 import { SecureConnectionRequired } from './SecureConnectionRequired.tsx';
+import { useT } from '../i18n';
 
 /** Independent of daemon revisions: saving an account ends every web session. */
 export function AccountSettings() {
+  const { t } = useT();
   const usernameRef = useRef<HTMLInputElement | null>(null);
   const currentRef = useRef<HTMLInputElement | null>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
@@ -51,7 +53,7 @@ export function AccountSettings() {
         setAccountReady(true);
       } else {
         setReadFailure(outcome.kind === 'superseded'
-          ? 'The session changed. Read the account again.' : accountFailureMessage(outcome));
+          ? t('auth.account.readChanged') : accountFailureMessage(outcome, t));
       }
     }).finally(() => window.clearTimeout(timeout));
     return () => { live = false; controller.abort(); window.clearTimeout(timeout); };
@@ -88,10 +90,10 @@ export function AccountSettings() {
     let currentPassword = currentRef.current?.value ?? '';
     let newPassword = passwordRef.current?.value ?? '';
     const errors = {
-      username: usernameError(username) ?? undefined,
-      current: currentPassword ? undefined : 'Enter your current password.',
-      password: newPassword ? passwordError(newPassword) ?? undefined : undefined,
-      confirm: newPassword && newPassword !== confirmRef.current?.value ? 'The passwords do not match.' : undefined,
+      username: usernameError(username, t) ?? undefined,
+      current: currentPassword ? undefined : t('auth.account.enterCurrent'),
+      password: newPassword ? passwordError(newPassword, t) ?? undefined : undefined,
+      confirm: newPassword && newPassword !== confirmRef.current?.value ? t('login.mismatch') : undefined,
     };
     setFields(errors);
     if (errors.username || errors.current || errors.password || errors.confirm) {
@@ -113,15 +115,15 @@ export function AccountSettings() {
         setFields({ current: outcome.detail });
       } else {
         setMessage(outcome.kind === 'superseded'
-          ? 'The session changed. Sign in again before changing your account.'
-          : accountFailureMessage(outcome));
+          ? t('auth.account.saveChanged')
+          : accountFailureMessage(outcome, t));
         if (outcome.kind === 'rate_limited' && outcome.retryAfterSeconds !== null) {
           setClock(Date.now());
           setBlockedUntil(Date.now() + outcome.retryAfterSeconds * 1000);
         }
       }
     } catch {
-      if (liveRef.current) setMessage('No response received. The account may have changed; sign in again to check.');
+      if (liveRef.current) setMessage(t('auth.account.noResponse'));
     } finally {
       currentPassword = '';
       newPassword = '';
@@ -135,7 +137,7 @@ export function AccountSettings() {
   if (!isHTTPS()) return <SecureConnectionRequired />;
 
   return (
-    <Disclosure title="Panel account" description="Change your sign-in username or password."
+    <Disclosure title={t('auth.account.title')} description={t('auth.account.description')}
       variant="contained" headingLevel={2} open={open}
       onOpenChange={(next) => {
         if (next) { setAccountReady(false); setUsername(''); setOpen(true); }
@@ -143,40 +145,40 @@ export function AccountSettings() {
       }} unmountOnClose>
       <form onSubmit={submit} noValidate
         style={{ display: 'grid', gap: 'var(--stratum-space-8)', maxInlineSize: '30rem' }}>
-        {reading && <InlineMessage variant="info">Reading account…</InlineMessage>}
+        {reading && <InlineMessage variant="info">{t('auth.account.reading')}</InlineMessage>}
         {readFailure && (
           <InlineMessage variant="warning">
             {readFailure}{' '}
-            <Button type="button" size="xs" variant="ghost" onClick={() => setReadRetry((value) => value + 1)}>Try again</Button>
+            <Button type="button" size="xs" variant="ghost" onClick={() => setReadRetry((value) => value + 1)}>{t('login.tryAgain')}</Button>
           </InlineMessage>
         )}
-        <Field label="Username" required error={fields.username}>
+        <Field label={t('login.username')} required error={fields.username}>
           <Input ref={usernameRef} name="username" autoComplete="username" autoCapitalize="none"
             value={username} onValueChange={setUsername} spellCheck={false} maxLength={64}
             fullWidth readOnly={pending || !accountReady} invalid={Boolean(fields.username)} />
         </Field>
-        <Field label="Current password" required error={fields.current}>
+        <Field label={t('auth.account.current')} required error={fields.current}>
           <PasswordInput ref={currentRef} name="current-password" autoComplete="current-password"
             fullWidth readOnly={pending} invalid={Boolean(fields.current)} />
         </Field>
-        <Field label="New password" description="Leave blank to keep your current password. Otherwise use 12–72 UTF-8 bytes."
+        <Field label={t('auth.account.new')} description={t('auth.account.newHint')}
           error={fields.password}>
           <PasswordInput ref={passwordRef} name="new-password" autoComplete="new-password"
             fullWidth readOnly={pending} invalid={Boolean(fields.password)}
             onValueChange={(value) => setHasNewPassword(value.length > 0)} />
         </Field>
         {hasNewPassword && (
-          <Field label="Confirm new password" required error={fields.confirm}>
+          <Field label={t('auth.account.confirmNew')} required error={fields.confirm}>
             <PasswordInput ref={confirmRef} name="confirm-new-password" autoComplete="new-password"
               fullWidth readOnly={pending} invalid={Boolean(fields.confirm)} />
           </Field>
         )}
-        <InlineMessage variant="info">Saving signs out every browser session, including this one.</InlineMessage>
+        <InlineMessage variant="info">{t('auth.account.signsOut')}</InlineMessage>
         {message && <InlineMessage variant="warning">{message}</InlineMessage>}
-        {wait > 0 && <InlineMessage variant="warning">Try again in {wait} seconds.</InlineMessage>}
+        {wait > 0 && <InlineMessage variant="warning">{t('auth.retryIn', { seconds: wait })}</InlineMessage>}
         <FormActions align="end">
-          <Button type="button" variant="subtle" onClick={close} disabled={pending}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={pending} disabled={wait > 0 || !accountReady}>Save account</Button>
+          <Button type="button" variant="subtle" onClick={close} disabled={pending}>{t('auth.account.cancel')}</Button>
+          <Button type="submit" variant="primary" loading={pending} disabled={wait > 0 || !accountReady}>{t('auth.account.save')}</Button>
         </FormActions>
       </form>
     </Disclosure>

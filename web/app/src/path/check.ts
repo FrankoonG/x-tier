@@ -39,7 +39,9 @@
  * ======================================================================== */
 import type { EndpointKind, Strategy } from '../api/types';
 import { compilablePaths, type Parsed, type PathToken } from './grammar';
-import { canDialOutbound, dialEdge, edgeBetween, type Topology } from './topology';
+import {
+  canDialOutbound, dialEdge, directionWord, edgeBetween, endpointWord, inCurrentLocale, type Topology, type Translate,
+} from './topology';
 
 export type FindingCode =
   | 'path.cycle'
@@ -96,6 +98,7 @@ export function check(
   topo: Topology,
   strategy: Strategy,
   endpoint: EndpointKind,
+  t: Translate = inCurrentLocale,
 ): CheckResult {
   const findings: Finding[] = [];
   const resolutions: PathResolution[] = [];
@@ -107,14 +110,14 @@ export function check(
       path: -1,
       hop: -1,
       blocking: true,
-      message: 'At least one path is required.',
+      message: t('pathchk.pathsEmpty'),
     });
   }
 
   for (const p of parsed.paths) {
     if (p.ordinal < 0) continue;
     const index = parsed.paths.indexOf(p);
-    resolutions.push(resolveOne(p, index, topo, endpoint, findings));
+    resolutions.push(resolveOne(p, index, topo, endpoint, findings, t));
   }
 
   // The one group constraint that can actually fire.
@@ -131,7 +134,7 @@ export function check(
           path: r.path,
           hop: -1,
           blocking: true,
-          message: `This path ends at ${r.terminal}. Every path in a group must reach the same terminal, and the first one reaches ${first.terminal}.`,
+          message: t('pathchk.terminalMismatch', { terminal: r.terminal, first: first.terminal }),
         });
       }
     }
@@ -151,7 +154,7 @@ export function check(
       path: parsed.paths.indexOf(p),
       hop: -1,
       blocking: false,
-      message: `Identical to path ${firstAt}. It compiles, but both leaves are named "${key.replace(/\//g, '-')}", so this one adds nothing and collides with the first.`,
+      message: t('pathchk.duplicate', { first: firstAt, name: key.replace(/\//g, '-') }),
     });
   }
 
@@ -166,8 +169,7 @@ export function check(
       path: -1,
       hop: -1,
       blocking: false,
-      message:
-        'Peak needs two or more paths to do anything. With one path it becomes a plain selector, and nothing in the compiled plan will say so.',
+      message: t('pathchk.peakDegenerate'),
     });
   }
 
@@ -187,6 +189,7 @@ function resolveOne(
   topo: Topology,
   endpoint: EndpointKind,
   findings: Finding[],
+  t: Translate,
 ): PathResolution {
   const written = p.hops.map((h) => h.text);
   const hops = [topo.local, ...written];
@@ -203,10 +206,7 @@ function resolveOne(
         path: index,
         hop: Math.max(0, i - 1),
         blocking: true,
-        message:
-          id === topo.local
-            ? 'This path returns to the local node. A node may appear only once, and the local node is already hop zero.'
-            : `${id} appears more than once in this path.`,
+        message: id === topo.local ? t('pathchk.cycleLocal') : t('pathchk.cycle', { id }),
       });
       break;
     }
@@ -226,7 +226,7 @@ function resolveOne(
         path: index,
         hop: hopIndex,
         blocking: true,
-        message: `${to} is not in the address book. Hops match on node ID, not on the name a peer is filed under.`,
+        message: t('pathchk.unknownNode', { to }),
       });
       continue;
     }
@@ -241,7 +241,7 @@ function resolveOne(
           path: index,
           hop: hopIndex,
           blocking: true,
-          message: `The link to ${to} is ${exact.direction}, so this node cannot dial it.`,
+          message: t('pathchk.notOutbound', { to, direction: directionWord(exact.direction, t) }),
         });
       } else {
         findings.push({
@@ -249,7 +249,7 @@ function resolveOne(
           path: index,
           hop: hopIndex,
           blocking: true,
-          message: `There is no link from ${from === topo.local ? 'this node' : from} to ${to}. A hop after another hop has to be reachable from it, which usually means filing it under that peer.`,
+          message: t('pathchk.edgeMissing', { from: from === topo.local ? t('shell.thisNode') : from, to }),
         });
       }
       continue;
@@ -262,7 +262,9 @@ function resolveOne(
         path: index,
         hop: hopIndex,
         blocking: true,
-        message: `The link to ${to} is disabled${dial.edge.disabledCause ? `: ${dial.edge.disabledCause}` : '.'}`,
+        message: dial.edge.disabledCause
+          ? t('pathchk.edgeDisabledCause', { to, cause: dial.edge.disabledCause })
+          : t('pathchk.edgeDisabled', { to }),
       });
       continue;
     }
@@ -277,7 +279,7 @@ function resolveOne(
         path: index,
         hop: hopIndex,
         blocking: true,
-        message: `The link to ${to} is not enabled for nested expansion, so ${to} can only be the last hop. It became a waypoint when a hop was added after it.`,
+        message: t('pathchk.nestedDisabled', { to }),
       });
     }
   }
@@ -292,7 +294,7 @@ function resolveOne(
         path: index,
         hop: Math.max(0, written.length - 1),
         blocking: true,
-        message: `${terminal} does not advertise rendr, so it cannot terminate a ${endpoint} path. The egress endpoint does not require it.`,
+        message: t('pathchk.terminalNotRendr', { terminal, endpoint: endpointWord(endpoint, t) }),
       });
     }
   }

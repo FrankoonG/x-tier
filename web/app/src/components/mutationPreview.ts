@@ -1,4 +1,9 @@
 import type { DomainMutation } from '../api/control';
+import { translate } from '../i18n/core.ts';
+import type { MessageKey } from '../i18n/en.ts';
+
+type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+const english: Translate = (key, vars) => translate('en', key, vars);
 
 export interface ChangeRow {
   label: string;
@@ -41,38 +46,38 @@ export function safeMutationPayload(operation: DomainMutation, payload: unknown)
   return visit(payload);
 }
 
-function valueText(value: unknown): string {
-  if (value === undefined || value === null) return 'Not reported';
-  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+function valueText(value: unknown, t: Translate): string {
+  if (value === undefined || value === null) return t('chg.notReported');
+  if (typeof value === 'boolean') return value ? t('chg.yes') : t('chg.no');
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  if (typeof value === 'string') return value || 'None';
+  if (typeof value === 'string') return value || t('chg.none');
   if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
-    return value.length ? value.join(', ') : 'None';
+    return value.length ? value.join(', ') : t('chg.none');
   }
-  return 'Not reported';
+  return t('chg.notReported');
 }
 
-const settingLabels: Record<string, string> = {
-  log_level: 'Log level',
-  max_nested_depth: 'Nesting depth',
-  max_response_nodes: 'Response nodes',
-  max_response_bytes: 'Response size (bytes)',
-  max_cache_entries: 'Cache entries',
-  max_fetch_fan_out: 'Fetch fan-out',
+const settingLabels: Record<string, MessageKey> = {
+  log_level: 'chg.settings.logLevel',
+  max_nested_depth: 'chg.settings.nestedDepth',
+  max_response_nodes: 'chg.settings.responseNodes',
+  max_response_bytes: 'chg.settings.responseBytes',
+  max_cache_entries: 'chg.settings.cacheEntries',
+  max_fetch_fan_out: 'chg.settings.fanOut',
 };
 
-const peerLabels: Record<string, string> = {
-  name: 'Peer', node_id: 'Node ID', addr: 'Address', direction: 'May dial',
-  xray_profile_id: 'Profile', nested_enabled: 'Intermediate hop', enabled: 'Enabled',
-  disabled_cause: 'Reason',
+const peerLabels: Record<string, MessageKey> = {
+  name: 'chg.peer.name', node_id: 'chg.nodeId', addr: 'chg.peer.addr', direction: 'chg.peer.direction',
+  xray_profile_id: 'chg.profile', nested_enabled: 'chg.peer.nested', enabled: 'chg.enabled',
+  disabled_cause: 'chg.reason',
 };
 
-const inboundLabels: Record<string, string> = {
-  id: 'Inbound ID', name: 'Name', protocol: 'Protocol',
-  kind: 'Listener', listen: 'Listen address', purpose: 'Purpose',
-  xray_profile_id: 'Profile', exit_peer: 'Exit peer', enabled: 'Enabled',
-  certificate_id: 'TLS certificate',
-  disabled_cause: 'Reason',
+const inboundLabels: Record<string, MessageKey> = {
+  id: 'chg.inbound.id', name: 'chg.inbound.name', protocol: 'chg.protocol',
+  kind: 'chg.inbound.kind', listen: 'chg.inbound.listen', purpose: 'chg.inbound.purpose',
+  xray_profile_id: 'chg.profile', exit_peer: 'chg.inbound.exitPeer', enabled: 'chg.enabled',
+  certificate_id: 'chg.inbound.certificate',
+  disabled_cause: 'chg.reason',
 };
 
 /**
@@ -80,24 +85,25 @@ const inboundLabels: Record<string, string> = {
  * read known public result fields; the request selects which fields matter,
  * but is never substituted for a missing daemon value.
  */
-export function mutationChangePreview(operation: DomainMutation, payload: unknown): ChangePreview {
+export function mutationChangePreview(operation: DomainMutation, payload: unknown, t: Translate = english): ChangePreview {
   const response = record(safeMutationPayload(operation, payload));
   const result = record(response.result);
   const rows: ChangeRow[] = [];
-  const add = (label: string, value: unknown) => rows.push({ label, proposed: valueText(value) });
-  const fields = (source: RecordValue, labels: Record<string, string>, keys: string[]) => {
+  const add = (label: MessageKey, value: unknown) => rows.push({ label: t(label), proposed: valueText(value, t) });
+  const fields = (source: RecordValue, labels: Record<string, MessageKey>, keys: string[]) => {
     for (const key of keys) {
-      if (!labels[key]) continue;
+      const label = labels[key];
+      if (!label) continue;
       // These Go fields use omitempty: a missing optional string on a
       // reported resource means empty, not a missing proposed resource.
       const optional = ['addr', 'xray_profile_id', 'exit_peer', 'purpose', 'certificate_id'].includes(key);
       const reported = typeof source.name === 'string' || typeof source.kind === 'string' || typeof source.id === 'string';
-      add(labels[key], source[key] === undefined && optional && reported ? '' : source[key]);
+      add(label, source[key] === undefined && optional && reported ? '' : source[key]);
     }
   };
   const requested = (source: RecordValue) => Object.keys(source).filter((key) => source[key] !== undefined);
   const revokedGrant = () => {
-    if (result.node_egress_grant_revoked === true) add('Node egress grant', 'Revoked');
+    if (result.node_egress_grant_revoked === true) add('chg.egressGrant', t('chg.revoked'));
   };
 
   switch (`${operation.method} ${operation.path}`) {
@@ -115,7 +121,7 @@ export function mutationChangePreview(operation: DomainMutation, payload: unknow
       fields(record(result.peer), peerLabels, ['name', 'enabled', ...(record(result.peer).disabled_cause ? ['disabled_cause'] : [])]);
       break;
     case 'DELETE /v1/domain/peers':
-      add('Remove peer', result.removed);
+      add('chg.removePeer', result.removed);
       revokedGrant();
       break;
     case 'PUT /v1/domain/inbounds':
@@ -126,62 +132,62 @@ export function mutationChangePreview(operation: DomainMutation, payload: unknow
       fields(record(result.inbound), inboundLabels, ['id', 'name', 'protocol', 'listen', 'purpose', 'exit_peer', 'certificate_id', 'enabled']);
       const native = record(operation.body.native);
       const flags = record(record(result.inbound).native);
-      for (const [key, label] of [['settings', 'Protocol settings'], ['stream_settings', 'Transport settings'], ['sniffing', 'Sniffing']] as const) {
-        if (native[key] !== undefined) add(label, flags[`${key}_configured`] === true ? 'Replaced' : undefined);
+      for (const [key, label] of [['settings', 'chg.native.settings'], ['stream_settings', 'chg.native.stream'], ['sniffing', 'chg.native.sniffing']] as const) {
+        if (native[key] !== undefined) add(label, flags[`${key}_configured`] === true ? t('chg.replaced') : undefined);
       }
-      return { rows, ...(operation.body.native ? { note: 'Credentials and native configuration values are hidden. The reviewed blocks replace their saved contents.' } : {}) };
+      return { rows, ...(operation.body.native ? { note: t('chg.note.native') } : {}) };
     }
     case 'PATCH /v1/domain/inbounds/state':
       fields(record(result.inbound), inboundLabels, [record(result.inbound).id ? 'id' : 'kind', 'enabled', ...(record(result.inbound).disabled_cause ? ['disabled_cause'] : [])]);
       break;
     case 'DELETE /v1/domain/inbounds':
-      add('Remove inbound', result.removed);
-      return { rows, note: 'This listener stops accepting connections.' };
+      add('chg.removeInbound', result.removed);
+      return { rows, note: t('chg.note.removeInbound') };
     case 'PATCH /v1/domain/identity':
-      add('Display name', record(result.node).display_name);
+      add('chg.displayName', record(result.node).display_name);
       break;
     case 'POST /v1/domain/identity/init': {
       const node = record(result.node);
-      add('Identity', result.would_create_backing === true ? 'Create new identity'
-        : result.recovered === true ? 'Recover existing identity' : undefined);
-      if (node.display_name) add('Display name', node.display_name);
-      if (node.node_id) add('Node ID', node.node_id);
+      add('chg.identity', result.would_create_backing === true ? t('chg.identity.create')
+        : result.recovered === true ? t('chg.identity.recover') : undefined);
+      if (node.display_name) add('chg.displayName', node.display_name);
+      if (node.node_id) add('chg.nodeId', node.node_id);
       return { rows, ...(result.would_create_backing === true
-        ? { note: 'The node ID is generated when applied.' } : {}) };
+        ? { note: t('chg.note.nodeIdGenerated') } : {}) };
     }
     case 'PUT /v1/domain/xray-profiles':
-      add('Profile', record(result.xray_profile).id);
-      add('Protocol', record(result.xray_profile).kind);
+      add('chg.profile', record(result.xray_profile).id);
+      add('chg.protocol', record(result.xray_profile).kind);
       break;
     case 'DELETE /v1/domain/xray-profiles':
-      add('Remove profile', result.removed);
+      add('chg.removeProfile', result.removed);
       break;
     case 'PUT /v1/domain/node-egress-grants': {
       const grant = record(result.node_egress_grant);
-      add('Source node', grant.source_node_id);
-      add('Network', grant.network);
-      add('Allowed CIDRs', grant.allow_cidrs);
-      add('Allowed private CIDRs', grant.allow_private_cidrs);
-      add('Denied CIDRs', grant.deny_cidrs);
+      add('chg.egress.source', grant.source_node_id);
+      add('chg.egress.network', grant.network);
+      add('chg.egress.allow', grant.allow_cidrs);
+      add('chg.egress.allowPrivate', grant.allow_private_cidrs);
+      add('chg.egress.deny', grant.deny_cidrs);
       const ports = grant.allow_ports;
-      add('Allowed ports', Array.isArray(ports) && ports.every((entry) => {
+      add('chg.egress.ports', Array.isArray(ports) && ports.every((entry) => {
         const range = record(entry);
         return typeof range.from === 'number' && typeof range.to === 'number';
       }) ? ports.map((entry) => {
         const range = record(entry);
         return range.from === range.to ? String(range.from) : `${range.from}–${range.to}`;
       }) : undefined);
-      return { rows, note: 'This replaces the complete egress grant.' };
+      return { rows, note: t('chg.note.egress') };
     }
     case 'DELETE /v1/domain/node-egress-grants':
-      add('Revoke egress for', result.source_node_id);
+      add('chg.egress.revokeFor', result.source_node_id);
       break;
     case 'POST /v1/domain/config/restore-last-good':
-      add('Restore from', result.source);
-      return { rows, note: 'Replaces the current configuration. The daemon does not provide a field-by-field preview.' };
+      add('chg.restoreFrom', result.source);
+      return { rows, note: t('chg.note.restore') };
     case 'POST /v1/domain/runtime/reload':
-      add('Reload configuration', response.before_revision === undefined ? undefined : `Revision ${response.before_revision}`);
-      return { rows, note: 'Reconciles the runtime with this configuration.' };
+      add('chg.reload', response.before_revision === undefined ? undefined : t('chg.revisionN', { revision: String(response.before_revision) }));
+      return { rows, note: t('chg.note.reload') };
   }
-  return rows.length ? { rows } : { rows: [], note: 'The daemon did not provide a readable change summary. Review the response details.' };
+  return rows.length ? { rows } : { rows: [], note: t('chg.note.unreadable') };
 }

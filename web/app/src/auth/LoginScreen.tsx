@@ -65,7 +65,7 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
       if (!live) return;
       if (result.kind === 'ready') setAccount(result);
       else setStatusFailure(result.kind === 'superseded'
-        ? 'The session changed. Check account status again.' : accountFailureMessage(result));
+        ? t('auth.statusChanged') : accountFailureMessage(result, t));
     }).finally(() => window.clearTimeout(timeout));
     return () => { live = false; controller.abort(); window.clearTimeout(timeout); };
   }, [statusRetry]);
@@ -95,8 +95,8 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
     const username = usernameRef.current?.value ?? '';
     let password = passwordRef.current?.value ?? '';
     const errors = {
-      username: usernameError(username) ?? undefined,
-      password: (setup ? passwordError(password) : !password ? t('login.enterPassword') : null) ?? undefined,
+      username: usernameError(username, t) ?? undefined,
+      password: (setup ? passwordError(password, t) : !password ? t('login.enterPassword') : null) ?? undefined,
       confirm: setup && password !== confirmRef.current?.value ? t('login.mismatch') : undefined,
     };
     setFields(errors);
@@ -143,7 +143,7 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
     } else if (outcome.kind === 'superseded') {
       setAttempt({ status: 'failed', message: t('login.sessionChanged') });
     } else {
-      setAttempt({ status: 'failed', message: accountFailureMessage(outcome) });
+      setAttempt({ status: 'failed', message: accountFailureMessage(outcome, t) });
       if (outcome.kind === 'rate_limited' && outcome.retryAfterSeconds !== null) {
         setClock(Date.now());
         setBlockedUntil(Date.now() + outcome.retryAfterSeconds * 1000);
@@ -190,10 +190,10 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
             ) : remoteSetup ? (
               <>
                 <InlineMessage variant="info">
-                  Create the administrator on the host running X-Tier, then return here to sign in.
+                  {t('auth.remoteSetup')}
                 </InlineMessage>
-                <Disclosure title="Set up from the host terminal" size="sm" headingLevel={2}>
-                  <p style={{ marginBlockStart: 0 }}>Stop the daemon before running this command.</p>
+                <Disclosure title={t('auth.hostSetup')} size="sm" headingLevel={2}>
+                  <p style={{ marginBlockStart: 0 }}>{t('auth.stopDaemon')}</p>
                   <Code style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
                     {'xtierctl --config <path> --offline web account set --username <name> --password-stdin'}
                   </Code>
@@ -223,7 +223,7 @@ export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetr
                   </Field>
                 )}
                 {attempt.status === 'failed' && <InlineMessage variant="danger">{attempt.message}</InlineMessage>}
-                {wait > 0 && <InlineMessage variant="warning">Try again in {wait} seconds.</InlineMessage>}
+                {wait > 0 && <InlineMessage variant="warning">{t('auth.retryIn', { seconds: wait })}</InlineMessage>}
                 <Button type="submit" variant="primary" fullWidth loading={pending} disabled={wait > 0}
                   loadingLabel={setup ? t('login.creating') : t('login.signingIn')}>
                   {setup ? t('login.createAccount') : t('login.signIn')}

@@ -3,9 +3,9 @@
 import { createContext, Fragment, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Select } from '@stratum/ui';
 import { en, type MessageKey } from './en.ts';
-import { initialLocale, translate, type Locale } from './core.ts';
+import { currentLocale, initialLocale, setCurrentLocale, translate, type Locale } from './core.ts';
 
-export { initialLocale, translate, type Locale };
+export { currentLocale, initialLocale, translate, type Locale };
 const STORAGE_KEY = 'xtier.locale';
 export const LOCALES: { value: Locale; label: string }[] = [
   { value: 'en', label: 'English' },
@@ -55,10 +55,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     try { stored = localStorage.getItem(STORAGE_KEY); } catch { /* storage unavailable */ }
     const first = initialLocale(stored, typeof navigator === 'undefined' ? [] : navigator.languages);
     applyDocumentLanguage(first);
+    setCurrentLocale(first);
     return first;
   });
   const setLocale = useCallback((next: Locale) => {
     applyDocumentLanguage(next);
+    setCurrentLocale(next);
     setLocaleState(next);
     try { localStorage.setItem(STORAGE_KEY, next); } catch { /* storage unavailable */ }
   }, []);

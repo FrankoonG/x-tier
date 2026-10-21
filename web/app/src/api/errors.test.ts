@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { CommandFailure } from './control.ts';
-import { adviseCode, describeFailure } from './errors.ts';
+import { adviseCode, describeFailure, errorKeys, KNOWN_ERROR_CODES } from './errors.ts';
+import { DICTIONARIES, setCurrentLocale } from '../i18n/core.ts';
 
 test('route compiler public codes all have operator guidance', () => {
   for (const code of [
@@ -168,4 +169,30 @@ test('an uncatalogued code on an applied outcome reads as saved, not refused', (
   assert.equal(view.applied, true);
   assert.match(view.title, /^Saved/);
   assert.equal(view.blocked, true);
+});
+
+test('every catalogued code has its words in the dictionary, and no words lack a code', () => {
+  const english = DICTIONARIES.en as Record<string, string>;
+  for (const code of KNOWN_ERROR_CODES) {
+    const keys = errorKeys(code);
+    assert.ok(keys.title in english, `${code} title`);
+    assert.ok(keys.guidance in english, `${code} guidance`);
+  }
+  const generic = new Set(['raw', 'coded', 'applied', 'panel']);
+  for (const key of Object.keys(english)) {
+    const code = /^err\.(.+)\.(title|guidance)$/.exec(key)?.[1];
+    if (code && !generic.has(code)) assert.ok(KNOWN_ERROR_CODES.includes(code), key);
+  }
+});
+
+test('advice is worded in the locale chosen when it is built', () => {
+  setCurrentLocale('zh');
+  try {
+    assert.equal(adviseCode('config.locked').title, DICTIONARIES.zh['err.config.locked.title']);
+    assert.equal(adviseCode('config.locked').blocked, false);
+    assert.match(describeFailure(new CommandFailure('vpn.lifecycle_unavailable', 'x', 1, 'applied')).guidance, /vpn\.lifecycle_unavailable/);
+  } finally {
+    setCurrentLocale('en');
+  }
+  assert.equal(adviseCode('config.locked').title, 'The configuration is locked by another writer');
 });
