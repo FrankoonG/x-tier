@@ -11,9 +11,9 @@ export interface ProfileDraft {
 /**
  * Returns a fresh, non-sensitive profile draft.
  *
- * Preview dismissal is a security boundary: the draft is discarded rather
- * than restored behind the dialog, so a credential cannot remain in a
- * controlled input or its React state after Cancel, Escape, or close.
+ * Explicitly discarding the editor, completing a write, or leaving an unknown
+ * outcome clears the credential. Returning from a known unapplied preview
+ * preserves the draft so the operator can continue editing.
  */
 export function discardProfileDraft(): ProfileDraft {
   return {

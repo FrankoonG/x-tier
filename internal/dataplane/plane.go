@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"sort"
 	"sync"
@@ -11,17 +12,26 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/directsession"
 	"github.com/FrankoonG/x-tier/internal/egresspolicy"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
+	"github.com/FrankoonG/x-tier/internal/routingpolicy"
+	"github.com/FrankoonG/x-tier/internal/statestore"
+	"github.com/FrankoonG/x-tier/internal/userruntime"
 	"github.com/FrankoonG/x-tier/internal/xraybridge"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 	"github.com/FrankoonG/x-tier/internal/xrayegress"
 	"github.com/FrankoonG/x-tier/internal/xrayrt"
+	"github.com/FrankoonG/x-tier/internal/xrayudp"
+	"github.com/xtls/xray-core/core"
 	featureoutbound "github.com/xtls/xray-core/features/outbound"
+	"google.golang.org/protobuf/proto"
 )
 
 const bridgeOutboundTag = "xtier-runtime-bridge"
+const nativeDirectOutboundTag = "xtier-native-direct"
+const nativeUDPOutboundTag = "xtier-native-udp"
 
 const applyRecoveryTimeout = 5 * time.Second
 
@@ -63,8 +73,20 @@ type rendrRetirement struct {
 }
 
 type routeTable struct {
+	userPolicies                map[string]configstore.User
+	nodeSecurity                *xrayconfig.NodeSecurityPlan
+	managed                     map[string]managedUserInbound
+	choices                     map[string]xrayconfig.DirectRouteBinding
+	choiceLifetimes             map[string]*intentRouteLifetime
+	policy                      *routingpolicy.Router
+	intents                     map[string]xrayconfig.DirectRouteBinding
+	intentInbounds              map[string]*core.InboundHandlerConfig
+	intentLifetimes             map[string]*intentRouteLifetime
+	nativeInbounds              map[string]*core.InboundHandlerConfig
+	nativeLifetimes             map[string]*nativeRouteLifetime
 	users                       map[string]string
 	carrierPeers                map[string]string
+	kinds                       map[string]xrayconfig.RouteKind
 	egressAuthorization         *egressAuthorizationSnapshot
 	egressAuthorizationRevision int64
 }
@@ -98,8 +120,14 @@ type ListenerStatus struct {
 
 // Plane owns one Xray instance and one Rendr runtime for one daemon process.
 type Plane struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	buildingVPN      atomic.Pointer[configstore.Config]
+	secureOnce       sync.Once
+	secureGate       chan struct{}
+	secureBookHeld   atomic.Bool
+	secureGeneration atomic.Pointer[directsession.Generation]
+	userManager      *userruntime.Manager
+	ctx              context.Context
+	cancel           context.CancelFunc
 
 	lifecycleMu          sync.RWMutex
 	rendr                rendrRuntime
@@ -127,9 +155,12 @@ type Plane struct {
 	listeners         map[string]string
 	requiredListeners map[string]bool
 	current           *xrayconfig.Compiled
+	certificates      xrayconfig.CertificateSource
 	failStopped       bool
 	activeCarriers    map[*closeObservedConn]carrierAuthorization
 	carrierCounts     map[string]int
+	nativeRetirements []*nativeRouteLifetime
+	intentRetirements []*intentRouteLifetime
 
 	closeMu    sync.Mutex
 	rendrOnce  sync.Once
@@ -139,16 +170,26 @@ type Plane struct {
 }
 
 func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
+	return StartWithCertificates(ctx, cfg, nil)
+}
+
+func StartWithCertificates(ctx context.Context, cfg configstore.Config, certificates xrayconfig.CertificateSource) (*Plane, error) {
 	if ctx == nil {
 		return nil, errors.New("dataplane: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	compiled, err := xrayconfig.Compile(cfg)
+	compiled, err := compileAuthenticated(ctx, cfg, certificates)
 	if err != nil {
 		return nil, fmt.Errorf("dataplane: compile revision %d: %w", cfg.Revision, err)
 	}
+	keepPolicy := false
+	defer func() {
+		if !keepPolicy && compiled.Policy != nil {
+			_ = compiled.Policy.Close(context.Background())
+		}
+	}()
 	digest, err := configstore.ContentDigest(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("dataplane: digest initial configuration: %w", err)
@@ -160,8 +201,9 @@ func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
 
 	planeCtx, cancel := context.WithCancel(ctx)
 	p := &Plane{
-		ctx:    planeCtx,
-		cancel: cancel,
+		certificates: certificates,
+		ctx:          planeCtx,
+		cancel:       cancel,
 		rendrFactory: func(ctx context.Context) (rendrRuntime, error) {
 			return rendradapter.NewRuntime(ctx)
 		},
@@ -194,8 +236,11 @@ func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
 			xrayconfig.NodeVLESSTag: xraybridge.RouteCarrier,
 			xrayconfig.UserSOCKSTag: xraybridge.RouteUserEgress,
 		},
-		Carrier:    p,
-		UserEgress: p,
+		Carrier:        p,
+		UserEgress:     p,
+		PacketEgress:   p,
+		ResolveRoute:   p.resolveInboundRoute,
+		NativeDispatch: p.dispatchNative,
 	})
 	if err != nil {
 		_ = closeRendrRuntime(runtime)
@@ -210,9 +255,22 @@ func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
 		return nil, fmt.Errorf("dataplane: create Xray egress: %w", err)
 	}
 
+	udpEgress, err := xrayudp.New(nativeUDPOutboundTag)
+	if err != nil {
+		_ = closeRendrRuntime(runtime)
+		cancel()
+		return nil, fmt.Errorf("dataplane: create native UDP egress: %w", err)
+	}
+	nativeEgress, err := xrayegress.NewNativeDirect(nativeDirectOutboundTag, p.authorizeNativeDirect)
+	if err != nil {
+		_ = closeRendrRuntime(runtime)
+		cancel()
+		return nil, fmt.Errorf("dataplane: create native TCP egress: %w", err)
+	}
 	xrayRuntime, err := xrayrt.StartRuntime(planeCtx, xrayrt.StartOptions{
+		InboundContext:  p.vpnInboundContext,
 		DefaultOutbound: bridge,
-		FixedOutbounds:  []featureoutbound.Handler{egress},
+		FixedOutbounds:  []featureoutbound.Handler{egress, udpEgress, nativeEgress},
 	})
 	if err != nil {
 		_ = closeRendrRuntime(runtime)
@@ -220,6 +278,17 @@ func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
 		return nil, fmt.Errorf("dataplane: start Xray: %w", err)
 	}
 	p.xray = xrayRuntime
+	store, _ := certificates.(*statestore.Store)
+	if store == nil && len(cfg.Users) != 0 {
+		return nil, errors.Join(errors.New("dataplane: managed users require protected persistent storage"), closeStartedPlane(p))
+	}
+	p.userManager, err = userruntime.New(planeCtx, store)
+	if err != nil {
+		return nil, errors.Join(err, closeStartedPlane(p))
+	}
+	if err = p.userManager.Apply(planeCtx, cfg.Users); err != nil {
+		return nil, errors.Join(err, closeStartedPlane(p))
+	}
 	if _, err := xrayRuntime.Apply(planeCtx, compiled.Outbound); err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("dataplane: apply initial Xray generation: %w", err),
@@ -232,14 +301,20 @@ func Start(ctx context.Context, cfg configstore.Config) (*Plane, error) {
 			closeStartedPlane(p),
 		)
 	}
-	p.routes.Store(routesFrom(compiled, egressAuthorization))
-	if err := xrayRuntime.ReplaceInbounds(planeCtx, compiled.Inbounds); err != nil {
+	p.storeRoutesLocked(routesFrom(compiled, egressAuthorization))
+	secure, err := p.prepareSecureGeneration(planeCtx, &compiled)
+	if err != nil {
+		return nil, errors.Join(err, closeStartedPlane(p))
+	}
+	p.secureGeneration.Store(secure)
+	if err := p.replaceVPNInbounds(planeCtx, compiled.Inbounds, &compiled); err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("dataplane: install initial Xray inbounds: %w", err),
 			closeStartedPlane(p),
 		)
 	}
 	p.current = &compiled
+	keepPolicy = true
 	p.setApplied(cfg.Revision, digest, compiled.Listeners, compiled.RequiredListeners)
 	return p, nil
 }
@@ -483,6 +558,14 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		return net.ErrClosed
 	}
 	defer p.operationWG.Done()
+	if err := p.lockSecureLifecycle(ctx); err != nil {
+		return err
+	}
+	defer p.unlockSecureLifecycle()
+	return p.applyOwnedSecurity(ctx, cfg, false)
+}
+
+func (p *Plane) applyOwnedSecurity(ctx context.Context, cfg configstore.Config, refreshBooks bool) error {
 	p.reconcileMu.Lock()
 	defer p.reconcileMu.Unlock()
 	if p.ctx == nil || p.ctx.Err() != nil {
@@ -511,7 +594,7 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		))
 	}
 	wasFailStopped := p.failStopped
-	candidateRequired := cfg.Revision != appliedRevision || wasFailStopped
+	candidateRequired := cfg.Revision != appliedRevision || wasFailStopped || refreshBooks
 	if !candidateRequired && digest != appliedDigest {
 		return p.setFailed(cfg.Revision, publicerr.Errorf(
 			"dataplane.revision_content_mismatch",
@@ -526,10 +609,18 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		previousEgressAuthorizationRevision = previousRoutes.egressAuthorizationRevision
 	}
 	var compiled xrayconfig.Compiled
+	defer func() {
+		if compiled.Policy != nil {
+			current := p.routes.Load()
+			if (current == nil || current.policy != compiled.Policy) && (p.current == nil || p.current.Policy != compiled.Policy) {
+				_ = compiled.Policy.Close(context.Background())
+			}
+		}
+	}()
 	var candidateEgressAuthorization *egressAuthorizationSnapshot
 	authorizationRevocation := false
 	if candidateRequired {
-		compiled, err = xrayconfig.Compile(cfg)
+		compiled, err = compileAuthenticated(ctx, cfg, p.certificates)
 		if err != nil {
 			return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compile: %w", err))
 		}
@@ -537,6 +628,23 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		if err != nil {
 			return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compile egress authorization: %w", err))
 		}
+		if err := p.pauseSecureGeneration(ctx); err != nil {
+			return p.failStopRevocationApply(cfg.Revision, err)
+		}
+		secure, err := p.prepareSecureGeneration(ctx, &compiled)
+		if err != nil {
+			return p.setFailed(cfg.Revision, err)
+		}
+		defer func() {
+			if secure == nil {
+				return
+			}
+			if p.current == &compiled && p.ctx.Err() == nil {
+				p.secureGeneration.Store(secure)
+			} else {
+				_ = secure.Close(context.Background())
+			}
+		}()
 		activeRoutes := p.routes.Load()
 		candidateRoutes := routesFrom(compiled, candidateEgressAuthorization)
 		authorizationRevocation = carrierRevocationRequired(activeRoutes, candidateRoutes) ||
@@ -556,6 +664,9 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		return p.setFailed(cfg.Revision, publicerr.Wrap("runtime.rendr_recovery_failed", err))
 	}
 	if !candidateRequired {
+		if err := p.waitNativeRetirements(ctx); err != nil {
+			return p.failStopRevocationApply(cfg.Revision, err)
+		}
 		if err := p.xray.RetryCleanup(); err != nil {
 			return p.setFailed(cfg.Revision, publicerr.Wrap("runtime.xray_cleanup_failed", err))
 		}
@@ -570,9 +681,9 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 	if err != nil {
 		return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compare Xray inbounds: %w", err))
 	}
-	if inboundsUnchanged && !wasFailStopped {
+	if inboundsUnchanged && sameNativeInstanceModes(previous, &compiled) && !wasFailStopped {
 		if err := p.publishOutboundAndRoutes(ctx, &compiled, candidateEgressAuthorization, cfg.Revision); err != nil {
-			if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) {
+			if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) || errors.Is(err, ErrNativeRevocationIncomplete) || errors.Is(err, ErrRouteRevocationIncomplete) {
 				return p.failStopRevocationApply(cfg.Revision, err)
 			}
 			return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: apply Xray generation: %w", err))
@@ -580,13 +691,18 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		return p.commitApplied(&compiled, cfg.Revision, digest)
 	}
 
-	// Stop admitting managed traffic while handlers, routes, and outbound
-	// generations are changed. Existing streams retain their generation lease.
-	if err := p.xray.ReplaceInbounds(ctx, nil); err != nil {
+	// Quiesce only listeners whose definition changes. Existing unchanged
+	// handlers (including their UDP sessions and interface state) stay installed.
+	retained := xrayrt.RetainedInbounds(previous.Inbounds, compiled.Inbounds)
+	retained = retainNativeInstanceModes(previous, &compiled, retained)
+	if wasFailStopped {
+		retained = nil
+	}
+	if err := p.replaceVPNInbounds(ctx, retained, previous); err != nil {
 		return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: quiesce Xray inbounds: %w", err))
 	}
 	if err := p.publishOutboundAndRoutes(ctx, &compiled, candidateEgressAuthorization, cfg.Revision); err != nil {
-		if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) {
+		if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) || errors.Is(err, ErrNativeRevocationIncomplete) || errors.Is(err, ErrRouteRevocationIncomplete) {
 			return p.failStopRevocationApply(cfg.Revision, err)
 		}
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), applyRecoveryTimeout)
@@ -603,7 +719,7 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 				failStopErr,
 			))
 		}
-		restoreErr := p.xray.ReplaceInbounds(recoveryCtx, previous.Inbounds)
+		restoreErr := p.replaceVPNInbounds(recoveryCtx, previous.Inbounds, previous)
 		if restoreErr != nil {
 			failStopErr := errors.Join(
 				fmt.Errorf("dataplane: restore previous Xray inbounds: %w", restoreErr),
@@ -619,7 +735,7 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 	// Authorization removal is intentionally irreversible at the session
 	// layer. A later inbound-install rollback restores configuration and new
 	// admission, but it never resurrects sessions owned by the revoked runtime.
-	if err := p.xray.ReplaceInbounds(ctx, compiled.Inbounds); err != nil {
+	if err := p.replaceVPNInbounds(ctx, compiled.Inbounds, &compiled); err != nil {
 		inboundErr := fmt.Errorf("dataplane: replace Xray inbounds: %w", err)
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), applyRecoveryTimeout)
 		defer cancel()
@@ -650,7 +766,7 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 				failStopErr,
 			))
 		}
-		restoreErr := p.xray.ReplaceInbounds(recoveryCtx, previous.Inbounds)
+		restoreErr := p.replaceVPNInbounds(recoveryCtx, previous.Inbounds, previous)
 		if restoreErr != nil {
 			return p.failStopRevocationApply(cfg.Revision, errors.Join(
 				inboundErr,
@@ -664,6 +780,19 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 }
 
 func (p *Plane) Dial(ctx context.Context, request xraybridge.UserRequest) (net.Conn, error) {
+	if p.isManagedRequest(request.InboundTag) {
+		return p.dialManagedUser(ctx, request)
+	}
+	ctx, request, finishInbound, fromManaged, err := p.bindIntentInbound(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			finishInbound()
+		}
+	}()
 	p.applyMu.RLock()
 	routes := p.routes.Load()
 	peerTag := ""
@@ -675,6 +804,33 @@ func (p *Plane) Dial(ctx context.Context, request xraybridge.UserRequest) (net.C
 		return nil, fmt.Errorf("dataplane: inbound %q has no applied exit peer", request.InboundTag)
 	}
 	runtime := p.currentRendr()
+	var binding *rendradapter.CarrierBinding
+	_, explicitIntent := routes.intents[request.InboundTag]
+	requiredSecure := false
+	if routes.nodeSecurity != nil {
+		_, requiredSecure = routes.nodeSecurity.Outbounds[peerTag]
+	}
+	if fromManaged && !explicitIntent {
+		p.applyMu.RUnlock()
+		return nil, net.ErrClosed
+	}
+	if _, pinned := runtime.(pinnedStreamRuntime); (explicitIntent || requiredSecure) && (!pinned || p.xray == nil) {
+		p.applyMu.RUnlock()
+		return nil, errors.New("dataplane: route intent requires an immutable outbound pin")
+	}
+	if _, ok := runtime.(pinnedStreamRuntime); ok {
+		lease, err := p.xray.PinStream(peerTag)
+		if err != nil {
+			p.applyMu.RUnlock()
+			return nil, err
+		}
+		_, explicitIntent = routes.intents[request.InboundTag]
+		ctx, binding, err = p.pinIntentLocked(ctx, routes, request.InboundTag, "tcp", lease)
+		if err != nil {
+			p.applyMu.RUnlock()
+			return nil, err
+		}
+	}
 	p.applyMu.RUnlock()
 	target := rendradapter.Destination{
 		Host: request.Target.Address.String(),
@@ -682,6 +838,15 @@ func (p *Plane) Dial(ctx context.Context, request xraybridge.UserRequest) (net.C
 	}
 	if runtime == nil {
 		return nil, errors.New("dataplane: rendr runtime unavailable")
+	}
+	if pinned, ok := runtime.(pinnedStreamRuntime); ok {
+		attachInboundRelease(binding, finishInbound)
+		transferred = true
+		conn, err := pinned.DialWithCarrier(ctx, peerTag, target, binding)
+		if err != nil || !explicitIntent {
+			return conn, err
+		}
+		return watchIntentConn(ctx, conn)
 	}
 	return runtime.Dial(ctx, peerTag, target)
 }
@@ -730,8 +895,19 @@ func (p *Plane) CloseContext(ctx context.Context) error {
 	p.closeMu.Unlock()
 
 	xrayError := p.xray.CloseContext(ctx)
+	secureError := p.pauseSecureGeneration(ctx)
 	rendrError := p.waitRendrShutdown(ctx)
-	result := errors.Join(rendrError, xrayError)
+	userError := p.userManager.Close(ctx)
+	if routes := p.routes.Load(); routes != nil && routes.policy != nil {
+		userError = errors.Join(userError, routes.policy.Close(ctx))
+	}
+	result := errors.Join(rendrError, xrayError, userError, secureError)
+	if errors.Is(secureError, directsession.ErrIncomplete) {
+		return errors.Join(result, xrayrt.ErrShutdownIncomplete)
+	}
+	if errors.Is(userError, userruntime.ErrIncomplete) || errors.Is(userError, routingpolicy.ErrShutdownIncomplete) {
+		return errors.Join(result, xrayrt.ErrShutdownIncomplete)
+	}
 	if errors.Is(result, xrayrt.ErrShutdownIncomplete) {
 		return result
 	}
@@ -807,12 +983,25 @@ func (p *Plane) ForceClose() error {
 		}
 	}
 	xrayError := p.xray.ForceClose()
+	userCtx, userCancel := context.WithTimeout(context.Background(), rendrForceCloseAttemptTimeout)
+	secureError := p.pauseSecureGeneration(userCtx)
+	userError := p.userManager.Close(userCtx)
+	if routes := p.routes.Load(); routes != nil && routes.policy != nil {
+		userError = errors.Join(userError, routes.policy.Close(userCtx))
+	}
+	userCancel()
+	if errors.Is(userError, userruntime.ErrIncomplete) || errors.Is(userError, routingpolicy.ErrShutdownIncomplete) {
+		userError = errors.Join(userError, xrayrt.ErrShutdownIncomplete)
+	}
 	p.closeMu.Lock()
 	defer p.closeMu.Unlock()
 	if p.closed {
 		return p.closeErr
 	}
-	p.closeErr = errors.Join(rendrError, xrayError)
+	p.closeErr = errors.Join(rendrError, xrayError, userError, secureError)
+	if errors.Is(secureError, directsession.ErrIncomplete) {
+		p.closeErr = errors.Join(p.closeErr, xrayrt.ErrShutdownIncomplete)
+	}
 	if errors.Is(p.closeErr, xrayrt.ErrShutdownIncomplete) {
 		p.setState("failed")
 		return p.closeErr
@@ -1000,9 +1189,17 @@ func (p *Plane) bindRendrDialers(runtime rendrRuntime, authorization *egressAuth
 	if runtime == nil || authorization == nil {
 		return errors.New("dataplane: incomplete rendr dialer authorization")
 	}
-	return runtime.SetDialers(p.dialCarrier, func(ctx context.Context, request rendradapter.EgressRequest) (net.Conn, error) {
+	if err := runtime.SetDialers(p.dialCarrier, func(ctx context.Context, request rendradapter.EgressRequest) (net.Conn, error) {
 		return p.dialEgressAuthorized(ctx, authorization, request)
-	})
+	}); err != nil {
+		return err
+	}
+	if packets, ok := runtime.(packetRuntime); ok {
+		return packets.SetPacketEgressDialer(func(ctx context.Context, request rendradapter.EgressRequest) (rendradapter.PacketEndpoint, error) {
+			return p.dialPacketEgress(ctx, authorization, request)
+		})
+	}
+	return nil
 }
 
 func (p *Plane) dialEgress(ctx context.Context, request rendradapter.EgressRequest) (net.Conn, error) {
@@ -1074,15 +1271,30 @@ func (p *Plane) egressPolicyFor(
 	authorization *egressAuthorizationSnapshot,
 	claim rendradapter.OriginClaim,
 ) (egresspolicy.Policy, bool) {
-	if p == nil || claim.Validate() != nil || claim.InboundTag != xrayconfig.NodeVLESSTag {
+	return p.egressPolicyForNetwork(authorization, claim, "tcp")
+}
+
+func (p *Plane) egressPolicyForNetwork(authorization *egressAuthorizationSnapshot, claim rendradapter.OriginClaim, network string) (egresspolicy.Policy, bool) {
+	if p == nil || claim.Validate() != nil {
 		return egresspolicy.Policy{}, false
 	}
 	routes := p.routes.Load()
+	claimTag, secureAllowed := secureEgressTag(routes, claim)
 	if routes == nil || authorization == nil || routes.egressAuthorization != authorization ||
-		routes.carrierPeers[claim.PrincipalHandle] != claim.ClaimedPeerNodeID {
+		!secureAllowed || routes.carrierPeers[xrayconfig.CarrierAccountKey(claimTag, claim.PrincipalHandle)] != claim.CarrierPeerNodeID() || !isCarrierRoute(routes, claimTag) {
 		return egresspolicy.Policy{}, false
 	}
-	policy, allowed := authorization.policies[claim.ClaimedPeerNodeID]
+	policies := authorization.policies
+	if network == "udp" {
+		policies = authorization.udpPolicies
+	} else if network != "tcp" {
+		return egresspolicy.Policy{}, false
+	}
+	policy, allowed := policies[claim.ClaimedPeerNodeID]
+	key, _ := configstore.NodeEgressGrantKey(claim.ClaimedPeerNodeID, network)
+	if book := authorization.bookScopes[key]; book != "" && (claim.Assurance != rendradapter.OriginAssuranceNodeSession || claim.BookID() != book) {
+		return egresspolicy.Policy{}, false
+	}
 	return policy, allowed
 }
 
@@ -1099,7 +1311,10 @@ func (p *Plane) publishOutboundAndRoutes(
 	compiled *xrayconfig.Compiled,
 	egressAuthorization *egressAuthorizationSnapshot,
 	authorizationRevision int64,
-) error {
+) (result error) {
+	// Publication cancels obsolete native route lifetimes under applyMu; join
+	// outside that lock because an in-flight authorization check needs it too.
+	defer func() { result = errors.Join(result, p.waitNativeRetirements(ctx)) }()
 	if compiled == nil || egressAuthorization == nil {
 		return errors.New("dataplane: no compiled configuration to publish")
 	}
@@ -1145,13 +1360,20 @@ func (p *Plane) publishOutboundAndRoutes(
 		}
 		return err
 	}
-	p.routes.Store(routes)
+	if p.userManager != nil {
+		if err = p.userManager.Apply(operationCtx, compiled.Users); err != nil {
+			p.applyMu.Unlock()
+			p.retireRendrRuntime(replacement)
+			return errors.Join(ErrRendrAuthorizationUpdateFailStopped, err)
+		}
+	}
+	p.storeRoutesLocked(routes)
 	if rotate {
 		installed, installErr := p.installRendrRotation(operationCtx, current, replacement)
 		if installErr != nil {
 			if !installed {
 				failStoppedRoutes := newEmptyRouteTable()
-				p.routes.Store(failStoppedRoutes)
+				p.storeRoutesLocked(failStoppedRoutes)
 				p.revokeUnauthorizedCarriers(failStoppedRoutes)
 				p.revokeRuntimeCarriers(current)
 				if current != nil {
@@ -1183,7 +1405,7 @@ func (p *Plane) publishOutboundAndRoutes(
 				return errors.Join(ErrRendrAuthorizationUpdateFailStopped, installErr, revocationErr)
 			}
 			failStoppedRoutes := newEmptyRouteTable()
-			p.routes.Store(failStoppedRoutes)
+			p.storeRoutesLocked(failStoppedRoutes)
 			p.revokeUnauthorizedCarriers(failStoppedRoutes)
 			p.revokeRuntimeCarriers(replacement)
 			replacement.BeginClose()
@@ -1201,7 +1423,7 @@ func (p *Plane) publishOutboundAndRoutes(
 func (p *Plane) failStopRoutes(ctx context.Context) error {
 	p.applyMu.Lock()
 	routes := newEmptyRouteTable()
-	p.routes.Store(routes)
+	p.storeRoutesLocked(routes)
 	p.revokeUnauthorizedCarriers(routes)
 	current := p.currentRendr()
 	p.revokeRuntimeCarriers(current)
@@ -1209,19 +1431,24 @@ func (p *Plane) failStopRoutes(ctx context.Context) error {
 		current.BeginClose()
 	}
 	p.applyMu.Unlock()
-	return closeRendrRuntimeForRevocation(ctx, current)
+	return errors.Join(closeRendrRuntimeForRevocation(ctx, current), p.waitNativeRetirements(ctx))
 }
 
 func (p *Plane) failStopRevocationApply(revision int64, cause error) error {
 	p.failStopped = true
 	recoveryCtx, cancel := context.WithTimeout(context.Background(), applyRecoveryTimeout)
 	defer cancel()
+	if errors.Is(cause, ErrNativeRevocationIncomplete) || errors.Is(cause, ErrRouteRevocationIncomplete) {
+		// A failed join must not leave the newly published admission live or
+		// restore the revoked lifetime through an inbound rollback.
+		cause = errors.Join(cause, p.failStopRoutes(recoveryCtx))
+	}
 	inboundErr := p.xray.ReplaceInbounds(recoveryCtx, nil)
 	if inboundErr != nil {
 		inboundErr = fmt.Errorf("dataplane: fail-stop managed Xray inbounds: %w", inboundErr)
 	}
 	errorCode := "runtime.authorization_update_fail_stopped"
-	if errors.Is(cause, ErrRendrRevocationIncomplete) || inboundErr != nil {
+	if errors.Is(cause, ErrRendrRevocationIncomplete) || errors.Is(cause, ErrNativeRevocationIncomplete) || errors.Is(cause, ErrRouteRevocationIncomplete) || inboundErr != nil {
 		errorCode = "runtime.fail_stop_incomplete"
 	}
 	failure := publicerr.Wrap(errorCode, cause)
@@ -1353,7 +1580,7 @@ func (p *Plane) observeRuntime() {
 	p.status.Listeners = listenerStatuses(p.listeners, p.requiredListeners, managedTags, routes)
 	p.status.EgressAuthorizationRevision = authorizationRevision
 	p.status.EgressAuthorizationDigest = authorization.digest
-	p.status.EgressAuthorizationSources = len(authorization.policies)
+	p.status.EgressAuthorizationSources = authorization.sourceCount
 	if retirementErr != nil && p.status.State == "running" {
 		p.status.State = "degraded"
 		p.status.LastErrorCode = "runtime.rendr_retirement_failed"
@@ -1422,10 +1649,14 @@ func (p *Plane) commitApplied(compiled *xrayconfig.Compiled, revision int64, dig
 		p.lifecycleMu.RUnlock()
 		return net.ErrClosed
 	}
+	previous := p.current
 	p.current = compiled
 	p.failStopped = false
 	p.setApplied(revision, digest, compiled.Listeners, compiled.RequiredListeners)
 	p.lifecycleMu.RUnlock()
+	if previous != nil && previous.Policy != nil && previous.Policy != compiled.Policy {
+		_ = previous.Policy.Close(context.Background())
+	}
 	for _, generation := range p.xray.Status().Draining {
 		if generation.CleanupError != "" {
 			return p.setFailed(revision, publicerr.Errorf(
@@ -1506,15 +1737,44 @@ func routesFrom(
 	egressAuthorization *egressAuthorizationSnapshot,
 ) *routeTable {
 	routes := &routeTable{
+		userPolicies:                compiled.Users,
+		nodeSecurity:                compiled.NodeSecurity,
+		managed:                     make(map[string]managedUserInbound),
+		choices:                     make(map[string]xrayconfig.DirectRouteBinding),
+		policy:                      compiled.Policy,
+		intents:                     make(map[string]xrayconfig.DirectRouteBinding),
+		intentInbounds:              make(map[string]*core.InboundHandlerConfig),
+		nativeInbounds:              make(map[string]*core.InboundHandlerConfig),
 		users:                       make(map[string]string),
 		carrierPeers:                make(map[string]string, len(compiled.CarrierPeers)),
+		kinds:                       make(map[string]xrayconfig.RouteKind, len(compiled.Routes)),
 		egressAuthorization:         egressAuthorization,
 		egressAuthorizationRevision: egressAuthorization.sourceRevision,
 	}
+	for _, inbound := range compiled.Inbounds {
+		if inbound != nil && compiled.Routes[inbound.Tag].RouteIntentID != "" {
+			routes.intentInbounds[inbound.Tag] = proto.Clone(inbound).(*core.InboundHandlerConfig)
+		}
+		if inbound != nil && compiled.Routes[inbound.Tag].Kind == xrayconfig.RouteNativeDirect {
+			routes.nativeInbounds[inbound.Tag] = proto.Clone(inbound).(*core.InboundHandlerConfig)
+		}
+	}
 	for tag, route := range compiled.Routes {
-		if route.Kind == xrayconfig.RouteUser {
+		if route.Kind == xrayconfig.RouteManagedUser {
+			routes.managed[tag] = managedUserInbound{ID: compiled.InboundIDs[tag], Required: route.ManagedUsers, Principals: maps.Clone(compiled.ManagedPrincipals[tag]), DefaultRoute: route.RouteIntentID, DefaultPeer: route.PeerTag, UserPolicies: compiled.Users}
+		}
+		if binding, ok := compiled.RouteIntents[route.RouteIntentID]; ok {
+			binding.Networks = append([]string(nil), binding.Networks...)
+			routes.intents[tag] = binding
+		}
+		routes.kinds[tag] = route.Kind
+		if route.Kind == xrayconfig.RouteUser || route.Kind == xrayconfig.RouteNativePeer {
 			routes.users[tag] = route.PeerTag
 		}
+	}
+	for id, binding := range compiled.RouteIntents {
+		binding.Networks = append([]string(nil), binding.Networks...)
+		routes.choices[id] = binding
 	}
 	for accountHandle, peerNodeID := range compiled.CarrierPeers {
 		routes.carrierPeers[accountHandle] = peerNodeID
@@ -1526,6 +1786,7 @@ func newEmptyRouteTable() *routeTable {
 	return &routeTable{
 		users:                       map[string]string{},
 		carrierPeers:                map[string]string{},
+		kinds:                       map[string]xrayconfig.RouteKind{},
 		egressAuthorization:         newDenyEgressAuthorization(-1),
 		egressAuthorizationRevision: -1,
 	}
@@ -1546,6 +1807,9 @@ func (p *Plane) activeEgressAuthorization() *egressAuthorizationSnapshot {
 }
 
 func carrierRevocationRequired(previous, next *routeTable) bool {
+	if securePolicyChanged(previous, next) {
+		return true
+	}
 	if previous == nil || len(previous.carrierPeers) == 0 {
 		return false
 	}
@@ -1608,9 +1872,9 @@ func listenerStatuses(
 			state = "unexpected"
 		case !requiredHere:
 			state = "unavailable"
-		case tag == xrayconfig.UserSOCKSTag && (routes == nil || routes.users[tag] == ""):
+		case routes != nil && (routes.kinds[tag] == xrayconfig.RouteUser || routes.kinds[tag] == xrayconfig.RouteNativePeer) && routes.users[tag] == "":
 			state = "unavailable"
-		case tag == xrayconfig.NodeVLESSTag && (routes == nil || len(routes.carrierPeers) == 0):
+		case isCarrierRoute(routes, tag) && !hasCarrierForTag(routes, tag):
 			state = "unavailable"
 		case active[tag]:
 			state = "bound"
@@ -1622,19 +1886,25 @@ func listenerStatuses(
 
 type carrierAuthorization struct {
 	accountHandle string
+	inboundTag    string
 	peerNodeID    string
 	runtime       rendrRuntime
 }
 
 func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, conn net.Conn) error {
-	if p == nil || conn == nil || request.InboundTag != xrayconfig.NodeVLESSTag || request.AuthenticatedUser == "" {
+	if p == nil || conn == nil || request.AuthenticatedUser == "" {
 		return errors.New("dataplane: carrier principal is not authorized")
 	}
 	p.applyMu.RLock()
+	if p.xray != nil {
+		if logical, ok := p.xray.ResolveInboundInstanceTag(request.InboundTag); ok {
+			request.InboundTag = logical
+		}
+	}
 	routes := p.routes.Load()
 	peerNodeID := ""
-	if routes != nil {
-		peerNodeID = routes.carrierPeers[request.AuthenticatedUser]
+	if isCarrierRoute(routes, request.InboundTag) {
+		peerNodeID = routes.carrierPeers[xrayconfig.CarrierAccountKey(request.InboundTag, request.AuthenticatedUser)]
 	}
 	if peerNodeID == "" {
 		p.applyMu.RUnlock()
@@ -1644,6 +1914,14 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 	p.lifecycleMu.RLock()
 	runtime := p.rendr
 	closing := p.closing
+	bound, finishIngress, secureAccept, required, bindErr := p.bindSecureIngressLocked(ctx, routes, request.InboundTag, request.AuthenticatedUser, peerNodeID, runtime)
+	if bindErr != nil {
+		p.lifecycleMu.RUnlock()
+		p.applyMu.RUnlock()
+		return bindErr
+	}
+	ctx = bound
+	defer finishIngress()
 	p.carrierMu.Lock()
 	if len(p.activeCarriers) >= rendradapter.MaxAcceptedSessions || p.carrierCounts[peerNodeID] >= maxActiveCarriersPerPeer {
 		p.carrierMu.Unlock()
@@ -1659,6 +1937,7 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 	}
 	p.activeCarriers[tracked] = carrierAuthorization{
 		accountHandle: request.AuthenticatedUser, peerNodeID: peerNodeID, runtime: runtime,
+		inboundTag: request.InboundTag,
 	}
 	p.carrierCounts[peerNodeID]++
 	p.carrierMu.Unlock()
@@ -1678,6 +1957,9 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 		ClaimedPeerNodeID: peerNodeID,
 		InboundTag:        request.InboundTag,
 		PrincipalHandle:   request.AuthenticatedUser,
+	}
+	if required {
+		return secureAccept(tracked)
 	}
 	if err := runtime.InjectCarrier(ctx, claim, tracked); err != nil {
 		_ = tracked.Close()
@@ -1721,7 +2003,11 @@ func (p *Plane) revokeCarriers(shouldRevoke func(carrierAuthorization) bool) {
 
 func (p *Plane) revokeUnauthorizedCarriers(routes *routeTable) {
 	p.revokeCarriers(func(authorization carrierAuthorization) bool {
-		peerNodeID, allowed := routes.carrierPeers[authorization.accountHandle]
+		tag := authorization.inboundTag
+		if tag == "" {
+			tag = xrayconfig.NodeVLESSTag
+		}
+		peerNodeID, allowed := routes.carrierPeers[xrayconfig.CarrierAccountKey(tag, authorization.accountHandle)]
 		return !allowed || peerNodeID != authorization.peerNodeID
 	})
 }

@@ -28,8 +28,12 @@ func localPeerEgress(g globals, args []string, out io.Writer) error {
 			"node_egress_grants": cfg.NodeEgressGrants,
 		})
 	case "show":
-		if len(args) != 2 {
+		if len(args) < 2 {
 			return commandError{"cli.argument_required", fmt.Errorf("peer reference is required")}
+		}
+		network, err := parseEgressNetwork(args[2:], "tcp")
+		if err != nil {
+			return err
 		}
 		cfg, err := loadConfig(g)
 		if err != nil {
@@ -39,7 +43,7 @@ func localPeerEgress(g globals, args []string, out io.Writer) error {
 		if !ok {
 			return commandError{"config.peer_unknown", fmt.Errorf("%s", args[1])}
 		}
-		grant, ok := cfg.NodeEgressGrants[peer.NodeID]
+		grant, ok := configstore.LookupNodeEgressGrant(cfg.NodeEgressGrants, peer.NodeID, network)
 		if !ok {
 			return commandError{"config.node_egress_grant_unknown", fmt.Errorf("%s", peer.NodeID)}
 		}
@@ -82,35 +86,73 @@ func localPeerEgress(g globals, args []string, out io.Writer) error {
 				DenyCIDRs:         splitCSV(*denyCIDRs),
 				AllowPorts:        ports,
 			}
-			cfg.NodeEgressGrants[peer.NodeID] = grant
+			if err := configstore.PutNodeEgressGrant(cfg.NodeEgressGrants, grant); err != nil {
+				return nil, err
+			}
 			return map[string]any{
 				"target_local_node_id": cfg.Node.NodeID,
 				"node_egress_grant":    grant,
 			}, nil
 		})
 	case "revoke":
-		if len(args) != 2 {
+		if len(args) < 2 {
 			return commandError{"cli.argument_required", fmt.Errorf("peer reference is required")}
 		}
 		peerRef := args[1]
+		network, err := parseEgressNetwork(args[2:], "")
+		if err != nil {
+			return err
+		}
 		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
 			peer, _, ok := configstore.FindPeer(cfg.Peers, peerRef)
 			if !ok {
 				return nil, commandError{"config.peer_unknown", fmt.Errorf("%s", peerRef)}
 			}
-			if _, ok := cfg.NodeEgressGrants[peer.NodeID]; !ok {
+			revoked, err := configstore.RevokeNodeEgressGrants(cfg.NodeEgressGrants, peer.NodeID, network)
+			if err != nil {
+				return nil, err
+			}
+			if revoked == 0 {
 				return nil, commandError{"config.node_egress_grant_unknown", fmt.Errorf("%s", peer.NodeID)}
 			}
-			delete(cfg.NodeEgressGrants, peer.NodeID)
-			return map[string]any{
+			result := map[string]any{
 				"target_local_node_id":      cfg.Node.NodeID,
 				"source_node_id":            peer.NodeID,
 				"node_egress_grant_revoked": true,
-			}, nil
+			}
+			if network != "" {
+				result["network"] = network
+			}
+			return result, nil
 		})
 	default:
 		return commandError{"cli.unknown_command", fmt.Errorf("peer egress %s", strings.Join(args, " "))}
 	}
+}
+
+func parseEgressNetwork(args []string, defaultNetwork string) (string, error) {
+	flags := flag.NewFlagSet("peer egress network", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	network := flags.String("network", defaultNetwork, "")
+	if err := flags.Parse(args); err != nil {
+		return "", err
+	}
+	if flags.NArg() != 0 {
+		return "", commandError{"cli.argument_unexpected", fmt.Errorf("unexpected peer egress arguments")}
+	}
+	explicit := false
+	flags.Visit(func(flag *flag.Flag) {
+		if flag.Name == "network" {
+			explicit = true
+		}
+	})
+	if *network == "" && !explicit {
+		return "", nil
+	}
+	if _, err := configstore.NodeEgressGrantKey("network-validation", *network); err != nil {
+		return "", err
+	}
+	return *network, nil
 }
 
 func parseEgressPortRanges(expression string) ([]configstore.EgressPortRange, error) {

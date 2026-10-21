@@ -1837,7 +1837,7 @@ func TestValidateRejectsInvalidNodeEgressGrant(t *testing.T) {
 			want: "config.node_egress_grant_network_invalid",
 			mutate: func(cfg *Config) {
 				grant := cfg.NodeEgressGrants["node-a"]
-				grant.Network = "udp"
+				grant.Network = "icmp"
 				cfg.NodeEgressGrants["node-a"] = grant
 			},
 		},

@@ -68,6 +68,8 @@ import type { MutationResponse } from '../api/types';
 import { describeFailure, type FailureView } from '../api/errors';
 import { useControl } from '../state/store';
 import { FailureNotice } from './FailureNotice';
+import { ChangeSummary } from './ChangeSummary';
+import { safeMutationPayload } from './mutationPreview';
 
 export interface MutationSpec {
   /** Typed backend operation used unchanged for the dry run and apply. */
@@ -83,19 +85,15 @@ export interface MutationSpec {
   /** Uses the destructive button treatment. */
   destructive?: boolean;
   /**
-   * Renders the daemon's dry-run payload as prose.
-   *
-   * Worth supplying: the raw payload is a `would_set` object, and an operator
-   * reading "peer fra will be disabled" is better served than one reading
-   * `{"name":"fra","enabled":false}`. The raw form stays available underneath
-   * either way — this replaces the summary, never the evidence.
+   * Optional resource-specific comparison using the daemon's dry-run result.
+   * Otherwise ChangeSummary renders the operation's typed public fields.
    */
   summarise?: (payload: unknown) => React.ReactNode;
 }
 
 export interface MutationDialogProps {
   spec: MutationSpec | null;
-  onClose: () => void;
+  onClose: (outcome?: 'applied' | 'unknown' | 'not_applied') => void;
   /** Fired once the write has actually landed. */
   onApplied?: (result: unknown) => void;
 }
@@ -312,11 +310,14 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
   const ready = phase === 'ready' && checkedOperation;
   const stale = ready && checkedAt !== revision;
   const replayableUnknown = phase === 'unknown' && applyOperationKey.current === operationKey;
+  const safePreview = spec ? safeMutationPayload(spec.operation, preview) : null;
+  const safeResult = spec ? safeMutationPayload(spec.operation, result) : null;
+  const close = () => onClose(phase === 'applied' || phase === 'unknown' ? phase : 'not_applied');
 
   return (
     <Dialog
       open={spec !== null}
-      onOpenChange={(open) => !open && onClose()}
+      onOpenChange={(open) => !open && close()}
       title={spec?.title ?? ''}
       description={spec?.description}
       size="md"
@@ -331,8 +332,8 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             width: '100%',
           }}
         >
-          <Button variant="subtle" onClick={onClose} disabled={busy}>
-            {phase === 'applied' ? 'Close' : 'Cancel'}
+          <Button variant="subtle" onClick={close} disabled={busy}>
+            {phase === 'applied' || phase === 'unknown' ? 'Close' : 'Cancel'}
           </Button>
 
           {/* Offered whenever the dry run's answer can no longer be trusted:
@@ -382,7 +383,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
           <Row gap="var(--stratum-space-6)" wrap={false}>
             <Spinner size="sm" />
             <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>
-              Checking what this would change…
+              Checking changes…
             </span>
           </Row>
         )}
@@ -393,20 +394,21 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
               * this step: a confirmation dialog that only restates the
               * operator's own click is theatre, while one that has checked can
               * say something they did not know. */}
-            <InlineMessage variant="success" role="none" icon={<IconCheck />}>
-              Checked against the current configuration. Nothing has changed yet.
-            </InlineMessage>
-
             {spec?.summarise ? (
               <div
                 style={{
-                  fontSize: 'var(--stratum-text-sm)',
+                  fontSize: 'var(--stratum-text-md)',
+                  color: 'var(--stratum-text)',
                   lineHeight: 'var(--stratum-leading-normal)',
                 }}
               >
-                {spec.summarise(preview)}
+                {spec.summarise(safePreview)}
               </div>
-            ) : null}
+            ) : spec ? <ChangeSummary operation={spec.operation} preview={safePreview} /> : null}
+
+            <InlineMessage variant="success" role="none" icon={<IconCheck />}>
+              Check passed at revision {checkedAt}.
+            </InlineMessage>
 
             {/* Subordinate, not the subject. The panel and the CLI are two ways
               * into the same daemon — neither is a skin over the other — so the
@@ -414,7 +416,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
               * the thing the operator is being asked to approve. */}
             <Disclosure size="sm" title="Request detail" meta={`revision ${checkedAt}`}>
               <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
-                <JsonViewer data={preview} initialDepth={2} maxHeight="12rem" />
+                <JsonViewer data={safePreview} initialDepth={2} maxHeight="12rem" />
               </div>
             </Disclosure>
           </div>
@@ -422,8 +424,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
 
         {stale && (
           <InlineMessage variant="warning">
-            The configuration moved to revision {revision} while this was open, so the check above
-            describes a state that no longer exists. Check again before applying.
+            Configuration changed to revision {revision}. Check again before applying.
           </InlineMessage>
         )}
 
@@ -436,20 +437,14 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             <Banner variant="warning" title="The outcome of this change is unknown">
               <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
                 <p style={{ margin: 0 }}>
-                  The request was sent and no answer came back. It may have been applied — the
-                  panel cannot tell from here, and will not guess.
+                  The daemon did not answer. The change may have been applied.
                 </p>
                 <p style={{ margin: 0 }}>
-                  It was composed against revision <Code>{applyRevision.current}</Code>. The
-                  configuration now reads <Code>{revision}</Code>
-                  {applyRevision.current !== null && revision > applyRevision.current
-                    ? ' — higher, so something was committed. If nothing else is writing, it was this.'
-                    : ' — unchanged, so as far as the configuration can tell, nothing was committed.'}
+                  Sent at revision <Code>{applyRevision.current}</Code>; current revision{' '}
+                  <Code>{revision}</Code>. The revision alone cannot confirm this request's outcome.
                 </p>
                 <p style={{ margin: 0 }}>
-                  Asking again keeps the original request and revision. The current daemon may
-                  replay its recorded outcome; if it restarted, revision checks prevent a write
-                  that already landed from running again.
+                  Ask again to retrieve the outcome using the same request and revision.
                 </p>
               </div>
             </Banner>
@@ -470,7 +465,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             )}
             {result ? (
               <Disclosure size="sm" title="What the daemon returned">
-                <JsonViewer data={result} initialDepth={2} maxHeight="12rem" />
+                <JsonViewer data={safeResult} initialDepth={2} maxHeight="12rem" />
               </Disclosure>
             ) : null}
           </div>

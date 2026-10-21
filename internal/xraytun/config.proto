@@ -1,0 +1,6 @@
+syntax = "proto3";
+package xtier.xraytun;
+option go_package = "github.com/FrankoonG/x-tier/internal/xraytun";
+message Config {
+  bytes device = 1;
+}

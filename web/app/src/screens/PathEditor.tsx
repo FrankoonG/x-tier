@@ -310,7 +310,7 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
       header={
         <PageHeader
           title="Edit intent"
-          description="Compose a group of paths and read the plan it produces. Nothing here is saved."
+          description="Compose and compare paths to the same destination."
           meta={
             <Badge variant="neutral" size="sm">
               plan only
@@ -345,9 +345,8 @@ export function PathEditor({ query, onLeave }: { query: string; onLeave: () => v
         />
       }
     >
-      <Banner variant="info" title="The draft lives in the address bar">
-        The control plane has no place to store a path — <code>path</code> only compiles. Copy the
-        link to keep this draft or hand it to someone else.
+      <Banner variant="info" size="sm" title="Unsaved route plan">
+        Copy the link to keep this draft. Compiling does not change active routes.
       </Banner>
 
       {/* -- The document ---------------------------------------------- */}

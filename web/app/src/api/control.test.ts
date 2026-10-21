@@ -12,6 +12,7 @@ import {
   formatCommand,
   getDaemonStatus,
   getInbounds,
+  getInboundProtocols,
   getJournal,
   getLocalStatus,
   getNodeEgressGrants,
@@ -571,6 +572,55 @@ test('a typed CSRF refusal clears authority and never replays a mutation', async
   }
 });
 
+test('native credentials stay in request bodies while public aliases remain readable', async () => {
+  const secret = 'native-password-not-for-diagnostics';
+  const uuid = '427f1aa8-362b-4b02-a1f1-431f766bacb7';
+  const operation = mutations.inboundCreate({ id: 'office-socks', name: 'office', protocol: 'socks', purpose: 'user',
+    native: { settings: { auth: 'password', accounts: [{ user: 'office', pass: secret }], clients: [{ id: uuid, email: 'office' }] } } });
+  assert.deepEqual(operation.cliEquivalent.slice(-2), ['--native-file', '<protected-file>']);
+  assert.equal(operation.cliEquivalent.includes(secret), false);
+  assert.equal(operation.secretValues?.includes('office'), false);
+  assert.equal(operation.secretValues?.includes('password'), false, 'SOCKS authentication mode is public metadata');
+  const hysteria = mutations.inboundCreate({ id: 'hysteria', protocol: 'hysteria', purpose: 'user',
+    native: { settings: { users: [{ auth: 'password' }] } } });
+  assert.equal(hysteria.secretValues?.includes('password'), true, 'Hysteria auth contains a real credential');
+  const original = globalThis.fetch;
+  resetControlSession(); clearJournal();
+  let body = '';
+  globalThis.fetch = async (_input, init) => {
+    body = String(init?.body);
+    return Response.json({ api_version: 1, ok: false, error_code: 'config.inbound_native_invalid',
+      message: 'office rejected ' + secret + ' ' + uuid, applied: false, outcome: 'not_applied' }, { status: 400 });
+  };
+  try {
+    await assert.rejects(executeMutation(operation, { revision: 3 }), (error: unknown) =>
+      error instanceof CommandFailure && error.detail.includes('office') && !error.detail.includes(secret) && !error.detail.includes(uuid));
+    assert.equal(JSON.parse(body).native.settings.accounts[0].pass, secret);
+    assert.equal(JSON.stringify(getJournal()).includes(secret), false);
+    assert.equal(JSON.stringify(getJournal()).includes(uuid), false);
+    assert.equal(JSON.stringify(getJournal()).includes('office-socks'), true);
+  } finally { globalThis.fetch = original; }
+});
+
+test('inbound reads expose identities and presence flags without native settings', async () => {
+  const original = globalThis.fetch;
+  resetControlSession();
+  const row = { id: 'office-socks', name: 'Office', protocol: 'socks', purpose: 'user', listen: '127.0.0.1:1080', enabled: true,
+    runtime_tag: 'xtier-inbound/user/office-socks', native: { settings_configured: true, stream_settings_configured: false, sniffing_configured: false,
+      settings: { accounts: [{ pass: 'unexpected-server-secret' }] } }, unexpected_secret: 'unexpected-server-secret' };
+  globalThis.fetch = async () => Response.json({ api_version: 1, ok: true, revision: 3, inbounds: [row] });
+  try {
+    for (const read of [getInbounds, getLocalStatus]) {
+      const result = await read();
+      assert.equal(result.inbounds?.[0]?.id, 'office-socks');
+      assert.deepEqual(result.inbounds?.[0]?.native, { settings_configured: true, stream_settings_configured: false, sniffing_configured: false });
+      assert.equal(JSON.stringify(result.inbounds).includes('unexpected-server-secret'), false);
+    }
+    globalThis.fetch = async () => Response.json({ api_version: 1, ok: true, revision: 3, inbounds: [{ ...row, native: { settings: {} } }] });
+    await assert.rejects(getInbounds(), TransportFailure);
+  } finally { globalThis.fetch = original; }
+});
+
 test('malformed or uncertain CSRF refusals are never retried', async () => {
   const refusals: Record<string, unknown>[] = [
     { error_code: 'webbridge.csrf_invalid' },
@@ -859,12 +909,19 @@ const mappings: MappingCase[] = [
   { name: 'peers read', path: '/v1/domain/peers', method: 'GET', mutating: false, invoke: () => getPeers() },
   { name: 'node egress grants read', path: '/v1/domain/node-egress-grants', method: 'GET', mutating: false, invoke: () => getNodeEgressGrants() },
   { name: 'inbounds read', path: '/v1/domain/inbounds', method: 'GET', mutating: false, invoke: () => getInbounds() },
+  { name: 'inbound protocols', path: '/v1/domain/inbound-protocols', method: 'GET', mutating: false, invoke: () => getInboundProtocols() },
   { name: 'profiles read', path: '/v1/domain/xray-profiles', method: 'GET', mutating: false, invoke: () => getXrayProfiles() },
   mutationCase('identity init', '/v1/domain/identity/init', 'POST', mutations.identityInit('A'), { name: 'A' }),
   mutationCase('identity rename', '/v1/domain/identity', 'PATCH', mutations.identityRename('A'), { name: 'A' }),
   mutationCase('settings update', '/v1/domain/settings', 'PATCH', mutations.settingsUpdate({ max_fetch_fan_out: 12 }), { settings: { max_fetch_fan_out: 12 } }),
   mutationCase('inbound put', '/v1/domain/inbounds', 'PUT', mutations.inboundPut({ kind: 'socks', listen: '127.0.0.1:1080', xrayProfileId: 'socks', exitPeer: 'B' }), { kind: 'socks', listen: '127.0.0.1:1080', xray_profile_id: 'socks', exit_peer: 'B' }),
-  mutationCase('inbound state', '/v1/domain/inbounds/state', 'PATCH', mutations.inboundState('socks', false, 'maintenance'), { kind: 'socks', enabled: false, reason: 'maintenance' }),
+  mutationCase('TLS inbound put', '/v1/domain/inbounds', 'PUT', mutations.inboundPut({ kind: 'node-vless', listen: '10.130.40.32:443', certificateId: 'server-tls' }), { kind: 'node-vless', listen: '10.130.40.32:443', certificate_id: 'server-tls' }),
+  mutationCase('explicit plaintext inbound put', '/v1/domain/inbounds', 'PUT', mutations.inboundPut({ kind: 'node-vless', certificateId: '' }), { kind: 'node-vless', certificate_id: '' }),
+  mutationCase('inbound state', '/v1/domain/inbounds/state', 'PATCH', mutations.inboundState('socks-office', false, 'maintenance'), { id: 'socks-office', enabled: false, reason: 'maintenance' }),
+  mutationCase('inbound create', '/v1/domain/inbounds', 'POST', mutations.inboundCreate({ id: 'socks-office', name: 'Office', protocol: 'socks', purpose: 'user', listen: '127.0.0.1:1080', native: { settings: { auth: 'noauth' } } }), { id: 'socks-office', name: 'Office', protocol: 'socks', purpose: 'user', listen: '127.0.0.1:1080', native: { settings: { auth: 'noauth' } } }),
+  mutationCase('inbound metadata update', '/v1/domain/inbounds', 'PATCH', mutations.inboundUpdate({ id: 'socks-office', name: 'Renamed' }), { id: 'socks-office', name: 'Renamed' }),
+  mutationCase('inbound explicit empty block', '/v1/domain/inbounds', 'PATCH', mutations.inboundUpdate({ id: 'socks-office', native: { sniffing: {} } }), { id: 'socks-office', native: { sniffing: {} } }),
+  mutationCase('inbound remove', '/v1/domain/inbounds', 'DELETE', mutations.inboundRemove('socks-office'), { id: 'socks-office' }),
   mutationCase('peer add', '/v1/domain/peers', 'POST', mutations.peerCreate({ name: 'B', nodeId: 'node-b', addr: '10.0.0.2:443', direction: 'outbound', xrayProfileId: 'vless', nestedEnabled: true }), { name: 'B', node_id: 'node-b', addr: '10.0.0.2:443', direction: 'outbound', xray_profile_id: 'vless', nested_enabled: true }),
   mutationCase('peer patch', '/v1/domain/peers', 'PATCH', mutations.peerUpdate('B', { direction: 'outbound', nestedEnabled: false, addr: '10.0.0.3:443', revokeNodeEgressGrant: true }), { name: 'B', patch: { direction: 'outbound', nested_enabled: false, addr: '10.0.0.3:443', revoke_node_egress_grant: true } }),
   mutationCase('peer state', '/v1/domain/peers/state', 'PATCH', mutations.peerState('B', true), { name: 'B', enabled: true, reason: '' }),
@@ -880,6 +937,7 @@ const mappings: MappingCase[] = [
   }),
   mutationCase('node egress grant revoke', '/v1/domain/node-egress-grants', 'DELETE', mutations.nodeEgressGrantRevoke('B', 'node-b'), { source_node_id: 'node-b' }),
   mutationCase('profile put', '/v1/domain/xray-profiles', 'PUT', mutations.xrayProfilePut({ id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'none', allowInsecurePlaintext: true }), { id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'none', allow_insecure_plaintext: true }),
+  mutationCase('TLS profile put', '/v1/domain/xray-profiles', 'PUT', mutations.xrayProfilePut({ id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'tls', serverName: 'node.example.com', caCertificateId: 'node-trust' }), { id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'tls', allow_insecure_plaintext: false, server_name: 'node.example.com', ca_certificate_id: 'node-trust' }),
   mutationCase('profile remove', '/v1/domain/xray-profiles', 'DELETE', mutations.xrayProfileRemove('vless'), { id: 'vless' }),
   { name: 'profile validate', path: '/v1/domain/xray-profiles/validate', method: 'POST', expected: { api_version: 1, id: 'vless' }, mutating: false, invoke: () => validateXrayProfile('vless') },
   { name: 'path compile', path: '/v1/domain/paths/compile', method: 'POST', expected: { api_version: 1, expression: 'node-b', strategy: 'race', endpoint_kind: 'egress' }, mutating: false, invoke: () => compilePath('node-b', 'race', 'egress') },
@@ -906,6 +964,10 @@ test('all screen operations call versioned domain routes without a CLI transport
           if (mapping.name === 'daemon status') {
             return Response.json(validDaemonStatus());
           }
+          if (mapping.name === 'inbound protocols') return Response.json({ api_version: 1, ok: true, protocols: [
+            { name: 'socks', label: 'SOCKS', listen_required: true, default_settings: { auth: 'password', accounts: [] } },
+          ] });
+          if (mapping.name === 'inbounds read' || mapping.name === 'local status') return Response.json({ api_version: 1, ok: true, revision: 9, inbounds: null });
           if (mapping.name === 'node egress grants read') {
             return Response.json({
               api_version: 1,

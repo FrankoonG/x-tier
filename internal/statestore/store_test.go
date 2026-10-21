@@ -56,6 +56,21 @@ func TestObjectNamesPreserveEnumerationAndMapToOwnedFiles(t *testing.T) {
 		{ConfigRevisionHighWater, 8, "config-revision-high-water.v1.json"},
 		{RejectedConfig, 9, "rejected-config.json"},
 		{PreMigrationConfig, 10, "pre-migration-config.json"},
+		{WebAccount, 11, "web-account.v1.json"},
+		{WebAccountEnrollment, 12, "web-account-enrolled.v1"},
+		{TLSCertificates, 13, "tls-certificates.v1.json"},
+		{TLSEnrollment, 14, "tls-enrolled.v1"},
+		{BookInventory, 15, "books-inventory.v1.json"},
+		{BookInventoryFence, 16, "books-fence.v1.json"},
+		{BookEnrollment, 17, "books-enrollment.v1.json"},
+		{BookPending, 18, "books-pending.v1.json"},
+		{UserUsage, 19, "user-usage.v1.json"},
+		{UserUsageFence, 20, "user-usage-fence.v1.json"},
+		{UserUsageEnrollment, 21, "user-usage-enrollment.v1.json"},
+		{UserUsagePending, 22, "user-usage-pending.v1.json"},
+		{GeodataBlob, 23, "geodata-blobs.v1.json"},
+		{ConnectivityJournal, 24, "connectivity-leases.v1.json"},
+		{ConnectivityEnrollment, 25, "connectivity-enrollment.v1"},
 	}
 	for _, test := range tests {
 		if test.object != test.value {
@@ -73,7 +88,7 @@ func TestObjectNamesPreserveEnumerationAndMapToOwnedFiles(t *testing.T) {
 	if _, err := objectName(0); err == nil {
 		t.Fatal("objectName accepted zero Object")
 	}
-	if _, err := objectName(PreMigrationConfig + 1); err == nil {
+	if _, err := objectName(ConnectivityEnrollment + 1); err == nil {
 		t.Fatal("objectName accepted Object after the known enumeration")
 	}
 }

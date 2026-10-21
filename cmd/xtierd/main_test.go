@@ -76,13 +76,13 @@ func TestRunRequiresConfigPath(t *testing.T) {
 	}
 }
 
-func TestRunRequiresWebAddressForPrivateHTTPOptIn(t *testing.T) {
+func TestRunRejectsPrivateHTTPOptIn(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{
 		"--config", filepath.Join(t.TempDir(), "xtier.json"),
 		"--web-insecure-private-network",
 	}, &stdout, &stderr)
-	if code != 2 || !strings.Contains(stderr.String(), "--web-insecure-private-network requires --web") {
+	if code != 2 || !strings.Contains(stderr.String(), "--web-insecure-private-network is no longer supported") {
 		t.Fatalf("code=%d stderr=%s", code, stderr.String())
 	}
 }

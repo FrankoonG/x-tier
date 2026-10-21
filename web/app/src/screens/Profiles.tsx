@@ -7,20 +7,21 @@ import {
   CardBody,
   CardHeader,
   Code,
+  Combobox,
+  Drawer,
   EmptyState,
   Field,
   FormActions,
   IconCheck,
-  IconClose,
   IconPlus,
   IconRefresh,
   IconTrash,
   InlineMessage,
   Input,
   PageHeader,
+  PasswordInput,
   Row,
   Screen,
-  ScrollArea,
   SegmentedControl,
   Table,
   Tag,
@@ -38,7 +39,9 @@ import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
+import { isVersionedReadCurrent } from '../state/versionedRead';
 import { discardProfileDraft, type ProfileKind } from './profileDraft';
+import { getCertificates, type CertificateInventory } from '../api/certificates';
 
 type SupportedKind = ProfileKind;
 
@@ -58,22 +61,19 @@ const SUPPORT: Record<
     label: string;
     role: string;
     transport: string;
-    security: string;
     variant: BadgeVariant;
   }
 > = {
   vless: {
     label: 'VLESS',
-    role: 'Private node interconnect',
+    role: 'Node interconnect',
     transport: 'TCP',
-    security: 'Plaintext; private networks only',
     variant: 'warning',
   },
   socks: {
     label: 'SOCKS5',
     role: 'Authenticated client proxy',
-    transport: 'CONNECT / TCP',
-    security: 'Username and password',
+    transport: 'TCP CONNECT',
     variant: 'info',
   },
 };
@@ -81,15 +81,19 @@ const SUPPORT: Record<
 const isSupported = (kind: string): kind is SupportedKind => kind === 'vless' || kind === 'socks';
 
 export function Profiles() {
-  const { revision, epoch, refresh } = useControl();
+  const { revision, revisionRead, epoch, refresh } = useControl();
   const read = useDomainRead<XrayProfilesResponse>(
     'xray-profiles', getXrayProfiles, [revision, epoch],
   );
   const mutation = useMutationDialog();
+  const certificates = useDomainRead<CertificateInventory>('certificates', getCertificates, [epoch]);
 
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState(discardProfileDraft);
   const { kind, id, username, credential, submitted } = draft;
+  const [security, setSecurity] = useState<'tls' | 'none'>('tls');
+  const [serverName, setServerName] = useState('');
+  const [trustCertificate, setTrustCertificate] = useState('');
   const [validatingID, setValidatingID] = useState<string | null>(null);
   const [validated, setValidated] = useState<Record<string, ValidationReading>>({});
   const [validationFailure, setValidationFailure] = useState<FailureView | null>(null);
@@ -118,20 +122,18 @@ export function Profiles() {
     ? 'A credential is required.'
     : null;
   const formReady = Boolean(
-    trimmedID && trimmedCredential && (kind === 'vless' || trimmedUsername),
+    trimmedID && trimmedCredential && (kind === 'vless' || trimmedUsername)
+      && (kind !== 'vless' || security === 'none' || (serverName.trim()
+        && (!trustCertificate || (certificates.failure === null
+          && certificates.data?.certificates.some((cert) => cert.id === trustCertificate))))),
   );
   const replacing = Boolean(profiles?.some((profile) => profile.id === trimmedID));
+  const profilesCurrent = isVersionedReadCurrent(revisionRead, revision, read);
 
   const resetForm = () => {
     setCreating(false);
     setDraft(discardProfileDraft);
-  };
-
-  // Closing a preview means abandoning the whole draft. This clears both the
-  // controlled credential input state and the operation spec that captured it.
-  const discardPreview = () => {
-    mutation.close();
-    resetForm();
+    setSecurity('tls'); setServerName(''); setTrustCertificate('');
   };
 
   const addOperation = () => mutations.xrayProfilePut(
@@ -141,8 +143,10 @@ export function Profiles() {
           kind: 'vless',
           credential: trimmedCredential,
           transport: 'tcp',
-          security: 'none',
-          allowInsecurePlaintext: true,
+          security,
+          allowInsecurePlaintext: security === 'none',
+          serverName: security === 'tls' ? serverName.trim() : undefined,
+          caCertificateId: security === 'tls' ? trustCertificate : undefined,
         }
       : {
           id: trimmedID,
@@ -179,11 +183,11 @@ export function Profiles() {
     {
       key: 'kind',
       header: 'Protocol',
-      width: 150,
+      width: 180,
       cell: (profile) =>
         isSupported(profile.kind) ? (
-          <Tag size="sm" variant={SUPPORT[profile.kind].variant}>
-            {SUPPORT[profile.kind].label}
+          <Tag size="sm" variant={profile.kind === 'vless' && profile.security === 'tls' ? 'info' : SUPPORT[profile.kind].variant}>
+            {SUPPORT[profile.kind].label} / {profile.security === 'tls' ? 'TLS' : 'TCP'}
           </Tag>
         ) : (
           <Tag size="sm" variant="danger" outline>
@@ -193,24 +197,9 @@ export function Profiles() {
     },
     {
       key: 'use',
-      header: 'Supported use',
-      width: 230,
+      header: 'Use',
       cell: (profile) =>
         isSupported(profile.kind) ? SUPPORT[profile.kind].role : 'Unsupported by this build',
-    },
-    {
-      key: 'transport',
-      header: 'Transport',
-      width: 150,
-      cell: (profile) =>
-        isSupported(profile.kind) ? SUPPORT[profile.kind].transport : 'Unavailable',
-    },
-    {
-      key: 'security',
-      header: 'Credential boundary',
-      width: 260,
-      cell: (profile) =>
-        isSupported(profile.kind) ? SUPPORT[profile.kind].security : 'Cannot be configured here',
     },
     {
       key: 'validation',
@@ -218,9 +207,9 @@ export function Profiles() {
       width: 150,
       cell: (profile) => {
         const reading = validated[profile.id];
-        return reading?.revision === revision ? (
+        return profilesCurrent && reading?.revision === revision ? (
           <Tag size="sm" variant="success" icon={<IconCheck />}>
-            rev {reading.revision}
+            Validated
           </Tag>
         ) : (
           <span style={{ color: 'var(--stratum-text-subtle)', fontSize: 'var(--stratum-text-xs)' }}>
@@ -242,7 +231,7 @@ export function Profiles() {
             variant="default"
             icon={<IconCheck />}
             loading={validatingID === profile.id}
-            disabled={validatingID !== null}
+            disabled={validatingID !== null || !profilesCurrent}
             onClick={() => void validate(profile)}
           >
             Validate
@@ -255,18 +244,19 @@ export function Profiles() {
                 iconOnly
                 icon={<IconTrash />}
                 aria-label={`Remove profile ${profile.id}`}
+                disabled={!profilesCurrent}
                 onClick={() =>
                   mutation.open({
                     operation: mutations.xrayProfileRemove(profile.id),
+                    expectedRevision: read.data!.revision,
                     title: `Remove ${profile.id}`,
                     description:
-                      'Deletes this transport profile. The daemon refuses removal while another configuration entry still references it.',
+                      'A profile still used by a peer or inbound cannot be removed.',
                     confirmLabel: 'Remove',
                     destructive: true,
                     summarise: () => (
                       <>
-                        Profile <Code>{profile.id}</Code> will be removed. This cannot be undone from
-                        the panel.
+                        Remove <Code>{profile.id}</Code>? This cannot be undone.
                       </>
                     ),
                   })
@@ -283,10 +273,11 @@ export function Profiles() {
 
   return (
     <Screen
+      fill
       header={
         <PageHeader
           title="Xray profiles"
-          description="Stored transport identities used by private node links and authenticated SOCKS5 clients."
+          description="Transport profiles for node links and client proxies."
           meta={
             profiles ? (
               <Badge variant="neutral" size="sm">
@@ -299,25 +290,22 @@ export function Profiles() {
             )
           }
           actions={
-            !creating ? (
-              <Button
-                size="sm"
-                variant="primary"
-                icon={<IconPlus />}
-                onClick={() => setCreating(true)}
-              >
-                Add profile
-              </Button>
-            ) : undefined
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<IconPlus />}
+              disabled={!profilesCurrent}
+              onClick={() => setCreating(true)}
+            >
+              Add profile
+            </Button>
           }
         />
       }
     >
-      <Banner variant="warning" size="sm" title="Two TCP-only profile types">
-        This build creates only private plaintext VLESS over TCP and authenticated SOCKS5 CONNECT
-        over TCP. It provides no TLS, REALITY, WebSocket, QUIC, UDP, unauthenticated SOCKS, or other
-        protocol options.
-      </Banner>
+      {profiles?.some((profile) => profile.kind === 'vless' && profile.security !== 'tls') && (
+        <Banner variant="warning" size="sm">Plaintext VLESS profiles are for private, protected networks only.</Banner>
+      )}
 
       {read.failure && (
         <FailureNotice
@@ -339,191 +327,216 @@ export function Profiles() {
 
       {validationFailure && <FailureNotice failure={validationFailure} />}
 
-      {creating && (
-        <Card variant="outlined">
-          <CardHeader
-            headingLevel={2}
-            title="Add an Xray profile"
-            description="The credential is sent only in the authenticated mutation and is never returned by the control API."
-            actions={
-              <Button
-                size="sm"
-                variant="ghost"
-                iconOnly
-                icon={<IconClose />}
-                aria-label="Stop adding a profile"
-                onClick={resetForm}
-              />
-            }
-          />
-          <CardBody>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                setDraft((current) => ({ ...current, submitted: true }));
-                if (!formReady) return;
-                mutation.open({
-                  operation: addOperation(),
-                  title: `${replacing ? 'Replace' : 'Add'} ${trimmedID}`,
-                  description: replacing
-                    ? 'A profile with this ID already exists. Applying replaces it with the selected supported profile shape.'
-                    : `Adds a ${SUPPORT[kind].label} profile to the stored configuration.`,
-                  confirmLabel: replacing ? 'Replace' : 'Add',
-                  destructive: replacing,
-                  summarise: () => (
-                    <>
-                      Profile <Code>{trimmedID}</Code> will use <Code>{SUPPORT[kind].label}</Code>{' '}
-                      with {SUPPORT[kind].transport}. The credential value is redacted from the
-                      dry-run result and every subsequent read.
-                    </>
-                  ),
-                });
-              }}
-              style={{ display: 'grid', gap: 'var(--stratum-space-8)', maxWidth: '48rem' }}
+      <Drawer
+        open={creating && mutation.spec === null}
+        onOpenChange={(open) => !open && resetForm()}
+        side="right"
+        size="md"
+        title="Add profile"
+        footer={
+          <FormActions align="end">
+            <Button type="button" variant="subtle" onClick={resetForm}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="xray-profile-form"
+              variant="primary"
+              disabled={!formReady || !profilesCurrent}
             >
-              <Field label="Profile type" required group>
-                <SegmentedControl
-                  label="Profile type"
-                  value={kind}
-                  onValueChange={(value) =>
-                    setDraft((current) => ({ ...current, kind: value as SupportedKind }))
-                  }
-                  items={[
-                    { value: 'vless', children: 'VLESS / TCP' },
-                    { value: 'socks', children: 'SOCKS5 CONNECT / TCP' },
-                  ]}
-                  fullWidth
-                />
-              </Field>
+              Review change
+            </Button>
+          </FormActions>
+        }
+      >
+        {creating && (
+          <form
+            id="xray-profile-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setDraft((current) => ({ ...current, submitted: true }));
+              if (!formReady || !profilesCurrent) return;
+              mutation.open({
+                operation: addOperation(),
+                expectedRevision: read.data!.revision,
+                title: `${replacing ? 'Replace' : 'Add'} ${trimmedID}`,
+                description: replacing
+                  ? 'This replaces the existing profile, including its credentials.'
+                  : undefined,
+                confirmLabel: replacing ? 'Replace' : 'Add',
+                destructive: replacing,
+                summarise: () => (
+                  <>
+                    Profile <Code>{trimmedID}</Code> will use <Code>{SUPPORT[kind].label}</Code>{' '}
+                    with {kind === 'vless' && security === 'tls' ? 'TLS over TCP' : SUPPORT[kind].transport}.
+                  </>
+                ),
+              });
+            }}
+            style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}
+          >
+            {!profilesCurrent && (
+              <InlineMessage variant="warning" size="sm">
+                Waiting for the latest profiles. Your draft is kept.
+              </InlineMessage>
+            )}
+            <Field label="Profile type" required group>
+              <SegmentedControl
+                label="Profile type"
+                value={kind}
+                onValueChange={(value) =>
+                  setDraft((current) => ({ ...current, kind: value as SupportedKind }))
+                }
+                items={[
+                  { value: 'vless', children: 'VLESS' },
+                  { value: 'socks', children: 'SOCKS5' },
+                ]}
+                fullWidth
+              />
+            </Field>
 
-              <Field
-                label="Profile ID"
-                required
-                error={idError}
-                description="The stable identifier referenced by peers and inbounds."
-              >
-                <Input
-                  value={id}
-                  onValueChange={(value) =>
-                    setDraft((current) => ({ ...current, id: value }))
-                  }
-                  placeholder="private-edge"
-                  invalid={Boolean(idError)}
-                  required
-                  fullWidth
-                />
-              </Field>
-
-              {kind === 'socks' && (
-                <Field
-                  label="SOCKS username"
-                  required
-                  error={usernameError}
-                  description="SOCKS profiles created here always require username/password authentication."
-                >
-                  <Input
-                    value={username}
-                    onValueChange={(value) =>
-                      setDraft((current) => ({ ...current, username: value }))
-                    }
-                    autoComplete="off"
-                    invalid={Boolean(usernameError)}
-                    required
-                    fullWidth
-                  />
+            {kind === 'vless' ? (
+              <>
+                <Field label="Security" group required>
+                  <SegmentedControl label="VLESS security" value={security} fullWidth
+                    onValueChange={(value) => setSecurity(value as 'tls' | 'none')}
+                    items={[{ value: 'tls', children: 'TLS' }, { value: 'none', children: 'Plaintext' }]} />
                 </Field>
-              )}
+                {security === 'tls' ? <>
+                  <Field label="Server name" required description="Must match the server certificate.">
+                    <Input value={serverName} onValueChange={setServerName} fullWidth placeholder="node.example.com" />
+                  </Field>
+                  <Field label="Trust certificate" description="Use the system trust store or a certificate from Certificates.">
+                    <Combobox fullWidth aria-label="Trust certificate" value={trustCertificate || '@system'}
+                      onChange={(value) => setTrustCertificate(value === '@system' ? '' : value ?? '')}
+                      options={[{ value: '@system', label: 'System trust store' }, ...(certificates.data?.certificates ?? []).map((cert) => ({
+                        value: cert.id, label: cert.name, description: cert.domains.join(', '),
+                      }))]} />
+                  </Field>
+                  {certificates.failure && <InlineMessage variant="warning">Certificates could not be read. <Button size="xs" variant="ghost" onClick={() => void certificates.reload()}>Try again</Button></InlineMessage>}
+                </> : <InlineMessage variant="warning" size="sm">Plaintext TCP for private, protected networks only.</InlineMessage>}
+              </>
+            ) : (
+              <InlineMessage variant="info" size="sm">
+                Authenticated SOCKS5 over TCP. UDP is not supported.
+              </InlineMessage>
+            )}
 
-              <Field
-                label={kind === 'vless' ? 'UUID credential' : 'SOCKS password'}
+            <Field
+              label="Profile ID"
+              required
+              error={idError}
+              description="Used to select this profile in peers and inbounds."
+            >
+              <Input
+                value={id}
+                onValueChange={(value) =>
+                  setDraft((current) => ({ ...current, id: value }))
+                }
+                placeholder="private-edge"
+                invalid={Boolean(idError)}
                 required
-                error={credentialError}
-                description="Submitted once to the daemon. Stored profile reads and dry-run responses never include this value."
+                fullWidth
+              />
+            </Field>
+
+            {kind === 'socks' && (
+              <Field
+                label="SOCKS username"
+                required
+                error={usernameError}
               >
                 <Input
-                  type="password"
-                  value={credential}
+                  value={username}
                   onValueChange={(value) =>
-                    setDraft((current) => ({ ...current, credential: value }))
+                    setDraft((current) => ({ ...current, username: value }))
                   }
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  invalid={Boolean(credentialError)}
+                  autoComplete="off"
+                  invalid={Boolean(usernameError)}
                   required
                   fullWidth
                 />
               </Field>
+            )}
 
-              {kind === 'vless' ? (
-                <InlineMessage variant="warning" size="xs">
-                  VLESS is fixed to TCP with security=none and the daemon's explicit insecure
-                  plaintext opt-in. Use it only on a private, protected network.
-                </InlineMessage>
-              ) : (
-                <InlineMessage variant="info" size="xs">
-                  SOCKS is fixed to authenticated SOCKS5 CONNECT over TCP. UDP ASSOCIATE and
-                  unauthenticated operation are not offered.
-                </InlineMessage>
-              )}
+            <Field
+              label={kind === 'vless' ? 'UUID credential' : 'SOCKS password'}
+              required
+              error={credentialError}
+              description="Saved credentials cannot be viewed again."
+            >
+              <PasswordInput
+                key={kind}
+                value={credential}
+                onValueChange={(value) =>
+                  setDraft((current) => ({ ...current, credential: value }))
+                }
+                onGenerate={(value) =>
+                  setDraft((current) => ({ ...current, credential: value }))
+                }
+                autoComplete="new-password"
+                generate
+                generateValue={kind === 'vless' ? () => crypto.randomUUID() : undefined}
+                generateLabel={kind === 'vless' ? 'Generate UUID' : 'Generate password'}
+                revealLabel={kind === 'vless' ? 'Show UUID' : 'Show password'}
+                revealOnGenerate={false}
+                placeholder={kind === 'vless' ? 'Paste or generate a UUID' : 'Enter or generate a password'}
+                spellCheck={false}
+                invalid={Boolean(credentialError)}
+                required
+                fullWidth
+              />
+            </Field>
 
-              {replacing && (
-                <InlineMessage variant="warning" size="xs">
-                  <Code>{trimmedID}</Code> already exists. The add command replaces that profile in
-                  place if the daemon accepts the change.
-                </InlineMessage>
-              )}
+            {replacing && (
+              <InlineMessage variant="warning" size="sm">
+                <Code>{trimmedID}</Code> already exists. Continuing will replace its settings and credentials.
+              </InlineMessage>
+            )}
+          </form>
+        )}
+      </Drawer>
 
-              <FormActions align="end" divider>
-                <Button type="button" variant="subtle" onClick={resetForm}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" disabled={!formReady}>
-                  Review change
-                </Button>
-              </FormActions>
-            </form>
-          </CardBody>
-        </Card>
-      )}
-
-      <Card variant="outlined" padding="none">
+      <Card variant="outlined" padding="none" fill style={{ flex: 1 }}>
         <CardHeader
           padding="sm"
           headingLevel={2}
           title="Stored profiles"
-          description="Credential values are redacted by the typed control API and are not inspectable here."
         />
-        <CardBody padding="none">
-          <ScrollArea orientation="both" maxHeight="34rem" label="Stored Xray profiles">
-            <Table
-              data={profiles ?? []}
-              columns={columns}
-              rowKey={(profile) => profile.id}
-              layout="auto"
-              density="default"
-              stickyHeader
-              zebra
-              loading={read.pristine && read.loading}
-              caption="Xray transport profiles stored in the configuration"
-              emptyState={
-                <EmptyState
-                  title={read.data ? 'No profiles configured' : 'Profiles not read'}
-                  headingLevel={3}
-                  description={
-                    read.data
-                      ? 'Add a VLESS/TCP private interconnect or authenticated SOCKS5 CONNECT/TCP profile.'
-                      : 'The daemon did not return the profile map, so its contents are unknown.'
-                  }
-                />
-              }
-            />
-          </ScrollArea>
+        <CardBody padding="none" scrollOrientation="both">
+          <Table
+            data={profiles ?? []}
+            columns={columns}
+            rowKey={(profile) => profile.id}
+            layout="auto"
+            density="default"
+            stickyHeader
+            zebra
+            loading={read.pristine && read.loading}
+            caption="Xray transport profiles stored in the configuration"
+            emptyState={
+              <EmptyState
+                title={read.data ? 'No profiles configured' : 'Profiles not read'}
+                headingLevel={3}
+                description={
+                  read.data
+                    ? 'Add a profile to use with a peer or inbound.'
+                    : 'Profiles are unavailable. Their contents are unknown.'
+                }
+              />
+            }
+          />
         </CardBody>
       </Card>
 
       <MutationDialog
         spec={mutation.spec}
-        onClose={discardPreview}
+        onClose={(outcome?: 'applied' | 'unknown' | 'not_applied') => {
+          mutation.close();
+          // Returning from an uncommitted review keeps the editor's draft.
+          // An applied or uncertain write ends it so it cannot be resubmitted.
+          if (outcome === 'applied' || outcome === 'unknown') resetForm();
+        }}
         onApplied={() => {
           resetForm();
           setValidated({});

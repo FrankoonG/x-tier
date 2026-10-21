@@ -242,7 +242,7 @@ export function Diagnostics() {
           padding="sm"
           headingLevel={2}
           title="Request log"
-          description="Rows show the actual HTTP method and path. Copy actions expose a secondary, independent CLI equivalent."
+          description="Requests made during this browser session."
           actions={
             <Row>
               <SegmentedControl
@@ -279,9 +279,9 @@ export function Diagnostics() {
             <div style={{ padding: 'var(--stratum-space-12)' }}>
               <EmptyState
                 icon={<IconBook />}
-                title="Nothing asked yet"
+                title="No requests yet"
                 headingLevel={3}
-                description="The record is held in memory only and starts empty on every page load."
+                description="This log clears when the page reloads."
               />
             </div>
           ) : (

@@ -1,0 +1,6 @@
+syntax = "proto3";
+package xtier.xraysocks;
+option go_package = "github.com/FrankoonG/x-tier/internal/xraysocks";
+message Config {
+  bytes device = 1;
+}

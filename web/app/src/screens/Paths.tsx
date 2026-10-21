@@ -72,6 +72,7 @@ import {
   ScrollArea,
   SegmentedControl,
   Select,
+  SkeletonText,
   StateMatrix,
   Table,
   Tag,
@@ -110,10 +111,7 @@ const STRATEGIES: Record<Strategy, { label: string; blurb: string; caveat?: stri
   peak: {
     label: 'peak',
     blurb: 'Shifts to a faster member once a transfer proves large enough to be worth moving.',
-    caveat:
-      'In rendr, Peak is an overlay on a selector group rather than a strategy of its own — it '
-      + 'decorates the members a selector already chose. The control plane accepts it as a fourth '
-      + 'enum value, so it is offered here, but the runtime model underneath is not four-way.',
+    caveat: 'Uses selector paths, with the last path as the peak candidate.',
   },
 };
 
@@ -259,6 +257,7 @@ export function Paths() {
   const peers = known ?? [];
 
   const [steps, setSteps] = useState<string[]>(['']);
+  const [chainValid, setChainValid] = useState(false);
   const [strategy, setStrategy] = useState<Strategy>('selector');
   const [endpoint, setEndpoint] = useState<EndpointKind>('rendr_stream');
 
@@ -332,6 +331,7 @@ export function Paths() {
    */
   const expression = steps.filter(Boolean).join('/');
   const compile = async () => {
+    if (!chainValid || !known || peersRead.failure || running) return;
     setRunning(true);
     setFailure(null);
     try {
@@ -374,7 +374,7 @@ export function Paths() {
       header={
         <PageHeader
           title="Paths"
-          description="Resolve a path expression against the address book and read the plan it produces."
+          description="Choose peers and inspect a route plan."
           meta={
             <Badge variant="neutral" size="sm">
               plan only
@@ -406,31 +406,30 @@ export function Paths() {
       <Banner
         variant="warning"
         size="sm"
-        title="Compiling a path installs nothing"
+        title="Preview only"
         dismissible
         storageKey="xtier.paths.plan-notice"
       >
-        Compilation resolves the hops, checks the constraints and returns a plan. It does not dial,
-        does not install a route and does not move traffic — the runtime apply path has no caller in
-        this build. A path that compiles has been <em>parsed</em>, not <em>tested</em>.
+        Checks the path without connecting or changing active routes.
       </Banner>
 
       <Card variant="outlined">
         <CardHeader
           headingLevel={2}
           title="Build a path"
-          description="Hops resolve by node ID, so peers are chosen rather than typed — the names in the address book are not what the daemon matches on."
+          description="Add peers in the order traffic should pass through them."
         />
         <CardBody>
           <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
             {peersRead.failure && <FailureNotice failure={peersRead.failure} variant="inline" />}
 
-            {!known && !peersRead.loading ? (
+            {!known && peersRead.loading ? <SkeletonText lines={3} /> : !known ? (
               <EmptyState
                 title="Address book not read"
                 headingLevel={3}
                 icon={<IconPeers />}
-                description="Hops resolve out of the address book, and it could not be read — so nothing can be offered here. This is not an empty address book."
+                description="Refresh the address book to choose a peer."
+                actions={<Button onClick={() => void peersRead.reload()}>Try again</Button>}
                 bordered
               />
             ) : known && known.length === 0 ? (
@@ -438,7 +437,8 @@ export function Paths() {
                 title="No peers to route through"
                 headingLevel={3}
                 icon={<IconPeers />}
-                description="A path expression resolves hops out of the address book, and it is empty."
+                description="Add a peer to start building a path."
+                actions={<Button onClick={() => { window.location.hash = '#/peers'; }}>Open peers</Button>}
                 bordered
               />
             ) : (
@@ -446,6 +446,7 @@ export function Paths() {
                 label="Path hops"
                 steps={steps}
                 onStepsChange={setSteps}
+                onValidityChange={({ valid }) => setChainValid(valid)}
                 resolveOptions={resolveOptions}
                 minSteps={1}
                 maxSteps={6}
@@ -521,7 +522,7 @@ export function Paths() {
             icon={<IconPath />}
             onClick={() => void compile()}
             loading={running}
-            disabled={!expression}
+            disabled={!expression || !chainValid || !known || Boolean(peersRead.failure)}
           >
             Compile
           </Button>
@@ -561,7 +562,7 @@ export function Paths() {
               title="No plan yet"
               headingLevel={2}
               icon={<IconPath />}
-              description="Choose the hops above and compile. The paths the expression resolves to, the per-hop permissions behind each one, and the resolver's exact response all appear here. Nothing is dialled to produce them."
+              description="No path has been compiled."
             />
           </CardBody>
         </Card>
@@ -572,7 +573,7 @@ export function Paths() {
           <CardHeader
             headingLevel={2}
             title="Resolved plan"
-            description="What the expression means. Not what the network did."
+            description="Resolved hops and permissions."
             actions={
               <Badge variant="neutral" size="sm">
                 revision {result.revision}

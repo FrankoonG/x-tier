@@ -39,7 +39,7 @@ func TestStoreBackedBridgeAuthenticatesAndProxiesWithoutLegacyPaths(t *testing.T
 	if err := store.Replace(statestore.WebToken, []byte(upstream.webToken+"\n")); err != nil {
 		t.Fatal(err)
 	}
-	server, err := Start(context.Background(), Config{
+	server, err := Start(context.Background(), Config{allowHTTPForTests: true,
 		Addr: "127.0.0.1:0", ControlAddr: upstream.listener.Addr().String(), StateStore: store,
 	})
 	if err != nil {
@@ -47,10 +47,12 @@ func TestStoreBackedBridgeAuthenticatesAndProxiesWithoutLegacyPaths(t *testing.T
 	}
 	t.Cleanup(func() { _ = server.Close() })
 
-	session, _ := bootstrapSession(t, server)
+	registerBridgeTLS(t, server)
+	setupTestAccount(t, server, "operator", "test-password-123")
+	session, _ := loginTestAccount(t, server, "operator", "test-password-123")
 	request := newBridgeRequest(t, server, http.MethodGet, controlapi.StatusPath, nil)
 	authenticateBrowserRequest(request, session)
-	response, err := http.DefaultClient.Do(request)
+	response, err := clientForBridgeRequest(http.DefaultClient, request).Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +243,7 @@ func upstreamResponse(path string) (int, []byte) {
 
 func startTestBridge(t *testing.T, upstream *testUpstream, mutate ...func(*Config)) *Server {
 	t.Helper()
-	cfg := Config{
+	cfg := Config{allowHTTPForTests: true,
 		Addr:           "127.0.0.1:0",
 		ControlAddr:    upstream.listener.Addr().String(),
 		TokenPath:      upstream.tokenPath,
@@ -271,24 +273,27 @@ type bridgeResult struct {
 
 func newBridgeRequest(t *testing.T, server *Server, method, path string, body []byte) *http.Request {
 	t.Helper()
-	request, err := http.NewRequest(method, "http://"+server.Addr()+path, bytes.NewReader(body))
+	request, err := http.NewRequest(method, server.origin+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Host = server.Addr()
-	request.Header.Set("Origin", "http://"+server.Addr())
+	request.Header.Set("Origin", server.origin)
 	return request
 }
 
 func doBridgeRequest(t *testing.T, request *http.Request) bridgeResult {
 	t.Helper()
-	client := &http.Client{Timeout: 5 * time.Second}
+	// Account changes perform two password hashes. Race instrumentation makes
+	// them slower; keep this integration client within the panel's 15s budget.
+	// Tests of shorter deadlines supply their own client/context explicitly.
+	client := &http.Client{Timeout: 15 * time.Second}
 	return doBridgeRequestWithClient(t, client, request)
 }
 
 func doBridgeRequestWithClient(t *testing.T, client *http.Client, request *http.Request) bridgeResult {
 	t.Helper()
-	response, err := client.Do(request)
+	response, err := clientForBridgeRequest(client, request).Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +479,7 @@ func TestBridgeRejectsEqualControlAndWebCredentialAtStartup(t *testing.T) {
 	if err := os.WriteFile(upstream.webPath, []byte(upstream.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Start(context.Background(), Config{
+	_, err := Start(context.Background(), Config{allowHTTPForTests: true,
 		Addr:           "127.0.0.1:0",
 		ControlAddr:    upstream.listener.Addr().String(),
 		TokenPath:      upstream.tokenPath,
@@ -1197,7 +1202,7 @@ func TestBridgeServesStaticAppWithoutMintingAuthorityForUnsignaledGET(t *testing
 	symlinkCreated := os.Symlink(outsidePath, symlinkPath) == nil
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	server, err := Start(ctx, Config{
+	server, err := Start(ctx, Config{allowHTTPForTests: true,
 		Addr:           "127.0.0.1:0",
 		ControlAddr:    upstream.listener.Addr().String(),
 		TokenPath:      upstream.tokenPath,
@@ -1332,7 +1337,7 @@ func TestStartRequiresExplicitWebAndLoopbackControlEndpoints(t *testing.T) {
 	} {
 		t.Run(addr, func(t *testing.T) {
 			credentialPath := newTestCredentialPath(t)
-			server, err := Start(context.Background(), Config{
+			server, err := Start(context.Background(), Config{allowHTTPForTests: true,
 				Addr:           addr,
 				ControlAddr:    "127.0.0.1:1",
 				TokenPath:      upstream.tokenPath,
@@ -1374,7 +1379,7 @@ func TestStartRequiresExplicitWebAndLoopbackControlEndpoints(t *testing.T) {
 	for _, controlAddr := range []string{"localhost:19090", "0.0.0.0:19090", "https://127.0.0.1:19090"} {
 		t.Run("control "+controlAddr, func(t *testing.T) {
 			credentialPath := newTestCredentialPath(t)
-			server, err := Start(context.Background(), Config{
+			server, err := Start(context.Background(), Config{allowHTTPForTests: true,
 				Addr:           "127.0.0.1:0",
 				ControlAddr:    controlAddr,
 				TokenPath:      upstream.tokenPath,
@@ -1736,7 +1741,7 @@ func TestBridgeReportsUnavailableUpstreamWithoutLeakingToken(t *testing.T) {
 	controlAddr := listener.Addr().String()
 	_ = listener.Close()
 
-	server, err := Start(context.Background(), Config{
+	server, err := Start(context.Background(), Config{allowHTTPForTests: true,
 		Addr:            "127.0.0.1:0",
 		ControlAddr:     controlAddr,
 		TokenPath:       tokenPath,
@@ -1944,7 +1949,7 @@ func TestCloseContextBoundsBlockedAcceptedRequest(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	upstream.blockCommand = release
 	upstream.commandEntered = entered
-	server, err := Start(context.Background(), Config{
+	server, err := Start(context.Background(), Config{allowHTTPForTests: true,
 		Addr: "127.0.0.1:0", ControlAddr: upstream.listener.Addr().String(),
 		TokenPath: upstream.tokenPath, CredentialPath: upstream.webPath,
 	})
@@ -2040,7 +2045,7 @@ func TestUnexpectedListenerCloseAutomaticallyCompletesShutdown(t *testing.T) {
 func TestContextCancellationStopsBridge(t *testing.T) {
 	upstream := newTestUpstream(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	server, err := Start(ctx, Config{
+	server, err := Start(ctx, Config{allowHTTPForTests: true,
 		Addr:           "127.0.0.1:0",
 		ControlAddr:    upstream.listener.Addr().String(),
 		TokenPath:      upstream.tokenPath,

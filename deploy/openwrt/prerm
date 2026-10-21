@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+if [ -x /etc/init.d/xtier ]; then
+  /etc/init.d/xtier stop
+  case "${1:-remove}" in remove|deconfigure) /etc/init.d/xtier disable ;; esac
+fi

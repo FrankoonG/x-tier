@@ -175,7 +175,7 @@ export function Overview() {
            * writing fix: say it in one line. 76 characters, and both required
            * facts survive — the split, and that nothing refreshes by itself.
            * Every screen's description now clears the cap unwrapped. */
-          description="Written config and observed runtime, never merged. Neither refreshes itself."
+          description="Node configuration and runtime status."
         />
       }
     >

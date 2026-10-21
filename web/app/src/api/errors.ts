@@ -1088,51 +1088,44 @@ const CATALOGUE: Record<string, ErrorAdvice> = {
    * These are the bridge's own refusals: they happen in front of the command
    * layer, so none of them says anything about the state of the node. */
   'webbridge.credential_invalid': {
-    title: 'That credential was not accepted',
+    title: 'Sign-in failed',
     guidance:
-      'The panel credential did not match. It is set on the daemon, not in the '
-      + 'browser, so a password manager holding an old value will keep failing '
-      + 'until it is updated.',
+      'Check your username and password.',
     severity: 'warning',
     blocked: false,
   },
   'webbridge.rate_limited': {
     title: 'Too many attempts',
     guidance:
-      'The bridge is refusing further sign-in attempts for a short period. '
-      + 'Waiting is the only thing that clears it; retrying sooner will still be refused.',
+      'Wait for the indicated time before trying again.',
     severity: 'warning',
     blocked: false,
   },
   'webbridge.session_invalid': {
-    title: 'The session is no longer valid',
+    title: 'Sign in again',
     guidance:
-      'The session expired or was revoked. The panel credential itself is '
-      + 'unchanged — signing in again restores access.',
+      'Your session expired or was revoked.',
     severity: 'warning',
     blocked: false,
   },
   'webbridge.session_changed': {
-    title: 'Sign-in raced with another session change',
+    title: 'Your session changed',
     guidance:
-      'The submitted credential was not applied to the browser session. Enter it '
-      + 'again so sign-in starts from the current session state.',
+      'Sign in again to continue.',
     severity: 'warning',
     blocked: false,
   },
   'webbridge.credential_unavailable': {
-    title: 'The panel credential is unavailable',
+    title: 'Account storage is unavailable',
     guidance:
-      'The bridge cannot read its private credential state. Repair the daemon state '
-      + 'ownership or storage, then try again.',
+      'Check the account storage and file permissions on the daemon host.',
     severity: 'danger',
     blocked: false,
   },
   'webbridge.session_unavailable': {
     title: 'The bridge could not create a session',
     guidance:
-      'The credential was accepted, but the bridge could not create browser authority. '
-      + 'Check the daemon log before retrying.',
+      'Check the daemon log, then try signing in again.',
     severity: 'danger',
     blocked: false,
   },
@@ -1153,6 +1146,36 @@ const CATALOGUE: Record<string, ErrorAdvice> = {
       + 'reverse proxy that rewrites Origin will fail here.',
     severity: 'danger',
     blocked: false,
+  },
+  'config.inbound_duplicate': {
+    title: 'Inbound ID already exists',
+    guidance: 'Choose another ID. The same protocol can have multiple listeners.',
+    severity: 'warning', blocked: true,
+  },
+  'config.inbound_id_invalid': {
+    title: 'Invalid inbound ID',
+    guidance: 'Use 1–64 letters, numbers, dots, underscores or hyphens, starting with a letter or number.',
+    severity: 'warning', blocked: true,
+  },
+  'config.inbound_native_invalid': {
+    title: 'Check the protocol configuration',
+    guidance: 'Check required accounts and fields, JSON types and the selected protocol’s transport. Unknown or reserved fields are rejected.',
+    severity: 'warning', blocked: true,
+  },
+  'config.inbound_certificate_required': {
+    title: 'Select a TLS certificate',
+    guidance: 'This transport requires a certificate with its private key. Choose one from Certificates.',
+    severity: 'warning', blocked: true,
+  },
+  'config.inbound_listen_conflict': {
+    title: 'Listener address is already in use',
+    guidance: 'Choose another listen address or port, or disable the other listener first.',
+    severity: 'warning', blocked: true,
+  },
+  'config.inbound_node_protocol_invalid': {
+    title: 'Incompatible node listener',
+    guidance: 'Node interconnects use managed VLESS. Use a client proxy for other Xray protocols.',
+    severity: 'warning', blocked: true,
   },
   'webbridge.fetch_metadata_required': {
     title: 'This browser did not identify the read as same-origin',

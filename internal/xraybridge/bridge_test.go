@@ -592,6 +592,36 @@ func newLinkPair() (*transport.Link, net.Conn) {
 	return link, client
 }
 
+func TestStreamCancellationStopsNativeWrappedReader(t *testing.T) {
+	for _, method := range []string{"cancel", "close"} {
+		t.Run(method, func(t *testing.T) {
+			left, right := net.Pipe()
+			defer right.Close()
+			input := &blockingPacketInput{Conn: left, started: make(chan struct{})}
+			upstream, origin := net.Pipe()
+			defer origin.Close()
+			handler := mustStartHandler(t, Config{Tag: "stream-wrapped", Routes: map[string]RouteKind{"in": RouteUserEgress}, UserEgress: userEgressFunc(func(context.Context, UserRequest) (net.Conn, error) { return upstream, nil })})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			link := &transport.Link{Reader: &buf.TimeoutWrapperReader{Reader: buf.NewReader(input)}, Writer: buf.NewWriter(input)}
+			done := make(chan struct{})
+			go func() {
+				handler.Dispatch(requestContext(ctx, "in", "user", tcpTarget("example.test", 443), new(errorTracker)), link)
+				close(done)
+			}()
+			waitClosed(t, input.started, "native wrapped reader start")
+			if method == "cancel" {
+				cancel()
+			} else {
+				stopped := make(chan struct{})
+				go func() { _ = handler.Close(); close(stopped) }()
+				waitClosed(t, stopped, "native stream handler close")
+			}
+			waitClosed(t, done, "native wrapped stream dispatch")
+		})
+	}
+}
+
 func mustWrite(t *testing.T, conn net.Conn, payload []byte) {
 	t.Helper()
 	result := make(chan error, 1)

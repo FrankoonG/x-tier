@@ -81,7 +81,7 @@ import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { Absent } from '../components/Absent';
-import { PeerForm } from './peers/PeerForm';
+import { PeerForm, type PeerDraft } from './peers/PeerForm';
 import { PeerDetail } from './peers/PeerDetail';
 import { PeerEgressGrantEditor } from './peers/PeerEgressGrantEditor';
 
@@ -267,6 +267,8 @@ export function Peers() {
   const [direction, setDirection] = useState<DirectionFilter>('all');
   const [detail, setDetail] = useState<PeerConfig | null>(null);
   const [editing, setEditing] = useState<PeerConfig | 'new' | null>(null);
+  const [editingDraft, setEditingDraft] = useState<PeerDraft | null>(null);
+  const [editingRevision, setEditingRevision] = useState<number | null>(null);
 
   /*
    * Three states, not two, and every one is real:
@@ -286,6 +288,17 @@ export function Peers() {
     && isVersionedReadCurrent(revisionRead, revision, grantsRead);
   const peerRevision = peersCurrent ? read.data.revision : null;
   const peerFormCurrent = peerRevision !== null && profilesCurrent;
+  const beginEditing = (peer: PeerConfig | 'new') => {
+    if (!peerFormCurrent) return;
+    setEditing(peer);
+    setEditingRevision(peerRevision);
+    setEditingDraft(null);
+  };
+  const closeEditor = () => {
+    setEditing(null);
+    setEditingDraft(null);
+    setEditingRevision(null);
+  };
   const grantFrom = (snapshot: NodeEgressGrantsResponse, peer: PeerConfig) => {
     const grants = snapshot.node_egress_grants;
     return Object.hasOwn(grants, peer.node_id) ? grants[peer.node_id] ?? null : null;
@@ -324,7 +337,7 @@ export function Peers() {
           {p.display_name && p.display_name !== p.name ? (
             <span
               style={{
-                fontSize: 'var(--stratum-text-2xs)',
+                fontSize: 'var(--stratum-text-xs)',
                 color: 'var(--stratum-text-subtle)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -486,7 +499,7 @@ export function Peers() {
           />
           {!p.enabled && p.disabled_cause ? (
             <span
-              style={{ fontSize: 'var(--stratum-text-2xs)', color: 'var(--stratum-text-subtle)' }}
+              style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-subtle)' }}
             >
               {p.disabled_cause}
             </span>
@@ -516,7 +529,7 @@ export function Peers() {
           <MenuItem
             closeOnSelect={false}
             disabled={!peerFormCurrent}
-            onSelect={() => setEditing(p)}
+            onSelect={() => beginEditing(p)}
           >
             Edit…
           </MenuItem>
@@ -566,7 +579,6 @@ export function Peers() {
       header={
         <PageHeader
           title="Peers"
-          description="Who this node knows about, and what it is permitted to do with them."
           meta={
             known ? (
               <Badge variant="neutral" size="sm">
@@ -584,7 +596,7 @@ export function Peers() {
               icon={<IconPlus />}
               disabled={!peerFormCurrent}
               onClick={() => {
-                if (peerFormCurrent) setEditing('new');
+                beginEditing('new');
               }}
             >
               Add peer
@@ -599,13 +611,11 @@ export function Peers() {
       <Banner
         variant="neutral"
         size="sm"
-        title="Configured intent — nothing on this page is observed"
+        title="Configured peers"
         dismissible
         storageKey="xtier.peers.intent-notice"
       >
-        Every column comes from the configuration. The control plane reports no reachability,
-        latency, session count or last-seen for peers, so this table cannot say whether any of them
-        is up. <Code>Enabled</Code> is a decision someone typed, not a probe result.
+        Enabled is a routing permission. Reachability has not been measured.
       </Banner>
 
       {read.failure && (
@@ -654,27 +664,16 @@ export function Peers() {
         * table's natural height — and what keeps it from contributing that
         * height to the page and re-introducing a document scroll. */}
       <Card variant="outlined" padding="none" fill style={{ flex: 1 }}>
-        {/* `padding="sm"` is load-bearing: with the card at `padding="none"`
-          * the header inherits none, and its title lands flush against the
-          * border while every table cell does the same.
-          *
-          * The description is the one claim the removed legend was right to
-          * make, said once and in prose. It is repeated here rather than left
-          * to the banner above because that banner is dismissible and this is
-          * not something an operator should be able to turn off — it is the
-          * reason the table has no reachability column at all. */}
+        {/* An unpadded table card needs an explicitly padded header. */}
         <CardHeader
           padding="sm"
           headingLevel={2}
           title="Address book"
-          description="The control plane exposes no reachability, session count or last-seen for peers, so there is no column for them — that absence is a property of the API, not a reading it took."
           actions={
             known ? (
-              <span
-                style={{ fontSize: 'var(--stratum-text-2xs)', color: 'var(--stratum-text-subtle)' }}
-              >
+              <Badge variant="neutral" size="sm">
                 {visible.length} of {known.length} shown
-              </span>
+              </Badge>
             ) : undefined
           }
         />
@@ -768,7 +767,7 @@ export function Peers() {
                       icon={<IconPlus />}
                       disabled={!peerFormCurrent}
                       onClick={() => {
-                        if (peerFormCurrent) setEditing('new');
+                        beginEditing('new');
                       }}
                     >
                       Add peer
@@ -805,8 +804,7 @@ export function Peers() {
             size="sm"
             variant="plain"
             headingLevel={3}
-            title="What the direction and transit badges mean"
-            description="Definitions. Every one of them is a permission written in the configuration, not a state that was measured."
+            title="Permissions"
             style={{ flex: 1, minInlineSize: 0 }}
           >
             <BadgeGlossary />
@@ -814,25 +812,43 @@ export function Peers() {
         </CardFooter>
       </Card>
 
-      <PeerDetail peer={detail} onClose={() => setDetail(null)} />
+      <PeerDetail
+        peer={detail}
+        onClose={() => setDetail(null)}
+        onEdit={peerFormCurrent ? (peer) => {
+          setDetail(null);
+          beginEditing(peer);
+        } : undefined}
+      />
 
       <Drawer
-        open={editing !== null}
-        onOpenChange={(open) => !open && setEditing(null)}
+        open={editing !== null && mutation.spec === null}
+        onOpenChange={(open) => !open && closeEditor()}
         side="right"
         size="lg"
         title={editing === 'new' ? 'Add peer' : `Edit ${editing?.name ?? ''}`}
-        description={
-          editing === 'new'
-            ? 'Writes a new entry to the address book. Nothing is dialled.'
-            : 'Changes the written record. Nothing is dialled.'
-        }
       >
         {editing && !peerFormCurrent ? (
           <InlineMessage variant="warning">
-            Peer editing is paused until the peer and transport-profile snapshots both match
-            revision {revision}.
+            Waiting for current peers and transport profiles. Your draft is retained.
           </InlineMessage>
+        ) : editing && editingRevision !== peerRevision ? (
+          <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
+            <InlineMessage variant="warning">
+              The configuration changed while you were editing. Reload the record to start a new
+              draft from revision {peerRevision}.
+            </InlineMessage>
+            <Button
+              variant="default"
+              onClick={() => {
+                if (editing === 'new') beginEditing('new');
+                else if (currentEditingPeer) beginEditing(currentEditingPeer);
+                else closeEditor();
+              }}
+            >
+              Reload record
+            </Button>
+          </div>
         ) : editing !== null && editing !== 'new' && currentEditingPeer === null ? (
           <InlineMessage variant="warning">
             This peer is no longer present at revision {revision}. Close this drawer and select a
@@ -843,6 +859,8 @@ export function Peers() {
             <PeerForm
               key={editing === 'new' ? 'new' : `${editing.name}:${read.data?.revision ?? 'unread'}`}
               peer={editing === 'new' ? null : currentEditingPeer}
+              initialDraft={editingDraft}
+              onDraftChange={setEditingDraft}
               existing={peers}
               profiles={Object.values(profilesRead.data!.xray_profiles ?? {})}
               hasNodeEgressGrant={
@@ -853,8 +871,7 @@ export function Peers() {
                     : grantFor(currentEditingPeer!) !== null
               }
               onSubmit={(operation, title, revokesNodeEgressGrant) => {
-                if (peerRevision === null || !profilesCurrent) return;
-                setEditing(null);
+                if (peerRevision === null || !profilesCurrent || editingRevision !== peerRevision) return;
                 mutation.open({
                   operation,
                   expectedRevision: peerRevision,
@@ -866,7 +883,7 @@ export function Peers() {
                   destructive: revokesNodeEgressGrant,
                 });
               }}
-              onCancel={() => setEditing(null)}
+              onCancel={closeEditor}
             />
 
             {editing !== 'new' && (
@@ -874,8 +891,7 @@ export function Peers() {
                 <Separator decorative />
                 {currentEditingPeer!.direction === 'outbound' ? (
                   <InlineMessage variant="info">
-                    Node egress grants require an inbound or bidirectional peer. Change the peer
-                    direction first, then reopen it to configure destinations.
+                    Change to inbound or bidirectional before granting node egress.
                   </InlineMessage>
                 ) : grantsRead.data === null && grantsRead.failure ? (
                   <FailureNotice
@@ -898,7 +914,6 @@ export function Peers() {
                     revision={grantsRead.data!.revision}
                     current={grantsCurrent}
                     onReview={(spec) => {
-                      setEditing(null);
                       mutation.open(spec);
                     }}
                   />
@@ -911,8 +926,14 @@ export function Peers() {
 
       <MutationDialog
         spec={mutation.spec}
-        onClose={mutation.close}
-        onApplied={() => void refresh()}
+        onClose={(outcome) => {
+          mutation.close();
+          if (outcome === 'unknown' || outcome === 'applied') closeEditor();
+        }}
+        onApplied={() => {
+          closeEditor();
+          void refresh();
+        }}
       />
     </Screen>
   );

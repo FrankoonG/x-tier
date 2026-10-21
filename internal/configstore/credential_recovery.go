@@ -605,7 +605,7 @@ func unverifiedConfigCredentialQuarantines(
 	}
 	collectPeers(cfg.Peers)
 	for profileID, profile := range cfg.XrayProfiles {
-		if profile.Kind != "vless" || profile.VLESS == nil {
+		if profile.Kind != "vless" || profile.VLESS == nil || profile.VLESS.CredentialMode == "pairwise" && profile.VLESS.UUID == "" {
 			continue
 		}
 		fingerprint, err := xraycredential.VLESSFingerprint(profile.VLESS.UUID)

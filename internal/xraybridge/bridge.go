@@ -42,6 +42,8 @@ type RouteKind uint8
 const (
 	RouteCarrier RouteKind = iota + 1
 	RouteUserEgress
+	RouteNativeDirect
+	RouteNativePeer
 )
 
 // UserRequest is the authenticated request passed to the user egress.
@@ -71,20 +73,33 @@ type UserEgress interface {
 	Dial(ctx context.Context, request UserRequest) (net.Conn, error)
 }
 
+type PacketEgress interface {
+	DialPacket(context.Context, UserRequest) (net.PacketConn, error)
+	PacketLimit() int
+}
+
 // Config contains only routing and injected stream ownership boundaries.
 type Config struct {
-	Tag        string
-	Routes     map[string]RouteKind
-	Carrier    Carrier
-	UserEgress UserEgress
+	Tag          string
+	Routes       map[string]RouteKind
+	Carrier      Carrier
+	UserEgress   UserEgress
+	PacketEgress PacketEgress
+	// ResolveRoute reads the applied immutable route table. Unknown tags fail
+	// closed; arbitrary protocol credentials never imply a node principal.
+	ResolveRoute   func(string) (RouteKind, bool)
+	NativeDispatch func(context.Context, *transport.Link) error
 }
 
 // Handler is an Xray feature outbound handler. It is safe for concurrent use.
 type Handler struct {
-	tag        string
-	routes     map[string]RouteKind
-	carrier    Carrier
-	userEgress UserEgress
+	tag            string
+	routes         map[string]RouteKind
+	carrier        Carrier
+	userEgress     UserEgress
+	packetEgress   PacketEgress
+	resolveRoute   func(string) (RouteKind, bool)
+	nativeDispatch func(context.Context, *transport.Link) error
 
 	mu        sync.Mutex
 	state     handlerState
@@ -106,7 +121,7 @@ type activeDispatch struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	closed bool
-	conns  []net.Conn
+	conns  []io.Closer
 }
 
 var _ featureoutbound.Handler = (*Handler)(nil)
@@ -117,7 +132,7 @@ func New(config Config) (*Handler, error) {
 	if strings.TrimSpace(config.Tag) == "" {
 		return nil, errors.New("xraybridge: outbound tag is required")
 	}
-	if len(config.Routes) == 0 {
+	if len(config.Routes) == 0 && config.ResolveRoute == nil {
 		return nil, errors.New("xraybridge: at least one inbound route is required")
 	}
 
@@ -146,12 +161,15 @@ func New(config Config) (*Handler, error) {
 	}
 
 	return &Handler{
-		tag:        config.Tag,
-		routes:     routes,
-		carrier:    config.Carrier,
-		userEgress: config.UserEgress,
-		active:     make(map[*activeDispatch]struct{}),
-		closeDone:  make(chan struct{}),
+		tag:            config.Tag,
+		routes:         routes,
+		carrier:        config.Carrier,
+		userEgress:     config.UserEgress,
+		packetEgress:   config.PacketEgress,
+		resolveRoute:   config.ResolveRoute,
+		nativeDispatch: config.NativeDispatch,
+		active:         make(map[*activeDispatch]struct{}),
+		closeDone:      make(chan struct{}),
 	}, nil
 }
 
@@ -238,6 +256,22 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 		h.reject(ctx, link, ErrInvalidLink)
 		return
 	}
+	if inbound := session.InboundFromContext(ctx); inbound != nil {
+		kind, ok := h.route(inbound.Tag)
+		if ok && kind == RouteNativeDirect {
+			h.mu.Lock()
+			running := h.state == stateRunning
+			h.mu.Unlock()
+			if !running || h.nativeDispatch == nil {
+				h.reject(ctx, link, ErrNotRunning)
+				return
+			}
+			if err := h.nativeDispatch(ctx, link); err != nil {
+				h.reject(ctx, link, err)
+			}
+			return
+		}
+	}
 
 	route, request, err := h.requestFromContext(ctx)
 	if err != nil {
@@ -258,15 +292,19 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 	}
 	defer h.finish(dispatch, stopWatch)
 
-	switch route {
-	case RouteCarrier:
-		err = h.carrier.Handoff(dispatchCtx, CarrierRequest{
-			InboundTag: request.InboundTag, AuthenticatedUser: request.Username,
-		}, linkConn)
-	case RouteUserEgress:
-		err = h.dispatchUser(dispatchCtx, dispatch, linkConn, request)
-	default:
-		err = ErrInvalidRouteKind
+	if request.Target.Network == xnet.Network_UDP {
+		err = h.dispatchPackets(dispatchCtx, dispatch, link, request)
+	} else {
+		switch route {
+		case RouteCarrier:
+			err = h.carrier.Handoff(dispatchCtx, CarrierRequest{
+				InboundTag: request.InboundTag, AuthenticatedUser: request.Username,
+			}, linkConn)
+		case RouteUserEgress, RouteNativePeer:
+			err = h.dispatchUser(dispatchCtx, dispatch, linkConn, request)
+		default:
+			err = ErrInvalidRouteKind
+		}
 	}
 	if err != nil && !expectedTermination(dispatchCtx, err) {
 		h.reject(ctx, link, err)
@@ -278,11 +316,11 @@ func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserReques
 	if inbound == nil {
 		return 0, UserRequest{}, ErrUnknownInbound
 	}
-	route, ok := h.routes[inbound.Tag]
+	route, ok := h.route(inbound.Tag)
 	if !ok {
 		return 0, UserRequest{}, fmt.Errorf("%w: %q", ErrUnknownInbound, inbound.Tag)
 	}
-	if inbound.User == nil || strings.TrimSpace(inbound.User.Email) == "" {
+	if route != RouteNativePeer && (inbound.User == nil || strings.TrimSpace(inbound.User.Email) == "") {
 		return 0, UserRequest{}, ErrUnauthenticated
 	}
 
@@ -295,24 +333,38 @@ func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserReques
 		return 0, UserRequest{}, ErrInvalidTarget
 	}
 	if target.Network == xnet.Network_UDP {
-		return 0, UserRequest{}, ErrUnsupportedUDP
+		if route == RouteCarrier || h.packetEgress == nil {
+			return 0, UserRequest{}, ErrUnsupportedUDP
+		}
 	}
-	if target.Network != xnet.Network_TCP {
+	if target.Network != xnet.Network_TCP && target.Network != xnet.Network_UDP {
 		return 0, UserRequest{}, fmt.Errorf("%w: network %s", ErrInvalidTarget, target.Network)
 	}
 
+	username := ""
+	if inbound.User != nil {
+		username = inbound.User.Email
+	}
 	return route, UserRequest{
 		InboundTag: inbound.Tag,
-		Username:   inbound.User.Email,
+		Username:   username,
 		Target:     target,
 	}, nil
+}
+
+func (h *Handler) route(tag string) (RouteKind, bool) {
+	if h.resolveRoute != nil {
+		return h.resolveRoute(tag)
+	}
+	kind, ok := h.routes[tag]
+	return kind, ok
 }
 
 func (h *Handler) begin(parent context.Context, linkConn net.Conn) (context.Context, *activeDispatch, func() bool, error) {
 	ctx, cancel := context.WithCancel(parent)
 	dispatch := &activeDispatch{
 		cancel: cancel,
-		conns:  []net.Conn{linkConn},
+		conns:  []io.Closer{linkConn},
 	}
 
 	h.mu.Lock()
@@ -370,10 +422,39 @@ func interruptLink(link *transport.Link) {
 		return
 	}
 	if link.Reader != nil {
-		_ = common.Interrupt(link.Reader)
+		interruptLinkObject(link.Reader, 0)
 	}
 	if link.Writer != nil {
-		_ = common.Interrupt(link.Writer)
+		interruptLinkObject(link.Writer, 0)
+	}
+}
+
+// Follow only public wrappers owned by this request. Inbound.Conn may be a
+// shared protocol transport and must never be closed to interrupt one flow.
+func interruptLinkObject(object any, depth int) {
+	if object == nil || depth > 16 {
+		return
+	}
+	switch wrapper := object.(type) {
+	case *buf.TimeoutWrapperReader:
+		interruptLinkObject(wrapper.Reader, depth+1)
+	case *buf.BufferedReader:
+		interruptLinkObject(wrapper.Reader, depth+1)
+	case *buf.SingleReader:
+		interruptLinkObject(wrapper.Reader, depth+1)
+	case *buf.PacketReader:
+		interruptLinkObject(wrapper.Reader, depth+1)
+	case *dispatcher.SizeStatWriter:
+		interruptLinkObject(wrapper.Writer, depth+1)
+	case *buf.SequentialWriter:
+		interruptLinkObject(wrapper.Writer, depth+1)
+	case *buf.BufferToBytesWriter:
+		interruptLinkObject(wrapper.Writer, depth+1)
+	default:
+		if interruptNativeReader(object, depth) {
+			return
+		}
+		_ = common.Interrupt(object)
 	}
 }
 
@@ -392,6 +473,33 @@ func newDirectionalLinkConn(conn net.Conn, link *transport.Link) *directionalLin
 	return &directionalLinkConn{Conn: conn, link: link}
 }
 
+func (c *directionalLinkConn) Close() error {
+	// cnc.Close only interrupts the outer Reader. Native SOCKS wraps its
+	// socket in TimeoutWrapperReader, which erases Close/Interrupt. Follow
+	// the request-owned public wrappers on both directions before joining.
+	interruptLinkObject(c.link.Reader, 0)
+	closeLinkOutput(c.link.Writer, 0)
+	return c.Conn.Close()
+}
+
+func closeLinkOutput(writer any, depth int) {
+	if writer == nil || depth > 16 {
+		return
+	}
+	switch current := writer.(type) {
+	case *dispatcher.SizeStatWriter:
+		closeLinkOutput(current.Writer, depth+1)
+	case *buf.BufferToBytesWriter:
+		closeLinkOutput(current.Writer, depth+1)
+	case *buf.SequentialWriter:
+		closeLinkOutput(current.Writer, depth+1)
+	default:
+		// A pipe Writer.Close drains queued replies. Interrupt would discard
+		// those bytes during an otherwise successful request completion.
+		_ = common.Close(current)
+	}
+}
+
 func (c *directionalLinkConn) CloseWrite() error {
 	c.writeOnce.Do(func() {
 		if handled, err := closeXrayLinkWriter(c.link.Writer); handled {
@@ -403,7 +511,7 @@ func (c *directionalLinkConn) CloseWrite() error {
 		// successful no-op would strand the peer waiting for a FIN forever.
 		// Keep the fallback observable so a future Xray writer shape cannot
 		// turn a truncated stream into a reported clean EOF.
-		c.writeErr = errors.Join(ErrHalfCloseUnsupported, c.Conn.Close())
+		c.writeErr = errors.Join(ErrHalfCloseUnsupported, c.Close())
 	})
 	return c.writeErr
 }
@@ -436,11 +544,11 @@ func closeXrayIOWriter(writer io.Writer) (bool, error) {
 }
 
 func (c *directionalLinkConn) CloseRead() error {
-	c.readOnce.Do(func() { common.Interrupt(c.link.Reader) })
+	c.readOnce.Do(func() { interruptLinkObject(c.link.Reader, 0) })
 	return nil
 }
 
-func (d *activeDispatch) addConnection(conn net.Conn) error {
+func (d *activeDispatch) addConnection(conn io.Closer) error {
 	if conn == nil {
 		return ErrNilConnection
 	}
@@ -467,7 +575,7 @@ func (d *activeDispatch) closeConnections() {
 		return
 	}
 	d.closed = true
-	conns := append([]net.Conn(nil), d.conns...)
+	conns := append([]io.Closer(nil), d.conns...)
 	d.conns = nil
 	d.mu.Unlock()
 

@@ -37,10 +37,13 @@ import {
   onControlSessionLost,
   readSession,
   sessionLogoutPending,
+  takeAccountSessionNotice,
 } from '../api/session.ts';
 import { FailureNotice } from '../components/FailureNotice.tsx';
 import { LoginScreen } from './LoginScreen.tsx';
 import { describeSessionFailure } from './sessionFailure.ts';
+import { isHTTPS } from './secureTransport.ts';
+import { SecureConnectionRequired } from './SecureConnectionRequired.tsx';
 import './login.css';
 
 /**
@@ -58,7 +61,7 @@ type Phase =
   | { name: 'checking' }
   | { name: 'signing_out' }
   | { name: 'logout_failed'; notice: FailureView }
-  | { name: 'anonymous'; notice: FailureView | null; retryProbe: boolean }
+  | { name: 'anonymous'; notice: FailureView | null; retryProbe: boolean; message?: string }
   | { name: 'authenticated' };
 
 export interface AuthGateProps {
@@ -67,6 +70,7 @@ export interface AuthGateProps {
 }
 
 export function AuthGate({ children }: AuthGateProps) {
+  const secure = isHTTPS();
   const [phase, setPhase] = useState<Phase>({ name: 'checking' });
   const [probeToken, setProbeToken] = useState(0);
 
@@ -77,7 +81,7 @@ export function AuthGate({ children }: AuthGateProps) {
    * tree, and re-run whenever `probeToken` changes — which is what the login
    * screen's Retry does. */
   useEffect(() => {
-    if (!checking) return;
+    if (!checking || !secure) return;
     const controller = new AbortController();
     let live = true;
 
@@ -122,7 +126,7 @@ export function AuthGate({ children }: AuthGateProps) {
       live = false;
       controller.abort();
     };
-  }, [checking, probeToken]);
+  }, [checking, probeToken, secure]);
 
   /* -- Sessions that end without being asked to ---------------------------
    * The transport raises this when the bridge stops accepting our cookie. It
@@ -131,6 +135,7 @@ export function AuthGate({ children }: AuthGateProps) {
    * notice the operator is already reading. */
   useEffect(() => {
     return onControlSessionLost(() => {
+      const accountNotice = takeAccountSessionNotice();
       setPhase((current) => {
         if (current.name === 'signing_out' || current.name === 'logout_failed') {
           clearSessionLogoutPending();
@@ -139,6 +144,14 @@ export function AuthGate({ children }: AuthGateProps) {
         }
         if (current.name !== 'authenticated') return current;
         clearJournal();
+        if (accountNotice) {
+          return {
+            name: 'anonymous', notice: null, retryProbe: false,
+            message: accountNotice === 'changed'
+              ? 'Account updated. Sign in with your new details.'
+              : 'Your new password may already be active. Sign in to check; do not repeat the account change.',
+          };
+        }
         return { name: 'anonymous', notice: describeSessionFailure(EXPIRED), retryProbe: false };
       });
     });
@@ -155,6 +168,8 @@ export function AuthGate({ children }: AuthGateProps) {
     setPhase({ name: 'authenticated' });
   }, []);
 
+  if (!secure) return <SecureConnectionRequired />;
+
   if (checking || phase.name === 'signing_out') {
     return <CheckingScreen label={checking ? 'Checking session' : 'Signing out'} />;
   }
@@ -164,6 +179,7 @@ export function AuthGate({ children }: AuthGateProps) {
       <LoginScreen
         onAuthenticated={authenticate}
         entryNotice={phase.notice}
+        entryMessage={phase.message}
         onRetryEntry={phase.notice && phase.retryProbe ? retryProbe : undefined}
       />
     );

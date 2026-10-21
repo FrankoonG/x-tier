@@ -1,0 +1,4 @@
+services:
+  xtier:
+    ports:
+      - "${XTIER_NODE_BIND_IP:?Set an explicit host IP}:${XTIER_NODE_TCP_PORT:?Set the public TCP node port}:${XTIER_NODE_TCP_CONTAINER_PORT:?Set the configured container TCP node port}/tcp"

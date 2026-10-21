@@ -242,6 +242,9 @@ func preparePathConfigPublication(configPath string, cfg Config) ([]byte, error)
 
 func prepareStoreConfigPublication(store *statestore.Store, cfg Config) ([]byte, error) {
 	normalize(&cfg)
+	if err := ValidateCertificateReferences(cfg, store); err != nil {
+		return nil, err
+	}
 	ledger, ledgerExists, err := loadStorePeerCredentialLedger(store)
 	if err != nil {
 		return nil, err

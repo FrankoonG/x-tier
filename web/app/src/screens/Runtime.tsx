@@ -107,7 +107,7 @@ export function Runtime() {
       header={
         <PageHeader
           title="Daemon"
-          description="What the running daemon observes. Everything here disappears when it stops."
+          description="Daemon health, connections and active configuration."
           meta={
             daemon ? (
               <RuntimeBadge state={daemon.state} />
@@ -128,10 +128,7 @@ export function Runtime() {
           headingLevel={2}
           title="The daemon did not answer"
           description={
-            'This means the panel could not reach the control plane. It does not mean the daemon '
-            + 'is stopped — a stopped daemon and an unreachable one look identical from here, and '
-            + 'guessing between them is how a panel ends up reporting an outage that is really a '
-            + 'firewall rule.'
+            'Unable to read runtime status. Check the connection and try again.'
           }
           onRetry={() => void refresh()}
           retrying={loading}

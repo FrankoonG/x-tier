@@ -7,6 +7,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
 	"github.com/FrankoonG/x-tier/internal/route"
+	"github.com/FrankoonG/x-tier/internal/xraycarrierprofile"
 	"github.com/FrankoonG/x-tier/internal/xraycredential"
 )
 
@@ -65,7 +66,7 @@ func AddPeer(source configstore.Config, peer configstore.PeerConfig) (PeerMutati
 	return PeerMutationResult{Config: candidate, Peer: peer}, nil
 }
 
-// RemovePeer removes a directly managed peer and its node egress grant from a
+// RemovePeer removes a directly managed peer and all its node egress grants from a
 // detached Config value. An inbound exit_peer reference prevents the entire
 // mutation, including grant revocation.
 func RemovePeer(source configstore.Config, peerRef string) (PeerMutationResult, error) {
@@ -74,6 +75,11 @@ func RemovePeer(source configstore.Config, peerRef string) (PeerMutationResult, 
 	peer, index, found := configstore.FindPeer(candidate.Peers, peerRef)
 	if !found {
 		return PeerMutationResult{}, publicerr.Errorf(CodePeerUnknown, "peer %q was not found", peerRef)
+	}
+	for _, intent := range candidate.RouteIntents {
+		if intent.TerminalNodeID == peer.NodeID {
+			return PeerMutationResult{}, publicerr.Errorf(CodePeerInUse, "peer %q is referenced by route intent %q", peer.NodeID, intent.ID)
+		}
 	}
 	for _, inbound := range candidate.NodeInbound {
 		if inbound.ExitPeer == peer.Name || inbound.ExitPeer == peer.NodeID {
@@ -90,14 +96,14 @@ func RemovePeer(source configstore.Config, peerRef string) (PeerMutationResult, 
 	candidate.Peers[len(candidate.Peers)-1] = configstore.PeerConfig{}
 	candidate.Peers = candidate.Peers[:len(candidate.Peers)-1]
 
-	_, revoked := candidate.NodeEgressGrants[peer.NodeID]
-	if revoked {
-		delete(candidate.NodeEgressGrants, peer.NodeID)
+	revokedCount, err := configstore.RevokeNodeEgressGrants(candidate.NodeEgressGrants, peer.NodeID, "")
+	if err != nil {
+		return PeerMutationResult{}, err
 	}
 	return PeerMutationResult{
 		Config:                 candidate,
 		Peer:                   peer,
-		NodeEgressGrantRevoked: revoked,
+		NodeEgressGrantRevoked: revokedCount > 0,
 	}, nil
 }
 
@@ -124,7 +130,14 @@ func UpdatePeerDirection(
 	if !found {
 		return PeerMutationResult{}, publicerr.Errorf(CodePeerUnknown, "peer %q was not found", peerRef)
 	}
-	_, hasGrant := candidate.NodeEgressGrants[peer.NodeID]
+	if !direction.CanDialOutbound() {
+		for _, intent := range candidate.RouteIntents {
+			if intent.TerminalNodeID == peer.NodeID {
+				return PeerMutationResult{}, publicerr.Errorf(CodePeerInUse, "peer %q is referenced by route intent %q", peer.NodeID, intent.ID)
+			}
+		}
+	}
+	hasGrant := configstore.HasNodeEgressGrants(candidate.NodeEgressGrants, peer.NodeID)
 	if hasGrant && !direction.CanAcceptInbound() && !revokeNodeEgressGrant {
 		return PeerMutationResult{}, publicerr.Errorf(
 			CodeNodeEgressGrantRevokeRequired,
@@ -136,7 +149,9 @@ func UpdatePeerDirection(
 	peer.Direction = direction
 	candidate.Peers[index] = peer
 	if hasGrant && revokeNodeEgressGrant {
-		delete(candidate.NodeEgressGrants, peer.NodeID)
+		if _, err := configstore.RevokeNodeEgressGrants(candidate.NodeEgressGrants, peer.NodeID, ""); err != nil {
+			return PeerMutationResult{}, err
+		}
 	}
 	return PeerMutationResult{
 		Config:                 candidate,
@@ -195,11 +210,21 @@ func SetPeerEnabled(
 	candidate.Peers[index] = peer
 	for inboundIndex := range candidate.NodeInbound {
 		inbound := &candidate.NodeInbound[inboundIndex]
-		if inbound.ExitPeer != peer.Name && inbound.ExitPeer != peer.NodeID {
+		intent, routeBound := candidate.RouteIntents[inbound.RouteIntentID]
+		routeBound = routeBound && inbound.RouteIntentID != "" && intent.TerminalNodeID == peer.NodeID
+		if inbound.ExitPeer != peer.Name && inbound.ExitPeer != peer.NodeID && !routeBound {
 			continue
 		}
 		if enabled {
 			if !inbound.Enabled && inbound.DisabledCause == configstore.ExitPeerDisabledInboundCause {
+				if routeBound {
+					if !intent.Enabled {
+						continue
+					}
+					if _, _, err := configstore.ResolveRouteIntent(candidate, intent.ID); err != nil {
+						return PeerMutationResult{}, err
+					}
+				}
 				inbound.Enabled = true
 				inbound.DisabledCause = ""
 			}
@@ -221,11 +246,78 @@ func SetPeerEnabled(
 func cloneConfig(source configstore.Config) configstore.Config {
 	clone := source
 	clone.NodeInbound = slices.Clone(source.NodeInbound)
+	for index := range clone.NodeInbound {
+		if source.NodeInbound[index].Native != nil {
+			native := *source.NodeInbound[index].Native
+			native.Settings = slices.Clone(native.Settings)
+			native.StreamSettings = slices.Clone(native.StreamSettings)
+			native.Sniffing = slices.Clone(native.Sniffing)
+			clone.NodeInbound[index].Native = &native
+		}
+	}
 	clone.Peers = clonePeers(source.Peers)
 	clone.XrayProfiles = cloneXrayProfiles(source.XrayProfiles)
 	clone.PeerTrust = clonePeerTrust(source.PeerTrust)
 	clone.NodeEgressGrants = cloneNodeEgressGrants(source.NodeEgressGrants)
 	clone.PeerCredentialQuarantines = clonePeerCredentialQuarantines(source.PeerCredentialQuarantines)
+	clone.RouteIntents = maps.Clone(source.RouteIntents)
+	for id, intent := range clone.RouteIntents {
+		intent.Networks = slices.Clone(intent.Networks)
+		intent.Paths = slices.Clone(intent.Paths)
+		for i := range intent.Paths {
+			intent.Paths[i].Hops = slices.Clone(intent.Paths[i].Hops)
+		}
+		intent.PeakTargets = slices.Clone(intent.PeakTargets)
+		clone.RouteIntents[id] = intent
+	}
+	clone.Users = maps.Clone(source.Users)
+	for id, u := range clone.Users {
+		u.InboundIDs = slices.Clone(u.InboundIDs)
+		u.Credentials = maps.Clone(u.Credentials)
+		clone.Users[id] = u
+	}
+	clone.Rules = maps.Clone(source.Rules)
+	for id, r := range clone.Rules {
+		r.Targets = slices.Clone(r.Targets)
+		r.Ingress = slices.Clone(r.Ingress)
+		r.Users = slices.Clone(r.Users)
+		r.Networks = slices.Clone(r.Networks)
+		clone.Rules[id] = r
+	}
+	clone.GeoData = maps.Clone(source.GeoData)
+	clone.RemoteNodes = maps.Clone(source.RemoteNodes)
+	for name, profile := range clone.RemoteNodes {
+		profile.Allow = slices.Clone(profile.Allow)
+		clone.RemoteNodes[name] = profile
+	}
+	clone.Connectivity = maps.Clone(source.Connectivity)
+	clone.CarrierProfiles = maps.Clone(source.CarrierProfiles)
+	for id, profile := range clone.CarrierProfiles {
+		clone.CarrierProfiles[id] = xraycarrierprofile.Clone(profile)
+	}
+	clone.NodeSecurity = maps.Clone(source.NodeSecurity)
+	clone.Forwarding = maps.Clone(source.Forwarding)
+	for id, v := range clone.Forwarding {
+		clone.Forwarding[id] = configstore.CloneForwarding(v)
+	}
+	clone.VPN = maps.Clone(source.VPN)
+	for id, service := range clone.VPN {
+		service.DNS = slices.Clone(service.DNS)
+		service.Users = slices.Clone(service.Users)
+		for i := range service.Users {
+			service.Users[i].Addresses = slices.Clone(service.Users[i].Addresses)
+		}
+		clone.VPN[id] = service
+	}
+	if source.DNS != nil {
+		dns := *source.DNS
+		dns.NameServers = slices.Clone(dns.NameServers)
+		dns.Hosts = maps.Clone(dns.Hosts)
+		for name, ips := range dns.Hosts {
+			dns.Hosts[name] = slices.Clone(ips)
+		}
+		clone.DNS = &dns
+	}
 	return clone
 }
 

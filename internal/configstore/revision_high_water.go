@@ -88,6 +88,20 @@ func loadStoreConfigRevisionHighWater(store *statestore.Store) (int64, bool, err
 	return revision, true, err
 }
 
+// ValidateStoredRevisionEvidence is a read-only consistency gate for an
+// offline recovery snapshot. It never lowers the high-water mark to make an
+// older active config appear current.
+func ValidateStoredRevisionEvidence(store *statestore.Store, cfg Config) error {
+	revision, exists, err := loadStoreConfigRevisionHighWater(store)
+	if err != nil {
+		return err
+	}
+	if exists && revision > cfg.Revision {
+		return configErrorf("config.revision_behind_durable_high_water")
+	}
+	return nil
+}
+
 func persistPathConfigRevisionHighWater(configPath string, revision int64) error {
 	existing, exists, err := loadPathConfigRevisionHighWater(configPath)
 	if err != nil {

@@ -72,6 +72,10 @@ type publicXrayProfile struct {
 	ID                string `json:"id"`
 	Kind              string `json:"kind"`
 	CredentialGroupID string `json:"credential_group_id,omitempty"`
+	Transport         string `json:"transport,omitempty"`
+	Security          string `json:"security,omitempty"`
+	ServerName        string `json:"server_name,omitempty"`
+	CACertificateID   string `json:"ca_certificate_id,omitempty"`
 }
 
 const (
@@ -180,7 +184,7 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 				"outbound":      len(local.Outbound),
 				"bidirectional": len(local.Bidirectional),
 			},
-			"inbounds": cfg.NodeInbound,
+			"inbounds": configstore.PublicInboundViews(cfg.NodeInbound),
 		}
 	case controlapi.DomainIdentityPath:
 		identityStatus, err := s.inspectDomainIdentityView(cfg)
@@ -201,7 +205,9 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 			"node_egress_grants":   domainNodeEgressGrantViews(cfg.NodeEgressGrants),
 		}
 	case controlapi.DomainInboundsPath:
-		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": cfg.NodeInbound}
+		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.NodeInbound)}
+	case controlapi.DomainInboundProtocolsPath:
+		payload = inboundProtocolCatalog()
 	case controlapi.DomainXrayProfilesPath:
 		profiles := domainProfileViews(cfg.XrayProfiles)
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "xray_profiles": profiles}
@@ -233,13 +239,13 @@ func (s *Server) handleProfileValidate(w http.ResponseWriter, r *http.Request) {
 			writeDomainResult(w, domainErrorResult(domainFailure{code: "config.profile_unknown", err: fmt.Errorf("%s", request.ID)}, http.StatusNotFound))
 			return
 		}
-		if err := xrayconfig.CompileProfile(profile); err != nil {
+		if err := xrayconfig.CompileProfileWithCertificates(profile, s.domainCertificates()); err != nil {
 			writeDomainResult(w, domainErrorResult(domainFailure{code: "config.profile_invalid", err: err}, http.StatusUnprocessableEntity))
 			return
 		}
 	} else {
 		for _, profile := range cfg.XrayProfiles {
-			if err := xrayconfig.CompileProfile(profile); err != nil {
+			if err := xrayconfig.CompileProfileWithCertificates(profile, s.domainCertificates()); err != nil {
 				writeDomainResult(w, domainErrorResult(domainFailure{code: "config.profile_invalid", err: fmt.Errorf("%s: %w", profile.ID, err)}, http.StatusUnprocessableEntity))
 				return
 			}
@@ -401,7 +407,22 @@ func (s *Server) handleDomainMutation(w http.ResponseWriter, r *http.Request) {
 		raw, err = decodeDomainBody(r.Body, &request)
 		meta = request.DomainMutationRequest
 		mutation = settingsMutation(request)
-	case r.URL.Path == controlapi.DomainInboundsPath:
+	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodPost:
+		var request controlapi.InboundCreateRequest
+		raw, err = decodeDomainBody(r.Body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundCreateMutation(request)
+	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodPatch:
+		var request controlapi.InboundUpdateRequest
+		raw, err = decodeDomainBody(r.Body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundUpdateMutation(request)
+	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodDelete:
+		var request controlapi.InboundRemoveRequest
+		raw, err = decodeDomainBody(r.Body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundRemoveMutation(request)
+	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodPut:
 		var request controlapi.InboundPutRequest
 		raw, err = decodeDomainBody(r.Body, &request)
 		meta = request.DomainMutationRequest
@@ -445,7 +466,7 @@ func (s *Server) handleDomainMutation(w http.ResponseWriter, r *http.Request) {
 		var request controlapi.XrayProfilePutRequest
 		raw, err = decodeDomainBody(r.Body, &request)
 		meta = request.DomainMutationRequest
-		mutation = profilePutMutation(request)
+		mutation = profilePutMutation(request, s.domainCertificates())
 	case r.URL.Path == controlapi.DomainXrayProfilesPath && r.Method == http.MethodDelete:
 		var request controlapi.XrayProfileRemoveRequest
 		raw, err = decodeDomainBody(r.Body, &request)
@@ -572,6 +593,9 @@ func (s *Server) executeConfigDomainMutation(meta controlapi.DomainMutationReque
 		if err := configstore.Validate(cfg); err != nil {
 			return domainErrorResult(err, http.StatusUnprocessableEntity)
 		}
+		if err := configstore.ValidateCertificateReferences(cfg, s.domainCertificates()); err != nil {
+			return domainErrorResult(err, http.StatusUnprocessableEntity)
+		}
 		return domainMutationResult(true, before, before+1, payload)
 	}
 
@@ -596,7 +620,10 @@ func (s *Server) executeConfigDomainMutation(meta controlapi.DomainMutationReque
 	result, err := update(s.configPath, meta.Revision, func(cfg *configstore.Config) error {
 		var mutateErr error
 		payload, mutateErr = mutation(cfg, false, effects)
-		return mutateErr
+		if mutateErr != nil {
+			return mutateErr
+		}
+		return configstore.ValidateCertificateReferences(*cfg, s.domainCertificates())
 	})
 	if err != nil {
 		if configstore.CommitVisible(err) && result.AfterRevision > meta.Revision {
@@ -781,13 +808,22 @@ func inboundPutMutation(request controlapi.InboundPutRequest) domainMutation {
 		if request.Kind == "node-vless" && request.XrayProfileID != nil {
 			return nil, domainFailure{code: "config.inbound_profile_forbidden", err: fmt.Errorf("node-vless credentials are configured on inbound peers")}
 		}
+		if request.CertificateID != nil && request.Kind != "node-vless" {
+			return nil, domainFailure{code: "config.inbound_certificate_forbidden", err: errors.New("TLS certificates are supported only for node-vless")}
+		}
 		index := domainInboundIndex(cfg.NodeInbound, request.Kind)
+		if index >= 0 && cfg.NodeInbound[index].ID != "" {
+			return nil, domainFailure{code: "config.inbound_id_required", err: errors.New("use the ID-based inbound endpoint")}
+		}
 		inbound := configstore.InboundConfig{Kind: request.Kind, Enabled: true}
 		if index >= 0 {
 			inbound = cfg.NodeInbound[index]
 		}
 		if request.Listen != nil {
 			inbound.Listen = *request.Listen
+		}
+		if request.CertificateID != nil {
+			inbound.CertificateID = *request.CertificateID
 		}
 		if request.XrayProfileID != nil {
 			inbound.XrayProfileID = *request.XrayProfileID
@@ -813,15 +849,24 @@ func inboundPutMutation(request controlapi.InboundPutRequest) domainMutation {
 		} else {
 			cfg.NodeInbound = append(cfg.NodeInbound, inbound)
 		}
-		return map[string]any{"inbound": inbound}, nil
+		return map[string]any{"inbound": configstore.PublicInboundView(inbound)}, nil
 	}
 }
 
 func inboundStateMutation(request controlapi.InboundStateRequest) domainMutation {
 	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		index := domainInboundIndex(cfg.NodeInbound, request.Kind)
+		id := request.ID
+		if id == "" {
+			id = request.Kind
+		} else if request.Kind != "" {
+			return nil, domainFailure{code: "domain.request_invalid", err: errors.New("provide only the inbound ID")}
+		}
+		index := domainInboundIndex(cfg.NodeInbound, id)
 		if index < 0 {
 			return nil, domainFailure{code: "config.inbound_unknown", err: fmt.Errorf("%s", request.Kind)}
+		}
+		if request.ID == "" && cfg.NodeInbound[index].ID != "" {
+			return nil, domainFailure{code: "config.inbound_id_required", err: errors.New("use the inbound ID")}
 		}
 		cfg.NodeInbound[index].Enabled = request.Enabled
 		if request.Enabled {
@@ -833,7 +878,7 @@ func inboundStateMutation(request controlapi.InboundStateRequest) domainMutation
 			}
 			cfg.NodeInbound[index].DisabledCause = reason
 		}
-		return map[string]any{"inbound": cfg.NodeInbound[index]}, nil
+		return map[string]any{"inbound": configstore.PublicInboundView(cfg.NodeInbound[index])}, nil
 	}
 }
 
@@ -978,21 +1023,30 @@ func nodeEgressGrantPutMutation(request controlapi.NodeEgressGrantPutRequest) do
 		if cfg.NodeEgressGrants == nil {
 			cfg.NodeEgressGrants = make(map[string]configstore.NodeEgressGrant)
 		}
-		cfg.NodeEgressGrants[request.SourceNodeID] = grant
+		if err := configstore.PutNodeEgressGrant(cfg.NodeEgressGrants, grant); err != nil {
+			return nil, err
+		}
 		return map[string]any{"node_egress_grant": domainNodeEgressGrantView(grant)}, nil
 	}
 }
 
 func nodeEgressGrantRevokeMutation(request controlapi.NodeEgressGrantRevokeRequest) domainMutation {
 	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		if _, found := cfg.NodeEgressGrants[request.SourceNodeID]; !found {
+		revoked, err := configstore.RevokeNodeEgressGrants(cfg.NodeEgressGrants, request.SourceNodeID, request.Network)
+		if err != nil {
+			return nil, err
+		}
+		if revoked == 0 {
 			return nil, domainFailure{
 				code: "config.node_egress_grant_unknown",
 				err:  fmt.Errorf("node egress grant was not found"),
 			}
 		}
-		delete(cfg.NodeEgressGrants, request.SourceNodeID)
-		return map[string]any{"source_node_id": request.SourceNodeID}, nil
+		result := map[string]any{"source_node_id": request.SourceNodeID}
+		if request.Network != "" {
+			result["network"] = request.Network
+		}
+		return result, nil
 	}
 }
 
@@ -1036,7 +1090,7 @@ func domainConfigEgressPortRanges(ranges []controlapi.EgressPortRange) []configs
 	return ports
 }
 
-func profilePutMutation(request controlapi.XrayProfilePutRequest) domainMutation {
+func profilePutMutation(request controlapi.XrayProfilePutRequest, certificates ...xrayconfig.CertificateSource) domainMutation {
 	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
 		if request.ID == "" || request.Kind == "" {
 			return nil, domainFailure{code: "config.profile_identity_required", err: fmt.Errorf("profile id and kind are required")}
@@ -1052,9 +1106,14 @@ func profilePutMutation(request controlapi.XrayProfilePutRequest) domainMutation
 				UUID:                   credential,
 				Transport:              request.Transport,
 				Security:               request.Security,
+				ServerName:             request.ServerName,
+				CACertificateID:        request.CACertificateID,
 				AllowInsecurePlaintext: request.AllowInsecurePlaintext,
 			}
 		case "socks":
+			if request.ServerName != "" || request.CACertificateID != "" || request.Security == "tls" {
+				return nil, domainFailure{code: "config.profile_invalid", err: errors.New("SOCKS profiles do not support TLS settings")}
+			}
 			var password string
 			if request.Username != "" || request.Credential != "" {
 				credential, err := validateDomainCredential(request.Credential)
@@ -1067,7 +1126,11 @@ func profilePutMutation(request controlapi.XrayProfilePutRequest) domainMutation
 		default:
 			return nil, domainFailure{code: "config.profile_invalid", err: fmt.Errorf("profile kind %q is unsupported", request.Kind)}
 		}
-		if err := xrayconfig.CompileProfile(profile); err != nil {
+		var source xrayconfig.CertificateSource
+		if len(certificates) != 0 {
+			source = certificates[0]
+		}
+		if err := xrayconfig.CompileProfileWithCertificates(profile, source); err != nil {
 			return nil, domainFailure{code: "config.profile_invalid", err: err}
 		}
 		cfg.XrayProfiles[request.ID] = profile
@@ -1180,6 +1243,28 @@ func decodeDomainBody(body io.ReadCloser, target any) ([]byte, error) {
 	raw, err := readBoundedRequestBody(body, maxRequestBodyBytes)
 	if err != nil {
 		return nil, domainFailure{code: "domain.request_too_large", err: err}
+	}
+	switch target.(type) {
+	case *controlapi.InboundCreateRequest, *controlapi.InboundUpdateRequest, *controlapi.InboundRemoveRequest:
+		if configstore.ValidateInboundJSON(raw) != nil {
+			return nil, domainFailure{code: "domain.request_invalid", err: errors.New("invalid inbound request")}
+		}
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &members)
+		for _, value := range members {
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return nil, domainFailure{code: "domain.request_invalid", err: errors.New("null inbound fields are not accepted")}
+			}
+		}
+	case *controlapi.NodeEgressGrantPutRequest, *controlapi.NodeEgressGrantRevokeRequest:
+		if configstore.ValidateJSONObject(raw) != nil {
+			return nil, domainFailure{code: "domain.request_invalid", err: errors.New("invalid node egress grant request")}
+		}
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &members)
+		if network, exists := members["network"]; exists && bytes.Equal(bytes.TrimSpace(network), []byte("null")) {
+			return nil, domainFailure{code: "domain.request_invalid", err: errors.New("network must be tcp, udp, or omitted for an all-network revoke")}
+		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -1352,7 +1437,7 @@ func classifyDomainError(err error) (string, string) {
 func domainErrorStatus(code string) int {
 	switch {
 	case code == "config.revision_conflict", code == "config.peer_exists", code == "config.in_use",
-		code == configops.CodeNodeEgressGrantRevokeRequired, code == "domain.request_id_conflict":
+		code == configops.CodeNodeEgressGrantRevokeRequired, code == "config.node_egress_grant_key_collision", code == "domain.request_id_conflict":
 		return http.StatusConflict
 	case strings.HasSuffix(code, "_unknown"), code == "domain.not_found":
 		return http.StatusNotFound
@@ -1497,18 +1582,32 @@ func domainProfileViews(profiles map[string]configstore.XrayProfile) map[string]
 
 	views := make(map[string]publicXrayProfile, len(profiles))
 	for id, profile := range profiles {
-		views[id] = publicXrayProfile{
+		view := publicXrayProfile{
 			ID:                profile.ID,
 			Kind:              profile.Kind,
 			CredentialGroupID: groupIDs[id],
 		}
+		if profile.VLESS != nil {
+			view.Transport = profile.VLESS.Transport
+			view.Security = profile.VLESS.Security
+			view.ServerName = profile.VLESS.ServerName
+			view.CACertificateID = profile.VLESS.CACertificateID
+		}
+		views[id] = view
 	}
 	return views
 }
 
+func (s *Server) domainCertificates() xrayconfig.CertificateSource {
+	if s.stateStore == nil {
+		return nil
+	}
+	return s.stateStore
+}
+
 func domainInboundIndex(inbounds []configstore.InboundConfig, kind string) int {
 	for index, inbound := range inbounds {
-		if inbound.Kind == kind {
+		if configstore.EffectiveInboundID(inbound) == kind {
 			return index
 		}
 	}

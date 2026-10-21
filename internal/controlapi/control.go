@@ -30,9 +30,12 @@ const (
 	HealthPath  = "/v1/health"
 	StatusPath  = "/v1/status"
 
-	APIVersion        = 1
-	maxRequestBytes   = 1 << 20
-	maxResponseBytes  = 2 << 20
+	APIVersion      = 1
+	maxRequestBytes = 1 << 20
+	// MaxResponseBytes is shared by the authenticated server response buffer
+	// and client reader. It includes JSON escaping/envelope overhead, while
+	// individual command stdout/stderr retain their own smaller limits.
+	MaxResponseBytes  = 4 << 20
 	maxChallengeBytes = 16 << 10
 )
 
@@ -65,6 +68,7 @@ type RuntimeStatus struct {
 	InstanceIDSource string       `json:"instance_id_source,omitempty"`
 	ActiveClient     int64        `json:"active_client_sessions,omitempty"`
 	ActiveAccepted   int64        `json:"active_accepted_sessions,omitempty"`
+	ReservedAccepted int64        `json:"reserved_accepted_sessions"`
 	PendingCleanup   int64        `json:"pending_cleanup_tasks"`
 	AcceptedFlowIDs  int          `json:"accepted_flow_ids,omitempty"`
 	TotalClient      uint64       `json:"total_client_sessions,omitempty"`
@@ -78,6 +82,7 @@ type RuntimeStatus struct {
 	MobilityMode     string       `json:"mobility_mode,omitempty"`
 	EndpointOwned    bool         `json:"endpoint_owned"`
 	PacketSupported  bool         `json:"packet_supported"`
+	PacketMaxPayload int          `json:"packet_max_payload,omitempty"`
 }
 
 type ReconcileState string
@@ -166,6 +171,8 @@ const (
 )
 
 type DaemonStatus struct {
+	VPN           []ServiceStatus     `json:"vpn,omitempty"`
+	Forwarding    []ServiceStatus     `json:"forwarding,omitempty"`
 	APIVersion    int                 `json:"api_version"`
 	BootID        string              `json:"boot_id"`
 	State         DaemonState         `json:"state"`
@@ -182,6 +189,14 @@ type DaemonStatus struct {
 	Xray          XrayStatus          `json:"xray"`
 }
 
+type ServiceStatus struct {
+	ID       string `json:"id"`
+	Protocol string `json:"protocol"`
+	State    string `json:"state"`
+	Failure  string `json:"failure,omitempty"`
+	Sessions int    `json:"sessions"`
+}
+
 type StatusProvider interface {
 	Status(context.Context) (DaemonStatus, error)
 }
@@ -193,11 +208,12 @@ func (f StatusProviderFunc) Status(ctx context.Context) (DaemonStatus, error) {
 }
 
 type Request struct {
-	Args      []string `json:"args"`
-	JSON      bool     `json:"json"`
-	DryRun    bool     `json:"dry_run"`
-	Revision  int64    `json:"revision"`
-	RequestID string   `json:"request_id,omitempty"`
+	Args           []string `json:"args"`
+	JSON           bool     `json:"json"`
+	DryRun         bool     `json:"dry_run"`
+	Revision       int64    `json:"revision"`
+	RequestID      string   `json:"request_id,omitempty"`
+	OperatorScopes []string `json:"operator_scopes,omitempty"`
 }
 
 type MutationOutcome string
@@ -567,7 +583,7 @@ func localHTTPClient() *http.Client {
 }
 
 func readBoundedResponse(reader io.Reader) ([]byte, error) {
-	return readBounded(reader, maxResponseBytes, "control.response_too_large")
+	return readBounded(reader, MaxResponseBytes, "control.response_too_large")
 }
 
 func readBounded(reader io.Reader, limit int64, tooLarge string) ([]byte, error) {

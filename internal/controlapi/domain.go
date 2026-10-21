@@ -1,6 +1,9 @@
 package controlapi
 
-import "net/http"
+import (
+	"encoding/json"
+	"net/http"
+)
 
 const (
 	DomainAPIVersion = 1
@@ -14,6 +17,7 @@ const (
 	DomainNodeEgressGrantsPath = "/v1/domain/node-egress-grants"
 	DomainInboundsPath         = "/v1/domain/inbounds"
 	DomainInboundStatePath     = "/v1/domain/inbounds/state"
+	DomainInboundProtocolsPath = "/v1/domain/inbound-protocols"
 	DomainXrayProfilesPath     = "/v1/domain/xray-profiles"
 	DomainProfileValidatePath  = "/v1/domain/xray-profiles/validate"
 	DomainPathCompilePath      = "/v1/domain/paths/compile"
@@ -47,6 +51,10 @@ var domainRoutes = []DomainRoute{
 	{Path: DomainNodeEgressGrantsPath, Method: http.MethodDelete, Mutating: true},
 	{Path: DomainInboundsPath, Method: http.MethodGet},
 	{Path: DomainInboundsPath, Method: http.MethodPut, Mutating: true},
+	{Path: DomainInboundsPath, Method: http.MethodPost, Mutating: true},
+	{Path: DomainInboundsPath, Method: http.MethodPatch, Mutating: true},
+	{Path: DomainInboundsPath, Method: http.MethodDelete, Mutating: true},
+	{Path: DomainInboundProtocolsPath, Method: http.MethodGet},
 	{Path: DomainInboundStatePath, Method: http.MethodPatch, Mutating: true},
 	{Path: DomainXrayProfilesPath, Method: http.MethodGet},
 	{Path: DomainXrayProfilesPath, Method: http.MethodPut, Mutating: true},
@@ -136,14 +144,48 @@ type InboundPutRequest struct {
 	Listen        *string `json:"listen,omitempty"`
 	Purpose       *string `json:"purpose,omitempty"`
 	XrayProfileID *string `json:"xray_profile_id,omitempty"`
+	CertificateID *string `json:"certificate_id,omitempty"`
 	ExitPeer      *string `json:"exit_peer,omitempty"`
 }
 
 type InboundStateRequest struct {
 	DomainMutationRequest
-	Kind    string `json:"kind"`
+	Kind    string `json:"kind,omitempty"`
+	ID      string `json:"id,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Reason  string `json:"reason,omitempty"`
+}
+
+type NativeInboundInput struct {
+	Settings       json.RawMessage `json:"settings,omitempty"`
+	StreamSettings json.RawMessage `json:"stream_settings,omitempty"`
+	Sniffing       json.RawMessage `json:"sniffing,omitempty"`
+}
+type InboundCreateRequest struct {
+	DomainMutationRequest
+	ID            string              `json:"id"`
+	Name          string              `json:"name,omitempty"`
+	Protocol      string              `json:"protocol"`
+	Purpose       string              `json:"purpose"`
+	Listen        string              `json:"listen,omitempty"`
+	CertificateID string              `json:"certificate_id,omitempty"`
+	ExitPeer      string              `json:"exit_peer,omitempty"`
+	Native        *NativeInboundInput `json:"native,omitempty"`
+}
+type InboundUpdateRequest struct {
+	DomainMutationRequest
+	ID            string              `json:"id"`
+	Name          *string             `json:"name,omitempty"`
+	Protocol      *string             `json:"protocol,omitempty"`
+	Purpose       *string             `json:"purpose,omitempty"`
+	Listen        *string             `json:"listen,omitempty"`
+	CertificateID *string             `json:"certificate_id,omitempty"`
+	ExitPeer      *string             `json:"exit_peer,omitempty"`
+	Native        *NativeInboundInput `json:"native,omitempty"`
+}
+type InboundRemoveRequest struct {
+	DomainMutationRequest
+	ID string `json:"id"`
 }
 
 type PeerCreateRequest struct {
@@ -217,6 +259,7 @@ type NodeEgressGrantPutRequest struct {
 type NodeEgressGrantRevokeRequest struct {
 	DomainMutationRequest
 	SourceNodeID string `json:"source_node_id"`
+	Network      string `json:"network,omitempty"`
 }
 
 type XrayProfilePutRequest struct {
@@ -227,6 +270,8 @@ type XrayProfilePutRequest struct {
 	Username               string `json:"username,omitempty"`
 	Transport              string `json:"transport,omitempty"`
 	Security               string `json:"security,omitempty"`
+	ServerName             string `json:"server_name,omitempty"`
+	CACertificateID        string `json:"ca_certificate_id,omitempty"`
 	AllowInsecurePlaintext bool   `json:"allow_insecure_plaintext,omitempty"`
 }
 

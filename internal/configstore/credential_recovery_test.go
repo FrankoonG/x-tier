@@ -646,12 +646,16 @@ func credentialRecoveryRecord(t *testing.T, credential string, nodeIDs ...string
 
 func encodeCredentialRecoveryV1(t *testing.T, cfg Config) []byte {
 	t.Helper()
+	legacyInbounds := make([]inboundConfigV1, len(cfg.NodeInbound))
+	for index, in := range cfg.NodeInbound {
+		legacyInbounds[index] = inboundConfigV1{Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, XrayProfileID: in.XrayProfileID, CertificateID: in.CertificateID, ExitPeer: in.ExitPeer, DisabledCause: in.DisabledCause}
+	}
 	payload, err := json.Marshal(configV1{
 		SchemaVersion: 1,
 		Revision:      cfg.Revision,
 		Node:          cfg.Node,
 		System:        cfg.System,
-		NodeInbound:   cfg.NodeInbound,
+		NodeInbound:   legacyInbounds,
 		Peers:         cfg.Peers,
 		XrayProfiles:  cfg.XrayProfiles,
 		PeerTrust:     cfg.PeerTrust,

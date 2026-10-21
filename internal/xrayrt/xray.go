@@ -7,15 +7,20 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	xdispatcher "github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	xlog "github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // NewXrayStreamDialer binds stream dialing to one long-lived Xray instance.
@@ -57,37 +62,179 @@ func dialDirectional(ctx context.Context, instance *core.Instance, destination x
 		}
 	}
 	feature := instance.GetFeature(routing.DispatcherType())
-	dispatcher, ok := feature.(routing.Dispatcher)
+	// This boundary relies on DefaultDispatcher.getLink creating lossless
+	// pipes through OptionsFromContext (which never enables DiscardOverflow).
+	// A custom dispatcher returning the same public writer type is not proof
+	// of that property, so do not assume its writes are atomically accepted.
+	dispatcher, ok := feature.(*xdispatcher.DefaultDispatcher)
 	if !ok || dispatcher == nil {
-		return nil, errors.New("xrayrt: routing dispatcher is not registered")
+		return nil, fmt.Errorf("%w: lossless default dispatcher is required", ErrUnsupported)
 	}
 	link, err := dispatcher.Dispatch(ctx, destination)
 	if err != nil {
 		return nil, err
 	}
-	conn := cnc.NewConnection(
+	conn, err := newDirectionalPipeConn(link)
+	if err != nil {
+		if link != nil {
+			_ = common.Interrupt(link.Reader)
+			_ = common.Interrupt(link.Writer)
+		}
+		return nil, err
+	}
+	return conn, nil
+}
+
+const directionalWriteChunkBytes = 32 << 10
+
+// newDirectionalPipeConn accepts only the public pipe shapes produced by the
+// pinned DefaultDispatcher. Its caller must establish that the pipes were not
+// created with DiscardOverflow; pipe options cannot be introspected publicly.
+func newDirectionalPipeConn(link *transport.Link) (*directionalConn, error) {
+	if link == nil {
+		return nil, fmt.Errorf("%w: missing dispatcher link", ErrUnsupported)
+	}
+	reader, ok := link.Reader.(*pipe.Reader)
+	if !ok || reader == nil {
+		return nil, fmt.Errorf("%w: unknown dispatcher reader", ErrUnsupported)
+	}
+	writer, counters, err := acceptedPipeWriter(link.Writer)
+	if err != nil {
+		return nil, err
+	}
+	addressConn := cnc.NewConnection(
 		cnc.ConnectionInputMulti(link.Writer),
 		cnc.ConnectionOutputMulti(link.Reader),
 	)
-	return &directionalConn{Conn: conn, link: link}, nil
+	return &directionalConn{Conn: addressConn, reader: reader, writer: writer, counters: counters,
+		buffered: buf.BufferedReader{Reader: reader}}, nil
+}
+
+func acceptedPipeWriter(writer buf.Writer) (*pipe.Writer, []stats.Counter, error) {
+	var counters []stats.Counter
+	for depth := 0; depth < 16; depth++ {
+		switch current := writer.(type) {
+		case *pipe.Writer:
+			if current != nil {
+				return current, counters, nil
+			}
+		case *xdispatcher.SizeStatWriter:
+			if current != nil && current.Counter != nil {
+				counters = append(counters, current.Counter)
+				writer = current.Writer
+				continue
+			}
+		}
+		break
+	}
+	return nil, nil, fmt.Errorf("%w: unknown dispatcher writer", ErrUnsupported)
 }
 
 type directionalConn struct {
+	// Address and deadline methods retain cnc's existing behavior. Deadline
+	// setters here are still no-ops; the separate streamio adapter supplies
+	// real deadlines when integrated. Read/Write never use cnc's byte counting.
 	net.Conn
-	link      *transport.Link
-	writeOnce sync.Once
-	readOnce  sync.Once
-	writeErr  error
+	reader      *pipe.Reader
+	writer      *pipe.Writer
+	counters    []stats.Counter
+	buffered    buf.BufferedReader
+	readMu      sync.Mutex
+	writeMu     sync.Mutex
+	writeOnce   sync.Once
+	readOnce    sync.Once
+	closeOnce   sync.Once
+	writeClosed atomic.Bool
+	readClosed  atomic.Bool
+	closed      atomic.Bool
+	writeErr    error
+	closeErr    error
 }
 
-func (c *directionalConn) CloseWrite() error {
-	c.writeOnce.Do(func() { c.writeErr = common.Close(c.link.Writer) })
+func (c *directionalConn) Read(p []byte) (int, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.readClosed.Load() {
+		return 0, net.ErrClosed
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return c.buffered.Read(p)
+}
+
+func (c *directionalConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	written := 0
+	for {
+		if c.writeClosed.Load() {
+			return written, net.ErrClosed
+		}
+		if written == len(p) {
+			return written, nil
+		}
+		n := min(len(p)-written, directionalWriteChunkBytes)
+		owned := buf.MergeBytes(nil, p[written:written+n])
+		// pipe.Writer owns and releases the MultiBuffer on either outcome.
+		// A successful lossless pipe call accepts the entire block; an error
+		// accepts none. This is acceptance into the local pipe, not peer ACK.
+		if err := c.writer.WriteMultiBuffer(owned); err != nil {
+			return written, err
+		}
+		written += n
+		// SizeStatWriter normally counts attempted bytes before forwarding.
+		// At this boundary count only blocks that the pipe actually accepted.
+		for _, counter := range c.counters {
+			counter.Add(int64(n))
+		}
+	}
+}
+
+func (c *directionalConn) SupportsHalfClose() bool     { return c.writer != nil }
+func (c *directionalConn) SupportsReadHalfClose() bool { return c.reader != nil }
+
+func (c *directionalConn) closeWriteNow() error {
+	c.writeOnce.Do(func() {
+		c.writeClosed.Store(true)
+		c.writeErr = c.writer.Close()
+	})
 	return c.writeErr
 }
 
+func (c *directionalConn) CloseWrite() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return net.ErrClosed
+	}
+	return c.closeWriteNow()
+}
+
 func (c *directionalConn) CloseRead() error {
-	c.readOnce.Do(func() { common.Interrupt(c.link.Reader) })
+	c.readOnce.Do(func() {
+		c.readClosed.Store(true)
+		c.reader.Interrupt()
+	})
+	// Interrupt before joining the sole buffered reader. Its retained buffers
+	// are public owned state and must not survive an explicit read-half close.
+	c.readMu.Lock()
+	c.buffered.Buffer = buf.ReleaseMulti(c.buffered.Buffer)
+	c.readMu.Unlock()
 	return nil
+}
+
+func (c *directionalConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		// Do not acquire writeMu here: closing the pipe is what unblocks an
+		// active Write and a CloseWrite waiting behind it. Writer.Close drains
+		// already accepted output, whereas Interrupt would discard it.
+		writeErr := c.closeWriteNow()
+		readErr := c.CloseRead()
+		c.closeErr = errors.Join(writeErr, readErr, c.Conn.Close())
+	})
+	return c.closeErr
 }
 
 func validateForcedOutboundTag(tag string) error {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { discardProfileDraft, type ProfileDraft } from './profileDraft.ts';
 
-test('discarding a profile preview removes every draft value including the credential', () => {
+test('discarding the profile editor removes every draft value including the credential', () => {
   const secret = 'credential-that-must-not-survive-cancel';
   const populated: ProfileDraft = {
     kind: 'socks',

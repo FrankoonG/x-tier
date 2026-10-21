@@ -1891,7 +1891,7 @@ func TestInboundPutPreservesDisabledStateAndOmittedFields(t *testing.T) {
 		t.Fatalf("partial inbound update changed omitted fields or administrative state: %+v", inbound)
 	}
 	resultMap, ok := result.(map[string]any)
-	if !ok || resultMap["inbound"] != inbound {
+	if !ok || resultMap["inbound"] != configstore.PublicInboundView(inbound) {
 		t.Fatalf("mutation result does not report preserved inbound: %#v", result)
 	}
 }

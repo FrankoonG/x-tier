@@ -38,15 +38,14 @@ import { useMemo, useState } from 'react';
 import {
   AddressInput,
   Button,
+  Combobox,
   Field,
   FormActions,
   FormGrid,
   FormGridItem,
-  Hint,
   InlineMessage,
   Input,
   SegmentedControl,
-  Select,
   Switch,
 } from '@stratum/ui';
 import type { SelectOption } from '@stratum/ui';
@@ -73,11 +72,13 @@ export interface PeerFormProps {
   profiles: XrayProfile[] | null;
   /** Whether this peer has a grant, or null when the grant list was not read. */
   hasNodeEgressGrant: boolean | null;
+  initialDraft?: PeerDraft | null;
+  onDraftChange?: (draft: PeerDraft) => void;
   onSubmit: (operation: DomainMutation, title: string, revokesNodeEgressGrant: boolean) => void;
   onCancel: () => void;
 }
 
-interface Draft {
+export interface PeerDraft {
   name: string;
   node_id: string;
   addr: string;
@@ -86,7 +87,7 @@ interface Draft {
   nested_enabled: boolean;
 }
 
-const toDraft = (p: PeerConfig | null): Draft => ({
+const toDraft = (p: PeerConfig | null): PeerDraft => ({
   name: p?.name ?? '',
   node_id: p?.node_id ?? '',
   addr: p?.addr ?? '',
@@ -106,15 +107,19 @@ export function PeerForm({
   existing,
   profiles,
   hasNodeEgressGrant,
+  initialDraft,
+  onDraftChange,
   onSubmit,
   onCancel,
 }: PeerFormProps) {
   const isNew = peer === null;
-  const [draft, setDraft] = useState<Draft>(() => toDraft(peer));
-  const [touched, setTouched] = useState<Partial<Record<keyof Draft, boolean>>>({});
+  const [draft, setDraft] = useState<PeerDraft>(() => initialDraft ?? toDraft(peer));
+  const [touched, setTouched] = useState<Partial<Record<keyof PeerDraft, boolean>>>({});
 
-  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
-    setDraft((d) => ({ ...d, [key]: value }));
+  const set = <K extends keyof PeerDraft>(key: K, value: PeerDraft[K]) => {
+    const next = { ...draft, [key]: value };
+    setDraft(next);
+    onDraftChange?.(next);
     setTouched((t) => ({ ...t, [key]: true }));
   };
 
@@ -137,18 +142,18 @@ export function PeerForm({
    * daemon remains authoritative — these exist to avoid a round trip for a
    * mistake that is obvious here, not to duplicate its rules. */
   const errors = useMemo(() => {
-    const e: Partial<Record<keyof Draft, string>> = {};
+    const e: Partial<Record<keyof PeerDraft, string>> = {};
     if (isNew) {
       const name = draft.name.trim();
       const nodeID = draft.node_id.trim();
-      if (!name) e.name = 'Required. This is the handle everything else addresses the peer by.';
+      if (!name) e.name = 'Enter a peer name.';
       else if (all.some((p) => p.name === name)) {
         e.name = 'A peer already has this name.';
       }
       if (!nodeID) {
-        e.node_id = 'Required. The CLI does not default a node ID from the peer name.';
+        e.node_id = 'Enter the remote node ID.';
       } else if (all.some((p) => p.node_id === nodeID)) {
-        e.node_id = 'Another peer already uses this node ID; a path through it would be ambiguous.';
+        e.node_id = 'Another peer already uses this node ID.';
       } else if (nodeID === name || all.some((p) => p.name === nodeID)) {
         e.node_id = 'A node ID cannot collide with any peer name, including this one.';
       }
@@ -156,14 +161,14 @@ export function PeerForm({
        * that collides with another peer's node id is refused too. Checking only
        * names let that through to a round trip. */
       if (name && all.some((p) => p.node_id === name)) {
-        e.name = 'Another peer already uses this as its node ID, and lookups match either.';
+        e.name = 'Another peer already uses this as its node ID.';
       }
     }
     /* A peer this node may dial has to have somewhere to dial. `validatePeers`
      * refuses an outbound or bidirectional peer with no address at all, so a
      * field labelled "optional" was inviting a command the daemon rejects. */
     if (dialable && !draft.addr.trim()) {
-      e.addr = 'Required for a peer this node may dial. Set inbound-only, or give it an address.';
+      e.addr = 'An address is required for outbound connections.';
     }
     if (losesInboundPermission && hasNodeEgressGrant === null) {
       e.direction = 'Node egress grants were not read, so an attached grant cannot be revoked atomically.';
@@ -270,8 +275,8 @@ export function PeerForm({
           error={touched.name ? errors.name : undefined}
           description={
             isNew
-              ? 'Unique. Every operation on this peer addresses it by this.'
-              : 'The primary key, and there is no rename — a peer keeps the name it was created with.'
+              ? undefined
+              : 'Cannot be changed after creation.'
           }
         >
           <Input
@@ -290,8 +295,8 @@ export function PeerForm({
           error={touched.node_id ? errors.node_id : undefined}
           description={
             isNew
-              ? 'Required explicitly by the CLI. What path expressions resolve; it is not derived from the peer name.'
-              : 'What path expressions resolve. The CLI does not allow changing it after creation.'
+              ? 'The remote identifier used in paths.'
+              : 'Cannot be changed after creation.'
           }
         >
           <Input
@@ -314,8 +319,8 @@ export function PeerForm({
             error={touched.addr || touched.direction ? errors.addr : undefined}
             description={
               draft.direction === 'inbound'
-                ? 'Optional: an inbound-only peer is never dialled from here.'
-                : 'Required — the daemon refuses a dialable peer with no address.'
+                ? 'Optional for inbound-only peers.'
+                : undefined
             }
           >
             <AddressInput
@@ -323,7 +328,6 @@ export function PeerForm({
               value={draft.addr}
               onChange={(v) => set('addr', v)}
               placeholder="198.51.100.7:443"
-              hint="This one value populates both the address and the gateway address — they are a single value in the backend, not two."
             />
           </Field>
         </FormGridItem>
@@ -333,7 +337,6 @@ export function PeerForm({
             label="May dial"
             group
             error={touched.direction ? errors.direction : undefined}
-            description="Who is permitted to open a connection. A permission, not a traffic direction."
           >
             <SegmentedControl
               label="May dial"
@@ -356,15 +359,15 @@ export function PeerForm({
             error={touched.xray_profile_id || touched.direction ? errors.xray_profile_id : undefined}
             description={
               !profileRequired
-                ? 'Optional while this peer is disabled. Enabling it requires a unique VLESS profile.'
+                ? 'Optional while disabled. Enabling requires a unique VLESS profile.'
                 : draft.direction === 'inbound'
-                  ? 'Required. Identifies the VLESS credential accepted from this peer.'
+                  ? 'Credential accepted from this peer.'
                   : draft.direction === 'bidirectional'
-                    ? 'Required. Used for both the VLESS outbound and inbound peer identity.'
-                    : 'Required. Enabled dialable peers compile through a VLESS outbound.'
+                    ? 'Credential used for incoming and outgoing connections.'
+                    : undefined
             }
           >
-            <Select
+            <Combobox
               options={profileOptions}
               value={draft.xray_profile_id || ''}
               onChange={(v) => set('xray_profile_id', v ?? '')}
@@ -394,33 +397,12 @@ export function PeerForm({
           <Switch
             checked={draft.nested_enabled}
             onCheckedChange={(v) => set('nested_enabled', v)}
-            description="Off means the peer can still be a destination — it just cannot be a middle hop. A permission, not a limitation of the peer."
+            description="Allow paths to continue through this peer."
           >
             May be an intermediate hop
           </Switch>
         </FormGridItem>
       </FormGrid>
-
-      {/* Stated, not offered. Three fields the backend fills in on creation and
-        * accepts no input for — an input it would ignore is worse than none. */}
-      {isNew && (
-        <InlineMessage variant="info">
-          Three fields are filled in on creation and cannot be chosen here: the display name becomes
-          the peer name, the gateway address is copied from the address, and the peer is created
-          enabled and marked rendr-capable.
-        </InlineMessage>
-      )}
-
-      {unchanged && (
-        <InlineMessage variant="info">
-          Nothing has changed, so there is nothing to apply. An edit is a patch: a field you did not
-          touch is left alone, and a change that touches none of them writes nothing while still
-          advancing the revision.
-        </InlineMessage>
-      )}
-      {!isNew && !unchanged && (
-        <Hint>Only the fields you changed are written. The rest are left exactly as they are.</Hint>
-      )}
 
       <FormActions align="end" divider>
         <Button type="button" variant="subtle" onClick={onCancel}>

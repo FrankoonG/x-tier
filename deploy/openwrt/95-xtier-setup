@@ -1,0 +1,4 @@
+#!/bin/sh
+# ImageBuilder/offline-root installs defer setup to the actual device's boot.
+# uci-defaults removes this one-time script only after a successful return.
+exec /usr/libexec/xtier/setup.sh

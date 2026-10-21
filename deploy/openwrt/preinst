@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+if [ -x /etc/init.d/xtier ]; then
+  [ -f /usr/share/xtier/release.json ] && [ ! -L /etc/init.d/xtier ] || {
+    printf '%s\n' 'xtier: an existing service is not recognized as this managed package' >&2
+    exit 1
+  }
+  /etc/init.d/xtier stop
+fi
+# opkg owns binary file replacement. It does not own /etc/xtier's generated data.

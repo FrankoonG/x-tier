@@ -62,6 +62,7 @@ type Manager struct {
 	current          *generation
 	draining         map[uint64]*generation
 	active           map[*leasedConn]struct{}
+	pins             map[*StreamLease]struct{}
 	pending          map[*pendingDial]struct{}
 	operations       int
 	operationChanged chan struct{}
@@ -86,6 +87,7 @@ func NewManager(backend Backend, dialer StreamDialer) *Manager {
 		dial:             dialer,
 		draining:         make(map[uint64]*generation),
 		active:           make(map[*leasedConn]struct{}),
+		pins:             make(map[*StreamLease]struct{}),
 		pending:          make(map[*pendingDial]struct{}),
 		operationChanged: make(chan struct{}),
 	}
@@ -361,6 +363,7 @@ func (m *Manager) CloseNowContext(ctx context.Context) error {
 	defer m.shutdownGate.unlock()
 
 	var connections []*leasedConn
+	var pins []*StreamLease
 	var pending []*pendingDial
 	m.mu.Lock()
 	m.closed = true
@@ -375,6 +378,9 @@ func (m *Manager) CloseNowContext(ctx context.Context) error {
 	for connection := range m.active {
 		connections = append(connections, connection)
 	}
+	for pin := range m.pins {
+		pins = append(pins, pin)
+	}
 	for dial := range m.pending {
 		pending = append(pending, dial)
 	}
@@ -385,6 +391,9 @@ func (m *Manager) CloseNowContext(ctx context.Context) error {
 	}
 	for _, connection := range connections {
 		connection.beginClose()
+	}
+	for _, pin := range pins {
+		pin.beginClose()
 	}
 	if err := m.waitOperations(ctx); err != nil {
 		return err

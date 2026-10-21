@@ -7,8 +7,8 @@ import (
 
 func TestDomainRouteSetIsClosedAndVersioned(t *testing.T) {
 	routes := DomainRoutes()
-	if len(routes) != 24 {
-		t.Fatalf("domain route count=%d, want 24", len(routes))
+	if len(routes) != 28 {
+		t.Fatalf("domain route count=%d, want 28", len(routes))
 	}
 	seen := make(map[string]bool)
 	for _, route := range routes {

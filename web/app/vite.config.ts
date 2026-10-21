@@ -1,12 +1,16 @@
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { Agent } from 'node:https';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { proxyAuthority, rewriteProxyAuthority } from './viteProxyAuthority.ts';
+import { devTLS } from '../devTls.ts';
 
-const controlTarget = 'http://127.0.0.1:19091';
+const controlTarget = process.env.XTIER_CONTROL_TARGET ?? 'https://127.0.0.1:19091';
+if (new URL(controlTarget).protocol !== 'https:') throw new Error('The control bridge requires HTTPS.');
 const controlAuthority = proxyAuthority(controlTarget);
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react()],
   resolve: {
     alias: {
@@ -17,6 +21,8 @@ export default defineConfig({
     },
   },
   server: {
+    https: command === 'serve' ? devTLS(true) : undefined,
+    host: '127.0.0.1',
     port: 5190,
     strictPort: false,
     // The control plane is same-origin in production. During development the
@@ -25,6 +31,9 @@ export default defineConfig({
       '/v1': {
         target: controlTarget,
         changeOrigin: true,
+        agent: process.env.XTIER_CONTROL_CA
+          ? new Agent({ ca: readFileSync(process.env.XTIER_CONTROL_CA) })
+          : undefined,
         configure(proxy) {
           proxy.on('proxyReq', (proxyRequest) => {
             rewriteProxyAuthority(proxyRequest, controlAuthority);
@@ -33,4 +42,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

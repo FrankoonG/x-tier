@@ -16,9 +16,13 @@ type egressAuthorizationSnapshot struct {
 	sourceRevision int64
 	digest         [sha256.Size]byte
 	policies       map[string]egresspolicy.Policy
+	udpPolicies    map[string]egresspolicy.Policy
+	sourceCount    int
+	bookScopes     map[string]string
 }
 
 type canonicalEgressGrant struct {
+	BookID            string                        `json:"book_id,omitempty"`
 	SourceNodeID      string                        `json:"source_node_id"`
 	Network           string                        `json:"network"`
 	AllowCIDRs        []string                      `json:"allow_cidrs,omitempty"`
@@ -36,9 +40,14 @@ func compileEgressAuthorization(cfg configstore.Config) (*egressAuthorizationSna
 
 	canonical := make([]canonicalEgressGrant, 0, len(keys))
 	policies := make(map[string]egresspolicy.Policy, len(keys))
+	udpPolicies := make(map[string]egresspolicy.Policy)
+	sources := make(map[string]struct{})
+	books := map[string]string{}
 	for _, sourceNodeID := range keys {
 		grant := cfg.NodeEgressGrants[sourceNodeID]
-		if sourceNodeID == "" || grant.SourceNodeID != sourceNodeID || grant.Network != "tcp" {
+		books[sourceNodeID] = grant.BookID
+		key, keyErr := configstore.NodeEgressGrantKey(grant.SourceNodeID, grant.Network)
+		if keyErr != nil || key != sourceNodeID {
 			return nil, ErrEgressAuthorizationInvalid
 		}
 		publicAllowed, err := egresspolicy.ParseCanonicalPrefixes(grant.AllowCIDRs)
@@ -61,10 +70,16 @@ func compileEgressAuthorization(cfg configstore.Config) (*egressAuthorizationSna
 		if err != nil {
 			return nil, errors.Join(ErrEgressAuthorizationInvalid, err)
 		}
-		policies[sourceNodeID] = policy
+		if grant.Network == "udp" {
+			udpPolicies[grant.SourceNodeID] = policy
+		} else {
+			policies[grant.SourceNodeID] = policy
+		}
+		sources[grant.SourceNodeID] = struct{}{}
 
 		encoded := canonicalEgressGrant{
-			SourceNodeID:      sourceNodeID,
+			BookID:            grant.BookID,
+			SourceNodeID:      grant.SourceNodeID,
 			Network:           grant.Network,
 			AllowCIDRs:        append([]string(nil), grant.AllowCIDRs...),
 			AllowPrivateCIDRs: append([]string(nil), grant.AllowPrivateCIDRs...),
@@ -90,6 +105,9 @@ func compileEgressAuthorization(cfg configstore.Config) (*egressAuthorizationSna
 		sourceRevision: cfg.Revision,
 		digest:         sha256.Sum256(payload),
 		policies:       policies,
+		udpPolicies:    udpPolicies,
+		sourceCount:    len(sources),
+		bookScopes:     books,
 	}, nil
 }
 

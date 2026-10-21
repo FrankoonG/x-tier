@@ -1,0 +1,40 @@
+# Managed by xtier Linux installer, format 1. Use systemctl edit for overrides.
+[Unit]
+Description=X-Tier daemon
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=xtier
+Group=xtier
+WorkingDirectory=/etc/xtier
+UMask=0077
+ExecStart=@PREFIX@/current/xtierd --config /etc/xtier/xtier.json --control 127.0.0.1:@CONTROL_PORT@ --web= --web-root= --web-host=
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/xtier
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=@PRIVATE_DEVICES@
+DevicePolicy=closed
+@DEVICE_ALLOW@
+CapabilityBoundingSet=@CAPABILITIES@
+AmbientCapabilities=@CAPABILITIES@
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

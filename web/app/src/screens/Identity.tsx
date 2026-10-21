@@ -365,7 +365,7 @@ export function Identity() {
       header={
         <PageHeader
           title="Identity"
-          description="Whether a seed file on disk actually backs the node ID this configuration claims."
+          description="Node identity and local key status."
           meta={
             info ? (
               <Badge variant={BADGE[info.severity]}>{info.label}</Badge>
@@ -617,17 +617,7 @@ export function Identity() {
         )}
       </Columns>
 
-      <Card variant="outlined" padding="none">
-        {/* `padding="sm"` is load-bearing: with the card at `padding="none"` the
-          * header inherits none, and its title lands flush against the border
-          * while every table cell does the same. */}
-        <CardHeader
-          padding="sm"
-          headingLevel={2}
-          title="The six identity states"
-          description="Mutually exclusive conditions — a node is in exactly one. Resolved by is the column that matters."
-        />
-        <CardBody padding="none">
+      <Disclosure title="Identity state reference" headingLevel={2} variant="contained" size="sm">
           <ScrollArea orientation="both" maxHeight="26rem" label="Identity states">
             <Table
               data={ORDER.map((id) => ({ id, ...STATES[id] }))}
@@ -643,8 +633,7 @@ export function Identity() {
               caption="Identity states, and what resolves each one"
             />
           </ScrollArea>
-        </CardBody>
-      </Card>
+      </Disclosure>
 
       <Card variant="outlined">
         <CardHeader
@@ -652,8 +641,7 @@ export function Identity() {
           /* Not "Display name": that is the field's label, six lines down, and
             * a card whose title repeats its only control's label has told the
             * operator nothing twice. The title says what the card is FOR. */
-          title="What this node is called"
-          description="A label for people reading this panel. Nothing resolves by it — the node ID is the identifier."
+          title="Node name"
         />
         <CardBody>
           <form

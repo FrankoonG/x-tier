@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -173,8 +175,11 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 	if status.Rendr.State != controlapi.RuntimeStateRunning || status.Rendr.InstanceID != "" ||
 		status.Rendr.InstanceIDSource == "" || status.Rendr.StreamFactory != "xray-stream" ||
 		status.Rendr.StreamCarrier != "unknown" || status.Rendr.MobilityMode != "redial_attach" ||
-		status.Rendr.EndpointOwned || status.Rendr.PacketSupported {
+		status.Rendr.EndpointOwned {
 		t.Fatalf("rendr status fabricated an instance: %+v", status.Rendr)
+	}
+	if !status.Rendr.PacketSupported || status.Rendr.PacketMaxPayload != rendradapter.MaxPacketPayload {
+		t.Fatalf("rendr packet capability was not projected through the control API: %+v", status.Rendr)
 	}
 	if status.Xray.State != controlapi.RuntimeStateRunning || status.Xray.Current == nil ||
 		status.Xray.Current.Generation != 1 ||
@@ -883,7 +888,18 @@ func TestDaemonServesBuiltWebAppThroughAuthenticatedBridge(t *testing.T) {
 	if d.WebAddr() == "" || d.WebAddr() == d.Addr() {
 		t.Fatalf("invalid web/control addresses: web=%q control=%q", d.WebAddr(), d.Addr())
 	}
-	response, err := http.Get("http://" + d.WebAddr() + "/")
+	inventory, err := d.stateStore.ReadTLSInventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(inventory.Certificates[inventory.Bindings["panel"]].CertificatePEM)) {
+		t.Fatal("panel certificate is invalid")
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	t.Cleanup(transport.CloseIdleConnections)
+	webClient := &http.Client{Transport: transport}
+	response, err := webClient.Get("https://" + d.WebAddr() + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -902,17 +918,31 @@ func TestDaemonServesBuiltWebAppThroughAuthenticatedBridge(t *testing.T) {
 	if webCredential == controlToken {
 		t.Fatal("Web credential reused the control token")
 	}
-	loginBody, err := json.Marshal(map[string]string{"credential": webCredential})
+	loginBody, err := json.Marshal(map[string]string{"username": "operator", "password": "daemon-test-password"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, "http://"+d.WebAddr()+webbridge.SessionPath, bytes.NewReader(loginBody))
+	request, err := http.NewRequest(http.MethodPost, "https://"+d.WebAddr()+webbridge.AccountSetupPath, bytes.NewReader(loginBody))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Origin", "http://"+d.WebAddr())
+	request.Header.Set("Origin", "https://"+d.WebAddr())
 	request.Header.Set("Content-Type", "application/json")
-	response, err = http.DefaultClient.Do(request)
+	response, err = webClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("web account setup response=%d", response.StatusCode)
+	}
+	request, err = http.NewRequest(http.MethodPost, "https://"+d.WebAddr()+webbridge.SessionPath, bytes.NewReader(loginBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", "https://"+d.WebAddr())
+	request.Header.Set("Content-Type", "application/json")
+	response, err = webClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -930,21 +960,21 @@ func TestDaemonServesBuiltWebAppThroughAuthenticatedBridge(t *testing.T) {
 	}
 	var sessionCookie *http.Cookie
 	for _, cookie := range response.Cookies() {
-		if cookie.Name == webbridge.SessionCookieName && cookie.Value != "" && cookie.MaxAge > 0 {
+		if cookie.Name == webbridge.SessionCookieName && cookie.Value != "" && cookie.MaxAge > 0 && cookie.Secure && cookie.HttpOnly {
 			sessionCookie = cookie
 		}
 	}
 	if sessionCookie == nil {
 		t.Fatal("web login did not issue a live session cookie")
 	}
-	request, err = http.NewRequest(http.MethodGet, "http://"+d.WebAddr()+controlapi.StatusPath, nil)
+	request, err = http.NewRequest(http.MethodGet, "https://"+d.WebAddr()+controlapi.StatusPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.AddCookie(sessionCookie)
-	request.Header.Set("Origin", "http://"+d.WebAddr())
+	request.Header.Set("Origin", "https://"+d.WebAddr())
 	request.Header.Set(webbridge.CSRFHeader, csrf)
-	response, err = http.DefaultClient.Do(request)
+	response, err = webClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}

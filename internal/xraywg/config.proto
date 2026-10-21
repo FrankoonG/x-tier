@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package xtier.xraywg;
+option go_package = "github.com/FrankoonG/x-tier/internal/xraywg";
+
+// Device contains the pinned Xray WireGuard DeviceConfig protobuf. The unique
+// envelope registers only X-Tier's owned server; upstream clients are unchanged.
+message Config {
+  bytes device = 1;
+}

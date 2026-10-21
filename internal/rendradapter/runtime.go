@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,9 +49,9 @@ const (
 	// MaxActiveSessions is the derived maximum after both independently
 	// enforced direction caps are full.
 	MaxActiveSessions = MaxClientSessions + MaxAcceptedSessions
-	// One extra reservation lets the accept loop consume and reject overflow
-	// sessions serially while all active accepted slots remain occupied.
-	acceptedAdmissionSlots = MaxAcceptedSessions + 1
+	// Each stream/packet accept loop retains one reservation while waiting or
+	// rejecting overflow; both session kinds share the active admission cap.
+	acceptedAdmissionSlots = MaxAcceptedSessions + 2
 )
 
 // A high-level rendr close can fan out into an external path callback. Live
@@ -134,10 +135,35 @@ type OriginClaim struct {
 	ClaimedPeerNodeID string
 	InboundTag        string
 	PrincipalHandle   string
+	secure            *TerminalIngress
+}
+
+func (c OriginClaim) CarrierPeerNodeID() string {
+	if c.secure != nil {
+		if in, ok := c.secure.conn.Ingress(); ok {
+			return in.ImmediateNodeID.String()
+		}
+	}
+	return c.ClaimedPeerNodeID
+}
+func (c OriginClaim) BookID() string {
+	if c.secure != nil {
+		return c.secure.conn.Binding().BookID
+	}
+	return ""
 }
 
 func (c OriginClaim) Validate() error {
-	if c.Assurance != OriginAssuranceXrayBearer {
+	if c.Assurance == OriginAssuranceNodeSession {
+		if c.secure == nil || c.secure.validate() != nil {
+			return errors.New("rendradapter: live terminal proof required")
+		}
+		binding := c.secure.conn.Binding()
+		ingress, ok := c.secure.conn.Ingress()
+		if !ok || c.ClaimedPeerNodeID != binding.SourceNodeID.String() || c.InboundTag != ingress.InboundID || c.PrincipalHandle != ingress.AccountHandle {
+			return errors.New("rendradapter: secure origin binding mismatch")
+		}
+	} else if c.Assurance != OriginAssuranceXrayBearer || c.secure != nil {
 		return errors.New("rendradapter: unsupported origin assurance")
 	}
 	for _, field := range []struct {
@@ -216,6 +242,7 @@ type RuntimeStatus struct {
 	State            string `json:"state"`
 	ActiveClient     int64  `json:"active_client_sessions"`
 	ActiveAccepted   int64  `json:"active_accepted_sessions"`
+	ReservedAccepted int64  `json:"reserved_accepted_sessions"`
 	PendingCleanup   int64  `json:"pending_cleanup_tasks"`
 	AcceptedFlowIDs  int    `json:"accepted_flow_ids"`
 	TotalClient      uint64 `json:"total_client_sessions"`
@@ -231,21 +258,25 @@ type RuntimeStatus struct {
 	MobilityMode     string    `json:"mobility_mode"`
 	EndpointOwned    bool      `json:"endpoint_owned"`
 	PacketSupported  bool      `json:"packet_supported"`
+	PacketMaxPayload int       `json:"packet_max_payload,omitempty"`
 	InstanceID       string    `json:"instance_id,omitempty"`
 	InstanceIDSource string    `json:"instance_id_source,omitempty"`
 }
 
 // Runtime owns exactly one rendr.Runtime for one xtierd process.
 type Runtime struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	runtime  *rendr.Runtime
-	source   *carrierListener
-	listener *rendr.SessionListener
+	observedMu sync.Mutex
+	observed   map[string]any
+	ctx        context.Context
+	cancel     context.CancelFunc
+	runtime    *rendr.Runtime
+	source     *carrierListener
+	listener   *rendr.SessionListener
 
-	dialMu       sync.RWMutex
-	streamDialer StreamDialer
-	egressDialer EgressDialer
+	dialMu             sync.RWMutex
+	streamDialer       StreamDialer
+	egressDialer       EgressDialer
+	packetEgressDialer PacketEgressDialer
 
 	activeClient     atomic.Int64
 	activeAccepted   atomic.Int64
@@ -258,11 +289,12 @@ type Runtime struct {
 	lastError string
 
 	clientsMu               sync.Mutex
-	clients                 map[*trackedConn]struct{}
+	clients                 map[applicationSession]struct{}
 	clientsWG               sync.WaitGroup
 	dialWG                  sync.WaitGroup
 	admissionMu             sync.Mutex
 	activeSessions          int64
+	reservedAccepted        int64
 	sessionsDrained         bool
 	sessionsClosed          chan struct{}
 	sessionCloseWG          sync.WaitGroup
@@ -276,6 +308,11 @@ type Runtime struct {
 	handshakeTimeout        time.Duration
 	claimMu                 sync.Mutex
 	pendingClaims           map[string]OriginClaim
+	bindingsMu              sync.Mutex
+	bindings                map[string]*CarrierBinding
+	secureMu                sync.Mutex
+	secureWG                sync.WaitGroup
+	secureIngress           map[*TerminalIngress]struct{}
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -302,7 +339,7 @@ func NewRuntime(ctx context.Context) (*Runtime, error) {
 		runtime:                 rr,
 		source:                  newCarrierListener(),
 		closed:                  make(chan struct{}),
-		clients:                 make(map[*trackedConn]struct{}),
+		clients:                 make(map[applicationSession]struct{}),
 		sessionsClosed:          make(chan struct{}),
 		acceptedSlots:           make(chan struct{}, acceptedAdmissionSlots),
 		rendrWriteHalfCallbacks: make(chan struct{}, maxConcurrentRuntimeRendrWriteHalfCallbacks),
@@ -310,6 +347,7 @@ func NewRuntime(ctx context.Context) (*Runtime, error) {
 		rendrRejectCallbacks:    make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks),
 		handshakeTimeout:        openHandshakeTimeout,
 		pendingClaims:           make(map[string]OriginClaim),
+		bindings:                make(map[string]*CarrierBinding),
 	}
 	if err := rr.RegisterStreamFactory(xrayStreamFactory, rendr.StreamFactory{
 		Carrier: rendr.CarrierUnknown,
@@ -331,7 +369,7 @@ func NewRuntime(ctx context.Context) (*Runtime, error) {
 	r.listener = listener
 	r.wg.Add(2)
 	go r.acceptLoop()
-	go r.rejectUnsupportedPacketLoop()
+	go r.acceptPacketLoop()
 	return r, nil
 }
 
@@ -359,11 +397,21 @@ func (r *Runtime) SetDialers(stream StreamDialer, egress EgressDialer) error {
 // local bearer claim into the Runtime.Listen source. Ownership transfers only
 // after a successful return.
 func (r *Runtime) InjectCarrier(ctx context.Context, claim OriginClaim, conn net.Conn) error {
+	if claim.Assurance != OriginAssuranceXrayBearer {
+		return errors.New("rendradapter: secure carrier requires reserved ingress")
+	}
+	return r.injectCarrier(ctx, claim, conn)
+}
+
+func (r *Runtime) injectCarrier(ctx context.Context, claim OriginClaim, conn net.Conn) error {
 	if r == nil || r.source == nil {
 		return errors.New("rendradapter: runtime unavailable")
 	}
 	if err := claim.Validate(); err != nil {
 		return err
+	}
+	if claim.secure != nil && (claim.secure.owner != r || conn != claim.secure.conn) {
+		return errors.New("rendradapter: terminal ingress owner mismatch")
 	}
 	if conn == nil {
 		return errors.New("rendradapter: nil carrier connection")
@@ -415,40 +463,85 @@ func (r *Runtime) releaseCarrierClaim(token string) {
 	r.claimMu.Unlock()
 }
 
-func (r *Runtime) consumeCarrierClaim(conn rendr.Conn) (OriginClaim, error) {
+func (r *Runtime) consumeCarrierClaim(conn interface{ Paths() []rendr.PathInfo }) (OriginClaim, error) {
 	if conn == nil {
 		return OriginClaim{}, errors.New("rendradapter: accepted stream has no carrier claim")
 	}
-	token := ""
+	tokens := map[string]bool{}
 	for _, path := range conn.Paths() {
-		candidate, ok := carrierAdmissionToken(path.RemoteAddr)
+		token, ok := carrierAdmissionToken(path.RemoteAddr)
 		if !ok {
-			candidate, ok = carrierAdmissionToken(path.Spec.Address)
+			token, ok = carrierAdmissionToken(path.Spec.Address)
 		}
-		if !ok {
-			continue
+		if ok {
+			tokens[token] = true
 		}
-		if token != "" && token != candidate {
-			return OriginClaim{}, errors.New("rendradapter: accepted stream has ambiguous carrier claims")
-		}
-		token = candidate
 	}
-	if token == "" {
+	if len(tokens) == 0 {
 		return OriginClaim{}, errors.New("rendradapter: accepted stream has no carrier claim")
 	}
+	names := make([]string, 0, len(tokens))
+	for token := range tokens {
+		names = append(names, token)
+	}
+	sort.Strings(names)
 	r.claimMu.Lock()
-	claim, ok := r.pendingClaims[token]
-	if ok {
-		delete(r.pendingClaims, token)
+	claims := make([]OriginClaim, 0, len(names))
+	for _, token := range names {
+		claim, ok := r.pendingClaims[token]
+		if !ok {
+			r.claimMu.Unlock()
+			return OriginClaim{}, errors.New("rendradapter: accepted carrier proof is unavailable")
+		}
+		claims = append(claims, claim)
 	}
 	r.claimMu.Unlock()
-	if !ok {
-		return OriginClaim{}, errors.New("rendradapter: accepted stream carrier claim is unavailable")
+	first := claims[0]
+	for _, claim := range claims {
+		if err := claim.Validate(); err != nil {
+			return OriginClaim{}, err
+		}
+		if !sameCarrierOrigin(first, claim) {
+			return OriginClaim{}, errors.New("rendradapter: group carrier identities differ")
+		}
 	}
-	return claim, nil
+	if len(claims) > 1 && first.secure == nil {
+		return OriginClaim{}, errors.New("rendradapter: multipath requires verified node identity")
+	}
+	r.claimMu.Lock()
+	delete(r.pendingClaims, names[0])
+	r.claimMu.Unlock()
+	return first, nil
+}
+
+func sameCarrierOrigin(a, b OriginClaim) bool {
+	if a.Assurance != b.Assurance || a.ClaimedPeerNodeID != b.ClaimedPeerNodeID {
+		return false
+	}
+	if a.secure == nil || b.secure == nil {
+		return a == b
+	}
+	x, y := a.secure.conn.Binding(), b.secure.conn.Binding()
+	return a.secure.owner == b.secure.owner && a.secure.instance == b.secure.instance && a.secure.conn.AuthorityContext() == b.secure.conn.AuthorityContext() && x.BookID == y.BookID && x.SourceNodeID == y.SourceNodeID && x.TargetNodeID == y.TargetNodeID && x.Service == y.Service && x.Mode == y.Mode
 }
 
 func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) (net.Conn, error) {
+	return r.DialWithCarrier(ctx, peerTag, target, nil)
+}
+
+func (r *Runtime) DialWithCarrier(ctx context.Context, peerTag string, target Destination, binding *CarrierBinding) (_ net.Conn, resultErr error) {
+	releaseBinding := carrierRelease(binding)
+	frozen, freezeErr := cloneCarrierGroup(binding)
+	if freezeErr != nil {
+		releaseBinding()
+		return nil, freezeErr
+	}
+	binding = frozen
+	defer func() {
+		if resultErr != nil {
+			releaseBinding()
+		}
+	}()
 	if r == nil || r.runtime == nil {
 		return nil, errors.New("rendradapter: runtime unavailable")
 	}
@@ -464,6 +557,18 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 	if err := r.beginClientAttempt(); err != nil {
 		return nil, err
 	}
+	root, releaseDescriptor, err := r.bindCarrierTarget(peerTag, binding, releaseBinding)
+	if err != nil {
+		r.dialWG.Done()
+		r.finishSession(&r.activeClient)
+		return nil, err
+	}
+	retainedDescriptor := false
+	defer func() {
+		if !retainedDescriptor {
+			releaseDescriptor()
+		}
+	}()
 	applicationOwned := true
 	defer func() {
 		r.dialWG.Done()
@@ -471,7 +576,7 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 			r.finishSession(&r.activeClient)
 		}
 	}()
-	dialCtx, cancelDial := context.WithCancel(ctx)
+	dialCtx, cancelDial := carrierAuthority(ctx, binding)
 	stopRuntimeCancel := context.AfterFunc(r.ctx, cancelDial)
 	contextOwned := true
 	defer func() {
@@ -481,11 +586,7 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 		}
 	}()
 
-	conn, err := r.runtime.Dial(dialCtx, rendr.SessionConfig{Root: rendr.Path(peerTag, rendr.PathSpec{
-		Transport: xrayStreamFactory,
-		Address:   peerTag,
-		Opts:      map[string]string{"name": peerTag},
-	})})
+	conn, err := r.runtime.Dial(dialCtx, rendr.SessionConfig{Root: root})
 	if err != nil {
 		r.recordError(classifyRendrDialError(err))
 		return nil, err
@@ -494,13 +595,18 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 	interrupt := func() {
 		interruptOnce.Do(func() { r.scheduleSessionConnInterrupt(conn, r) })
 	}
+	if binding != nil && binding.ExpectedRuntime != ([16]byte{}) && [16]byte(conn.Status().Peer.InstanceID) != binding.ExpectedRuntime {
+		interrupt()
+		return nil, errors.New("rendradapter: terminal proof and Rendr HELLO runtime differ")
+	}
 	if err := r.openSession(dialCtx, conn, target, interrupt); err != nil {
 		interrupt()
 		r.recordError(categoryOf(err))
 		return nil, err
 	}
-	tracked := &trackedConn{Conn: conn, rendrOwner: r}
-	tracked.release = func() { r.releaseClient(tracked) }
+	tracked := &trackedConn{Conn: conn, rendrOwner: r, applicationDone: make(chan struct{}), done: make(chan struct{})}
+	forget := func() {}
+	tracked.release = func() { forget(); releaseDescriptor(); r.releaseClient(tracked) }
 	tracked.finishApplication = func() { r.finishSession(&r.activeClient) }
 	tracked.interruptApplication = func() {
 		stopRuntimeCancel()
@@ -515,13 +621,22 @@ func (r *Runtime) Dial(ctx context.Context, peerTag string, target Destination) 
 		interrupt()
 		return nil, net.ErrClosed
 	}
+	forget = r.observe("client", conn)
 	r.clients[tracked] = struct{}{}
 	r.clientsWG.Add(1)
 	r.totalClient.Add(1)
 	applicationOwned = false
 	contextOwned = false
+	retainedDescriptor = true
 	r.clientsMu.Unlock()
 	r.admissionMu.Unlock()
+	go func() {
+		select {
+		case <-dialCtx.Done():
+			_ = tracked.Close()
+		case <-tracked.done:
+		}
+	}()
 	return tracked, nil
 }
 
@@ -698,7 +813,7 @@ func (w *connectionCancellationWatcher) Cause() error {
 	return w.cause
 }
 
-func (r *Runtime) releaseClient(conn *trackedConn) {
+func (r *Runtime) releaseClient(conn applicationSession) {
 	released := false
 	r.clientsMu.Lock()
 	if _, ok := r.clients[conn]; ok {
@@ -734,10 +849,21 @@ func (r *Runtime) Status() RuntimeStatus {
 	if r.listener != nil {
 		flows = len(r.listener.FlowIDs())
 	}
+	r.dialMu.RLock()
+	packetSupported := r.packetEgressDialer != nil
+	r.dialMu.RUnlock()
+	packetMax := 0
+	if packetSupported {
+		packetMax = MaxPacketPayload
+	}
+	r.admissionMu.Lock()
+	reservedAccepted := r.reservedAccepted
+	r.admissionMu.Unlock()
 	return RuntimeStatus{
 		State:            state,
 		ActiveClient:     r.activeClient.Load(),
 		ActiveAccepted:   r.activeAccepted.Load(),
+		ReservedAccepted: reservedAccepted,
 		PendingCleanup:   r.pendingCleanup.Load(),
 		AcceptedFlowIDs:  flows,
 		TotalClient:      r.totalClient.Load(),
@@ -750,9 +876,36 @@ func (r *Runtime) Status() RuntimeStatus {
 		StreamCarrier:    "unknown",
 		MobilityMode:     "redial_attach",
 		EndpointOwned:    false,
-		PacketSupported:  false,
-		InstanceIDSource: "not_exposed_by_pinned_rendr_api",
+		PacketSupported:  packetSupported,
+		PacketMaxPayload: packetMax,
+		InstanceID:       runtimeInstanceText(r.runtime),
+		InstanceIDSource: "rendr_runtime",
 	}
+}
+
+func runtimeInstanceText(runtime *rendr.Runtime) string {
+	if runtime == nil {
+		return ""
+	}
+	id := runtime.InstanceID()
+	if id == (rendr.InstanceID{}) {
+		return ""
+	}
+	return hex.EncodeToString(id[:])
+}
+
+// LocalInstanceID is available before any leaf factory/session executes. It
+// reports the owned Rendr Runtime's public immutable identity, not an app ID or
+// a value learned from a peer. A closed runtime cannot authorize a new binding.
+func (r *Runtime) LocalInstanceID() (rendr.InstanceID, error) {
+	if r == nil || r.runtime == nil || r.closing.Load() {
+		return rendr.InstanceID{}, net.ErrClosed
+	}
+	id := r.runtime.InstanceID()
+	if id == (rendr.InstanceID{}) {
+		return id, net.ErrClosed
+	}
+	return id, nil
 }
 
 func (r *Runtime) Close() error {
@@ -836,13 +989,14 @@ func (r *Runtime) beginClose() {
 		r.closeSessionsIfDrainedLocked()
 		r.admissionMu.Unlock()
 		r.revokeClientSessions()
+		r.closeTerminalIngress()
 		go r.shutdown()
 	})
 }
 
 func (r *Runtime) revokeClientSessions() {
 	r.clientsMu.Lock()
-	clients := make([]*trackedConn, 0, len(r.clients))
+	clients := make([]applicationSession, 0, len(r.clients))
 	for conn := range r.clients {
 		clients = append(clients, conn)
 	}
@@ -868,8 +1022,9 @@ func (r *Runtime) closeSessionsIfDrainedLocked() {
 }
 
 func (r *Runtime) shutdown() {
+	r.secureWG.Wait()
 	r.clientsMu.Lock()
-	clients := make([]*trackedConn, 0, len(r.clients))
+	clients := make([]applicationSession, 0, len(r.clients))
 	for conn := range r.clients {
 		clients = append(clients, conn)
 	}
@@ -911,13 +1066,13 @@ func (r *Runtime) shutdown() {
 func (r *Runtime) forceUnblock() {
 	r.cancel()
 	r.clientsMu.Lock()
-	clients := make([]*trackedConn, 0, len(r.clients))
+	clients := make([]applicationSession, 0, len(r.clients))
 	for conn := range r.clients {
 		clients = append(clients, conn)
 	}
 	r.clientsMu.Unlock()
 	for _, conn := range clients {
-		go func(conn *trackedConn) { _ = conn.Close() }(conn)
+		go func(conn applicationSession) { _ = conn.Close() }(conn)
 	}
 	if r.listener != nil {
 		go func() { _ = r.listener.Close() }()
@@ -978,6 +1133,9 @@ func actionableCloseError(err error) error {
 }
 
 func (r *Runtime) dialCarrier(ctx context.Context, peerTag string) (net.Conn, error) {
+	if strings.HasPrefix(peerTag, carrierBindingPrefix) {
+		return r.dialBoundCarrier(ctx, peerTag)
+	}
 	r.dialMu.RLock()
 	dialer := r.streamDialer
 	r.dialMu.RUnlock()
@@ -993,7 +1151,7 @@ func (r *Runtime) beginAcceptedSession() error {
 	if r.closing.Load() {
 		return net.ErrClosed
 	}
-	if r.activeAccepted.Load() >= MaxAcceptedSessions {
+	if r.activeAccepted.Load()+r.reservedAccepted >= MaxAcceptedSessions {
 		r.rejectedAccepted.Add(1)
 		return ErrSessionCapacity
 	}
@@ -1032,7 +1190,7 @@ func (r *Runtime) acceptLoop() {
 			r.recordError(runtimeErrorProtocol)
 			continue
 		}
-		if err := r.beginAcceptedSession(); err != nil {
+		if err := r.adoptAcceptedClaim(claim); err != nil {
 			r.retireUnadmittedAccepted(conn)
 			<-r.acceptedSlots
 			if errors.Is(err, net.ErrClosed) {
@@ -1041,6 +1199,7 @@ func (r *Runtime) acceptLoop() {
 			continue
 		}
 		go func() {
+			defer finishSecureFlow(claim)
 			defer r.wg.Done()
 			defer func() { <-r.acceptedSlots }()
 			defer r.finishSession(&r.activeAccepted)
@@ -1051,30 +1210,7 @@ func (r *Runtime) acceptLoop() {
 	}
 }
 
-func (r *Runtime) rejectUnsupportedPacketLoop() {
-	defer r.wg.Done()
-	for {
-		conn, err := r.listener.AcceptPacket(r.ctx)
-		if err != nil {
-			if r.ctx.Err() == nil {
-				category := runtimeErrorCarrier
-				if isRendrLocalBoundaryError(err) {
-					category = runtimeErrorInternal
-				}
-				r.recordError(category)
-				r.acceptFailed.Store(true)
-			}
-			return
-		}
-		// rendr v1 stream sources can negotiate either session kind, while
-		// x-tier currently exposes only streams. Synchronous rejection keeps
-		// the packet queue and close work bounded under hostile input.
-		r.recordError(runtimeErrorProtocol)
-		_ = conn.Close()
-	}
-}
-
-func (r *Runtime) retireUnadmittedAccepted(conn rendr.Conn) {
+func (r *Runtime) retireUnadmittedAccepted(conn io.Closer) {
 	if conn == nil {
 		return
 	}
@@ -1089,14 +1225,14 @@ func (r *Runtime) retireUnadmittedAccepted(conn rendr.Conn) {
 	select {
 	case r.rendrRejectCallbacks <- struct{}{}:
 	case <-done:
-		r.scheduleSessionConnClose(conn, r)
+		r.scheduleSessionTask(func() { _ = closeRendrConnection(conn, r) })
 		return
 	}
 	select {
 	case processRendrRejectCallbacks <- struct{}{}:
 	case <-done:
 		<-r.rendrRejectCallbacks
-		r.scheduleSessionConnClose(conn, r)
+		r.scheduleSessionTask(func() { _ = closeRendrConnection(conn, r) })
 		return
 	}
 	r.pendingCleanup.Add(1)
@@ -1111,12 +1247,22 @@ func (r *Runtime) retireUnadmittedAccepted(conn rendr.Conn) {
 }
 
 func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
+	forget := r.observe("accepted", conn)
+	defer forget()
+	flowCtx, releaseFlow := r.acceptedFlowContext(origin)
+	defer releaseFlow()
 	var carrierCloseOnce sync.Once
+	var carrierClosed <-chan struct{}
 	closeCarrier := func() {
-		carrierCloseOnce.Do(func() { r.scheduleSessionConnClose(conn, r) })
+		carrierCloseOnce.Do(func() { carrierClosed = r.scheduleJoinedTask(func() { _ = closeRendrConnection(conn, r) }) })
 	}
-	defer closeCarrier()
-	handshakeCtx, cancel := context.WithTimeout(r.ctx, r.handshakeTimeout)
+	defer func() {
+		closeCarrier()
+		if origin.secure != nil {
+			<-carrierClosed
+		}
+	}()
+	handshakeCtx, cancel := context.WithTimeout(flowCtx, r.handshakeTimeout)
 	defer cancel()
 	handshakeWatcher := watchConnectionCancellation(handshakeCtx, nil, func() {
 		r.scheduleSessionTask(func() { _ = conn.SetDeadline(time.Now()) })
@@ -1175,10 +1321,16 @@ func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
 		return categorized(category, err)
 	}
 	var upstreamCloseOnce sync.Once
+	var upstreamClosed <-chan struct{}
 	closeUpstream := func() {
-		upstreamCloseOnce.Do(func() { r.scheduleSessionConnClose(upstream, nil) })
+		upstreamCloseOnce.Do(func() { upstreamClosed = r.scheduleJoinedTask(func() { _ = upstream.Close() }) })
 	}
-	defer closeUpstream()
+	defer func() {
+		closeUpstream()
+		if origin.secure != nil {
+			<-upstreamClosed
+		}
+	}()
 	if err := handshakeWatcher.Commit(); err != nil {
 		category := runtimeErrorCanceled
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -1196,7 +1348,12 @@ func (r *Runtime) serveAccepted(conn rendr.Conn, origin OriginClaim) error {
 		}
 		return categorized(category, err)
 	}
-	return categorized(runtimeErrorStream, proxyStreamWithInterrupt(r.ctx, conn, upstream, func() {
+	var left, right net.Conn = conn, upstream
+	if origin.secure != nil {
+		left = &authorityFlowConn{Conn: conn, ctx: flowCtx}
+		right = &authorityFlowConn{Conn: upstream, ctx: flowCtx}
+	}
+	return categorized(runtimeErrorStream, proxyStreamWithInterrupt(flowCtx, left, right, func() {
 		closeCarrier()
 		closeUpstream()
 	}, r.scheduleSessionTask, r, nil))
@@ -1254,6 +1411,16 @@ func (r *Runtime) scheduleSessionTask(task func()) {
 	}()
 }
 
+// The receipt closes only after callback and accounting complete, so a secure
+// generation can retain its flow owner through physical endpoint cleanup.
+func (r *Runtime) scheduleJoinedTask(task func()) <-chan struct{} {
+	done := make(chan struct{})
+	r.pendingCleanup.Add(1)
+	r.sessionCloseWG.Add(1)
+	go func() { defer close(done); defer r.sessionCloseWG.Done(); defer r.pendingCleanup.Add(-1); task() }()
+	return done
+}
+
 func invokeBoundedRendrCallback(
 	runtimePermits chan struct{},
 	processPermits chan struct{},
@@ -1289,7 +1456,7 @@ func invokeRendrLifecycleCallback(
 	return invokeBoundedRendrCallback(runtimePermits, processPermits, callback)
 }
 
-func closeRendrConnection(conn net.Conn, owner *Runtime) error {
+func closeRendrConnection(conn io.Closer, owner *Runtime) error {
 	if conn == nil {
 		return nil
 	}
@@ -1352,7 +1519,7 @@ func classifyOpenError(err error) runtimeErrorCategory {
 	switch {
 	case err == nil:
 		return runtimeErrorInternal
-	case errors.Is(err, errTerminalInvalidRequest), errors.Is(err, errInvalidAck):
+	case errors.Is(err, errTerminalInvalidRequest), errors.Is(err, errInvalidAck), errors.Is(err, ErrPacketProtocol):
 		return runtimeErrorProtocol
 	case errors.Is(err, errTerminalUnavailable):
 		return runtimeErrorEgressUnavailable
@@ -1401,14 +1568,22 @@ type trackedConn struct {
 	applicationFinished  bool
 	finishApplication    func()
 	interruptApplication func()
+	applicationDone      chan struct{}
+	done                 chan struct{}
 }
 
 func (c *trackedConn) Close() error {
 	c.revokeApplicationIO()
 	c.closeOnce.Do(func() {
 		c.closeErr = closeRendrConnection(c.Conn, c.rendrOwner)
+		if c.applicationDone != nil {
+			<-c.applicationDone
+		}
 		if c.release != nil {
 			c.release()
+		}
+		if c.done != nil {
+			close(c.done)
 		}
 	})
 	return c.closeErr
@@ -1431,12 +1606,10 @@ func (c *trackedConn) Write(payload []byte) (int, error) {
 }
 
 func (c *trackedConn) CloseWrite() error {
-	c.applicationMu.Lock()
-	revoked := c.applicationRevoked
-	c.applicationMu.Unlock()
-	if revoked {
+	if !c.beginApplicationIO() {
 		return net.ErrClosed
 	}
+	defer c.finishApplicationIO()
 	if closer, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return closeRendrWriteHalf(closer, c.rendrOwner)
 	}
@@ -1465,6 +1638,9 @@ func (c *trackedConn) finishApplicationIO() {
 	if finish != nil {
 		finish()
 	}
+	if finish != nil && c.applicationDone != nil {
+		close(c.applicationDone)
+	}
 }
 
 func (c *trackedConn) revokeApplicationIO() {
@@ -1485,6 +1661,9 @@ func (c *trackedConn) revokeApplicationIO() {
 	c.applicationMu.Unlock()
 	if finish != nil {
 		finish()
+	}
+	if finish != nil && c.applicationDone != nil {
+		close(c.applicationDone)
 	}
 }
 

@@ -1,0 +1,16 @@
+@layer stratum.overrides {
+  .xtier-settings {
+    --stratum-field-label-width: 18rem;
+    display: grid;
+    gap: var(--stratum-space-10);
+  }
+
+  .xtier-settings .stratum-field__control {
+    inline-size: min(100%, 24rem);
+  }
+
+  .xtier-settings__status {
+    color: var(--stratum-text-muted);
+    font-size: var(--stratum-text-xs);
+  }
+}

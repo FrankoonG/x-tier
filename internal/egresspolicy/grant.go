@@ -13,7 +13,8 @@ var (
 	ErrDuplicatePrefix = errors.New("egresspolicy: duplicate CIDR")
 )
 
-// PortRange is an inclusive TCP destination-port range.
+// PortRange is an inclusive destination-port range. The caller selects the
+// policy for the authenticated source and explicit TCP or UDP network first.
 type PortRange struct {
 	From uint16
 	To   uint16

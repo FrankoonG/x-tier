@@ -41,6 +41,29 @@ const (
 	ConfigRevisionHighWater
 	RejectedConfig
 	PreMigrationConfig
+	WebAccount
+	WebAccountEnrollment
+	TLSCertificates
+	TLSEnrollment
+	BookInventory
+	BookInventoryFence
+	BookEnrollment
+	BookPending
+	UserUsage
+	UserUsageFence
+	UserUsageEnrollment
+	UserUsagePending
+	GeodataBlob
+	ConnectivityJournal
+	ConnectivityEnrollment
+	CircuitReplay
+	CircuitReplayEnrollment
+	ForwardingJournal
+	ForwardingEnrollment
+	CircuitReplayFence
+	CircuitReplayPending
+	TraversalJournal
+	TraversalEnrollment
 )
 
 var (
@@ -62,6 +85,7 @@ type Store struct {
 
 	closeOnce sync.Once
 	closeErr  error
+	tlsMu     sync.Mutex
 }
 
 type manifest struct {
@@ -711,6 +735,52 @@ func objectName(object Object) (string, error) {
 		return "rejected-config.json", nil
 	case PreMigrationConfig:
 		return "pre-migration-config.json", nil
+	case WebAccount:
+		return "web-account.v1.json", nil
+	case WebAccountEnrollment:
+		return "web-account-enrolled.v1", nil
+	case TLSCertificates:
+		return "tls-certificates.v1.json", nil
+	case TLSEnrollment:
+		return "tls-enrolled.v1", nil
+	case BookInventory:
+		return "books-inventory.v1.json", nil
+	case BookInventoryFence:
+		return "books-fence.v1.json", nil
+	case BookEnrollment:
+		return "books-enrollment.v1.json", nil
+	case BookPending:
+		return "books-pending.v1.json", nil
+	case UserUsage:
+		return "user-usage.v1.json", nil
+	case UserUsageFence:
+		return "user-usage-fence.v1.json", nil
+	case UserUsageEnrollment:
+		return "user-usage-enrollment.v1.json", nil
+	case UserUsagePending:
+		return "user-usage-pending.v1.json", nil
+	case GeodataBlob:
+		return "geodata-blobs.v1.json", nil
+	case ConnectivityJournal:
+		return "connectivity-leases.v1.json", nil
+	case ConnectivityEnrollment:
+		return "connectivity-enrollment.v1", nil
+	case CircuitReplay:
+		return "circuit-replay.v1.json", nil
+	case CircuitReplayEnrollment:
+		return "circuit-replay-enrollment.v1", nil
+	case ForwardingJournal:
+		return "forwarding-leases.v1.json", nil
+	case ForwardingEnrollment:
+		return "forwarding-enrollment.v1", nil
+	case CircuitReplayFence:
+		return "circuit-replay-fence.v1.json", nil
+	case CircuitReplayPending:
+		return "circuit-replay-pending.v1.json", nil
+	case TraversalJournal:
+		return "traversal-replay.v1.json", nil
+	case TraversalEnrollment:
+		return "traversal-replay-enrollment.v1", nil
 	default:
 		return "", fmt.Errorf("statestore.object_invalid")
 	}

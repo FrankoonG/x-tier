@@ -1906,7 +1906,7 @@ func TestRuntimeHardProxyErrorReleasesAcceptedSlot(t *testing.T) {
 		return upstream, nil
 	})
 	waitRuntimeStatus(t, server, func(status RuntimeStatus) bool {
-		return status.ActiveAccepted == 0 && len(server.acceptedSlots) == 1
+		return status.ActiveAccepted == 0 && len(server.acceptedSlots) == acceptedAdmissionSlots-MaxAcceptedSessions
 	})
 	baselineSlots := len(server.acceptedSlots)
 

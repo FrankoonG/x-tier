@@ -3,21 +3,29 @@ package xrayrt
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	featureinbound "github.com/xtls/xray-core/features/inbound"
 	featureoutbound "github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/blackhole"
+	"github.com/xtls/xray-core/transport"
 	"google.golang.org/protobuf/proto"
 
 	_ "github.com/xtls/xray-core/app/proxyman/inbound"
@@ -37,13 +45,17 @@ var ErrShutdownForced = errors.New("xrayrt: shutdown required force-closing the 
 // Runtime owns X-Tier's single long-lived Xray instance. Generation changes
 // add and drain handlers inside this instance; they never replace it.
 type Runtime struct {
-	instance *core.Instance
-	manager  *Manager
-	inbound  featureinbound.Manager
+	decorateInbound func(context.Context, string) context.Context
+	instance        *core.Instance
+	manager         *Manager
+	inbound         featureinbound.Manager
+	inboundContext  context.Context
 
-	inboundMu      sync.Mutex
-	inboundConfigs []*core.InboundHandlerConfig
-	inboundWire    []byte
+	inboundMu           sync.Mutex
+	inboundConfigs      []*core.InboundHandlerConfig
+	inboundWire         []byte
+	inboundInstanceTags map[string]bool
+	instanceInbounds    sync.Map // actual instance tag -> *inboundLifetime
 
 	closeGate contextGate
 	closeMu   sync.Mutex
@@ -54,10 +66,18 @@ type Runtime struct {
 }
 
 type StartOptions struct {
-	DefaultOutbound featureoutbound.Handler
-	FixedOutbounds  []featureoutbound.Handler
-	Inbounds        []*core.InboundHandlerConfig
+	InboundContext       func(context.Context, string) context.Context
+	DefaultOutbound      featureoutbound.Handler
+	FixedOutbounds       []featureoutbound.Handler
+	FixedOutboundConfigs []*core.OutboundHandlerConfig
+	Inbounds             []*core.InboundHandlerConfig
+	InboundInstanceTags  []string
 }
+
+// InboundOptions selects only the logical inbounds whose protocol dispatch must
+// carry a fresh, non-reused instance tag. Other inbound pipelines keep their
+// existing tags and admission contracts.
+type InboundOptions struct{ InstanceTags []string }
 
 func StartRuntime(ctx context.Context, options ...StartOptions) (*Runtime, error) {
 	if ctx == nil {
@@ -73,7 +93,7 @@ func StartRuntime(ctx context.Context, options ...StartOptions) (*Runtime, error
 	if len(options) == 1 {
 		opts = options[0]
 	}
-	wire, err := canonicalInboundWire(opts.Inbounds)
+	_, err := canonicalInboundWire(opts.Inbounds)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +122,24 @@ func StartRuntime(ctx context.Context, options ...StartOptions) (*Runtime, error
 				return nil, fmt.Errorf("xrayrt: install fixed outbound %q: %w", handler.Tag(), err)
 			}
 		}
-	} else if len(opts.FixedOutbounds) != 0 {
+		for _, config := range opts.FixedOutboundConfigs {
+			object, createErr := core.CreateObject(instance, proto.Clone(config).(*core.OutboundHandlerConfig))
+			if createErr != nil {
+				_ = instance.Close()
+				return nil, errors.New("xrayrt: create native outbound failed")
+			}
+			handler, ok := object.(featureoutbound.Handler)
+			if !ok || handler == nil {
+				_ = instance.Close()
+				return nil, errors.New("xrayrt: native outbound did not create a handler")
+			}
+			if err := outboundManager.AddHandler(ctx, handler); err != nil {
+				_ = handler.Close()
+				_ = instance.Close()
+				return nil, errors.New("xrayrt: install native outbound failed")
+			}
+		}
+	} else if len(opts.FixedOutbounds) != 0 || len(opts.FixedOutboundConfigs) != 0 {
 		_ = instance.Close()
 		return nil, errors.New("xrayrt: fixed outbounds require a default outbound")
 	}
@@ -122,13 +159,219 @@ func StartRuntime(ctx context.Context, options ...StartOptions) (*Runtime, error
 		_ = instance.Close()
 		return nil, errors.New("xrayrt: Xray inbound manager is not registered")
 	}
-	return &Runtime{
-		instance:       instance,
-		manager:        manager,
-		inbound:        inboundManager,
-		inboundConfigs: cloneInboundConfigs(opts.Inbounds),
-		inboundWire:    wire,
-	}, nil
+	object, err := core.CreateObject(instance, &runtimeContextConfig{})
+	if err != nil {
+		_ = manager.CloseNow()
+		_ = instance.Close()
+		return nil, fmt.Errorf("xrayrt: capture inbound creation context: %w", err)
+	}
+	creation, ok := object.(runtimeCreationContext)
+	if !ok || creation.Context == nil || core.FromContext(creation.Context) != instance {
+		_ = manager.CloseNow()
+		_ = instance.Close()
+		return nil, errors.New("xrayrt: inbound creation context belongs to another core")
+	}
+	runtime := &Runtime{
+		decorateInbound: opts.InboundContext,
+		instance:        instance,
+		manager:         manager,
+		inbound:         inboundManager,
+		inboundContext:  creation.Context,
+	}
+	if err := runtime.ReplaceInbounds(ctx, opts.Inbounds, InboundOptions{InstanceTags: opts.InboundInstanceTags}); err != nil {
+		return nil, errors.Join(fmt.Errorf("xrayrt: install initial inbounds: %w", err), runtime.Close())
+	}
+	return runtime, nil
+}
+
+// The public config factory receives the real instance context, including
+// upstream values such as the UDP "cone" policy. Capture it through a unique
+// package-owned config type instead of reading instance fields or synthesizing
+// a core.XrayKey. The factory is registered once during package initialization.
+type runtimeContextConfig struct{}
+type runtimeCreationContext struct{ context.Context }
+
+func init() {
+	common.Must(common.RegisterConfig((*runtimeContextConfig)(nil), func(ctx context.Context, _ any) (any, error) {
+		return runtimeCreationContext{ctx}, nil
+	}))
+}
+
+type inboundLifetimeKey struct{}
+type inboundLifetime struct {
+	owner      *Runtime
+	tag        string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	actualTag  string
+	generation string
+	instanced  bool
+	active     atomic.Bool
+}
+
+func (h *lifetimeInboundHandler) Tag() string { return h.lifetime.tag }
+
+func (h *lifetimeInboundHandler) Start() error {
+	if h.lifetime.ctx.Err() != nil {
+		return ErrClosed
+	}
+	if err := h.Handler.Start(); err != nil {
+		return err
+	}
+	if h.lifetime.ctx.Err() != nil {
+		return errors.Join(ErrClosed, h.Close())
+	}
+	if h.lifetime.instanced {
+		if previous, loaded := h.lifetime.owner.instanceInbounds.LoadOrStore(h.lifetime.actualTag, h.lifetime); loaded && previous != h.lifetime {
+			return errors.Join(errors.New("xrayrt: inbound instance tag collision"), h.Close())
+		}
+	}
+	h.lifetime.active.Store(true)
+	return nil
+}
+
+type lifetimeInboundHandler struct {
+	featureinbound.Handler
+	lifetime *inboundLifetime
+	once     sync.Once
+	closeErr error
+}
+
+func (h *lifetimeInboundHandler) Close() error {
+	h.once.Do(func() {
+		h.lifetime.cancel()
+		h.lifetime.active.Store(false)
+		if h.lifetime.instanced {
+			h.lifetime.owner.instanceInbounds.CompareAndDelete(h.lifetime.actualTag, h.lifetime)
+		}
+		h.closeErr = h.Handler.Close()
+	})
+	return h.closeErr
+}
+
+func (h *lifetimeInboundHandler) GetInbound() proxy.Inbound {
+	if underlying, ok := h.Handler.(interface{ GetInbound() proxy.Inbound }); ok {
+		return underlying.GetInbound()
+	}
+	return nil
+}
+
+// ValidInboundContext accepts only a context inherited from this Runtime's
+// actual handler creation. Reusing a tag or replaying a context from a removed
+// listener cannot manufacture a new lifetime. No private fields are exposed.
+func (r *Runtime) ValidInboundContext(ctx context.Context, tag string) bool {
+	if r == nil || ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	lifetime, ok := ctx.Value(inboundLifetimeKey{}).(*inboundLifetime)
+	inbound := session.InboundFromContext(ctx)
+	if !ok || lifetime == nil || lifetime.owner != r || lifetime.tag != tag || lifetime.ctx.Err() != nil || !lifetime.active.Load() || inbound == nil || inbound.Tag != tag {
+		return false
+	}
+	if lifetime.instanced {
+		current, exists := r.instanceInbounds.Load(lifetime.actualTag)
+		return exists && current == lifetime
+	}
+	return true
+}
+
+func (r *Runtime) instanceInbound(actualTag string) (*inboundLifetime, bool) {
+	if r == nil {
+		return nil, false
+	}
+	value, ok := r.instanceInbounds.Load(actualTag)
+	if !ok {
+		return nil, false
+	}
+	lifetime, ok := value.(*inboundLifetime)
+	return lifetime, ok && lifetime != nil && lifetime.owner == r && lifetime.instanced && lifetime.actualTag == actualTag && lifetime.active.Load() && lifetime.ctx.Err() == nil
+}
+
+// ResolveInboundInstanceTag maps only a currently started instance tag. Static
+// logical tags and tags from closed or uninstalled handlers are never accepted.
+func (r *Runtime) ResolveInboundInstanceTag(actualTag string) (string, bool) {
+	lifetime, ok := r.instanceInbound(actualTag)
+	if !ok {
+		return "", false
+	}
+	return lifetime.tag, true
+}
+
+// BindNativeInbound restores a request-scoped lifetime for protocols such as
+// WireGuard/TUN whose public Xray path deliberately detaches context values but
+// preserves the concrete handler's tag and owning core. This is permitted only
+// for a live, non-reused actual tag; a logical tag or claimed payload is not a
+// substitute. The original inbound metadata is copied, including Conn, and
+// the potentially shared Conn is never closed or otherwise modified here.
+func (r *Runtime) BindNativeInbound(ctx context.Context) (context.Context, func(), error) {
+	deny := func() (context.Context, func(), error) {
+		return nil, nil, errors.New("xrayrt: native inbound instance is not active")
+	}
+	if r == nil || ctx == nil || ctx.Err() != nil || core.FromContext(ctx) != r.instance {
+		return deny()
+	}
+	inbound := session.InboundFromContext(ctx)
+	if inbound == nil {
+		return deny()
+	}
+	lifetime, ok := r.instanceInbound(inbound.Tag)
+	if !ok {
+		return deny()
+	}
+	if original := ctx.Value(inboundLifetimeKey{}); original != nil && original != lifetime {
+		return deny()
+	}
+	bound, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	stop := context.AfterFunc(lifetime.ctx, func() { defer close(done); cancel() })
+	var once sync.Once
+	finish := func() {
+		once.Do(func() {
+			if stop() {
+				close(done)
+			}
+			<-done
+			cancel()
+		})
+	}
+	metadata := *inbound
+	metadata.Tag = lifetime.tag
+	bound = session.ContextWithInbound(bound, &metadata)
+	bound = context.WithValue(bound, inboundLifetimeKey{}, lifetime)
+	if !r.ValidInboundContext(bound, lifetime.tag) {
+		finish()
+		return deny()
+	}
+	return bound, finish, nil
+}
+
+func (r *Runtime) InboundInstanceTag(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	lifetime, ok := ctx.Value(inboundLifetimeKey{}).(*inboundLifetime)
+	if !ok || lifetime == nil || !lifetime.instanced || !r.ValidInboundContext(ctx, lifetime.tag) {
+		return "", false
+	}
+	return lifetime.actualTag, true
+}
+
+// DispatchFixed forwards an already-authorized native ingress to a fixed Xray
+// handler. The caller owns ingress authorization; Xray owns TCP/UDP framing.
+func (r *Runtime) DispatchFixed(ctx context.Context, tag string, link *transport.Link) error {
+	if r == nil || r.instance == nil {
+		return ErrClosed
+	}
+	manager, ok := r.instance.GetFeature(featureoutbound.ManagerType()).(featureoutbound.Manager)
+	if !ok {
+		return errors.New("xrayrt: outbound manager is unavailable")
+	}
+	handler := manager.GetHandler(tag)
+	if handler == nil {
+		return errors.New("xrayrt: fixed outbound is unavailable")
+	}
+	handler.Dispatch(ctx, link)
+	return nil
 }
 
 func (r *Runtime) Apply(ctx context.Context, config GenerationConfig) (uint64, error) {
@@ -159,6 +402,24 @@ func EquivalentInbounds(left, right []*core.InboundHandlerConfig) (bool, error) 
 	return bytes.Equal(leftWire, rightWire), nil
 }
 
+// RetainedInbounds identifies listeners whose configuration is unchanged.
+// Callers can quiesce only the others before publishing new routing authority.
+func RetainedInbounds(previous, next []*core.InboundHandlerConfig) []*core.InboundHandlerConfig {
+	byTag := make(map[string]*core.InboundHandlerConfig, len(next))
+	for _, config := range next {
+		if config != nil {
+			byTag[config.Tag] = config
+		}
+	}
+	var result []*core.InboundHandlerConfig
+	for _, config := range previous {
+		if config != nil && proto.Equal(config, byTag[config.Tag]) {
+			result = append(result, proto.Clone(config).(*core.InboundHandlerConfig))
+		}
+	}
+	return result
+}
+
 func (r *Runtime) Dial(ctx context.Context, outboundTag, address string) (net.Conn, error) {
 	if r == nil || r.manager == nil {
 		return nil, ErrClosed
@@ -176,9 +437,9 @@ func (r *Runtime) DialFixed(ctx context.Context, outboundTag, address string) (n
 }
 
 // ReplaceInbounds installs a complete desired inbound set in the same Xray
-// instance. Listener replacement may be briefly disruptive when an address is
-// reused; outbound generations and existing Rendr sessions remain untouched.
-func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHandlerConfig) error {
+// instance. Unchanged listeners retain their handlers. Only changed/removed
+// listeners are stopped; rollback may rebuild the complete previous set.
+func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHandlerConfig, options ...InboundOptions) error {
 	if r == nil || r.instance == nil || r.inbound == nil {
 		return ErrClosed
 	}
@@ -186,6 +447,10 @@ func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHa
 		return errors.New("xrayrt: nil inbound context")
 	}
 	wire, err := canonicalInboundWire(configs)
+	if err != nil {
+		return err
+	}
+	instanceTags, err := selectedInstanceTags(configs, options)
 	if err != nil {
 		return err
 	}
@@ -203,21 +468,42 @@ func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHa
 	r.inboundMu.Lock()
 	defer r.inboundMu.Unlock()
 	actualTags := handlerTags(r.inbound.ListHandlers(ctx))
-	if bytes.Equal(wire, r.inboundWire) && equalTags(actualTags, inboundTags(configs)) {
+	if bytes.Equal(wire, r.inboundWire) && equalTags(actualTags, inboundTags(configs)) && equalInstanceTags(instanceTags, r.inboundInstanceTags) {
 		return nil
 	}
-	candidates, err := r.createInboundHandlers(configs)
+	oldByTag := make(map[string]*core.InboundHandlerConfig, len(r.inboundConfigs))
+	for _, config := range r.inboundConfigs {
+		oldByTag[config.Tag] = config
+	}
+	actual := make(map[string]bool, len(actualTags))
+	for _, tag := range actualTags {
+		actual[tag] = true
+	}
+	retained := make(map[string]bool)
+	var changed []*core.InboundHandlerConfig
+	for _, config := range configs {
+		if old := oldByTag[config.Tag]; actual[config.Tag] && old != nil && proto.Equal(old, config) && instanceTags[config.Tag] == r.inboundInstanceTags[config.Tag] {
+			retained[config.Tag] = true
+		} else {
+			changed = append(changed, config)
+		}
+	}
+	candidates, err := r.createInboundHandlers(changed, instanceTags)
 	if err != nil {
 		return err
 	}
 	oldConfigs := cloneInboundConfigs(r.inboundConfigs)
+	oldInstanceTags := r.inboundInstanceTags
 	oldTags := actualTags
 	allTags := appendUniqueTags(oldTags, inboundTags(configs)...)
 	for _, tag := range oldTags {
+		if retained[tag] {
+			continue
+		}
 		if err := r.inbound.RemoveHandler(ctx, tag); err != nil {
 			cause := fmt.Errorf("xrayrt: remove inbound %q: %w", tag, err)
 			disposeErr := closeInboundHandlers(candidates)
-			return errors.Join(r.restoreOrFailStopped(oldConfigs, allTags, cause), disposeErr)
+			return errors.Join(r.restoreOrFailStopped(oldConfigs, allTags, oldInstanceTags, cause), disposeErr)
 		}
 	}
 	installed := make(map[string]bool, len(candidates))
@@ -228,13 +514,47 @@ func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHa
 			}
 			cause := fmt.Errorf("xrayrt: install inbound %q: %w", handler.Tag(), err)
 			disposeErr := closeUninstalledInboundHandlers(candidates, installed)
-			return errors.Join(r.restoreOrFailStopped(oldConfigs, allTags, cause), disposeErr)
+			return errors.Join(r.restoreOrFailStopped(oldConfigs, allTags, oldInstanceTags, cause), disposeErr)
 		}
 		installed[handler.Tag()] = true
 	}
 	r.inboundConfigs = cloneInboundConfigs(configs)
 	r.inboundWire = bytes.Clone(wire)
+	r.inboundInstanceTags = instanceTags
 	return nil
+}
+
+func selectedInstanceTags(configs []*core.InboundHandlerConfig, options []InboundOptions) (map[string]bool, error) {
+	if len(options) > 1 {
+		return nil, errors.New("xrayrt: multiple inbound options")
+	}
+	selected := make(map[string]bool)
+	if len(options) == 0 {
+		return selected, nil
+	}
+	known := make(map[string]bool, len(configs))
+	for _, config := range configs {
+		known[config.Tag] = true
+	}
+	for _, tag := range options[0].InstanceTags {
+		if !known[tag] || selected[tag] {
+			return nil, errors.New("xrayrt: invalid inbound instance tag selection")
+		}
+		selected[tag] = true
+	}
+	return selected, nil
+}
+
+func equalInstanceTags(left, right map[string]bool) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for tag := range left {
+		if !right[tag] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Runtime) Status() Status {
@@ -432,7 +752,6 @@ func baseRuntimeConfig(opts StartOptions) *core.Config {
 			serial.ToTypedMessage(&proxyman.InboundConfig{}),
 			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
 		},
-		Inbound: cloneInboundConfigs(opts.Inbounds),
 	}
 	if opts.DefaultOutbound == nil {
 		config.Outbound = []*core.OutboundHandlerConfig{{
@@ -443,27 +762,52 @@ func baseRuntimeConfig(opts StartOptions) *core.Config {
 	return config
 }
 
-func (r *Runtime) createInboundHandlers(configs []*core.InboundHandlerConfig) ([]featureinbound.Handler, error) {
+func (r *Runtime) createInboundHandlers(configs []*core.InboundHandlerConfig, instanceTags map[string]bool) ([]featureinbound.Handler, error) {
 	handlers := make([]featureinbound.Handler, 0, len(configs))
 	for _, config := range configs {
-		object, err := core.CreateObject(r.instance, proto.Clone(config).(*core.InboundHandlerConfig))
+		if r.inboundContext == nil || core.FromContext(r.inboundContext) != r.instance {
+			return nil, errors.Join(errors.New("xrayrt: inbound creation context is unavailable"), closeInboundHandlers(handlers))
+		}
+		ctx, cancel := context.WithCancel(r.inboundContext)
+		actual := proto.Clone(config).(*core.InboundHandlerConfig)
+		var generation [16]byte
+		if _, err := rand.Read(generation[:]); err != nil {
+			cancel()
+			return nil, errors.Join(errors.New("xrayrt: inbound generation unavailable"), closeInboundHandlers(handlers))
+		}
+		if instanceTags[config.Tag] {
+			var nonce [16]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				cancel()
+				return nil, errors.Join(errors.New("xrayrt: inbound instance entropy unavailable"), closeInboundHandlers(handlers))
+			}
+			actual.Tag = "xtier-native-instance/" + hex.EncodeToString(nonce[:])
+		}
+		lifetime := &inboundLifetime{owner: r, tag: config.Tag, actualTag: actual.Tag, generation: hex.EncodeToString(generation[:]), instanced: instanceTags[config.Tag], ctx: ctx, cancel: cancel}
+		ctx = context.WithValue(ctx, inboundLifetimeKey{}, lifetime)
+		if r.decorateInbound != nil {
+			ctx = r.decorateInbound(ctx, config.Tag)
+		}
+		object, err := common.CreateObject(ctx, actual)
 		if err != nil {
+			cancel()
 			return nil, errors.Join(fmt.Errorf("xrayrt: create inbound %q: %w", config.Tag, err), closeInboundHandlers(handlers))
 		}
 		handler, ok := object.(featureinbound.Handler)
 		if !ok || handler == nil {
+			cancel()
 			return nil, errors.Join(fmt.Errorf("xrayrt: inbound %q did not create a handler", config.Tag), closeInboundHandlers(handlers))
 		}
-		handlers = append(handlers, handler)
+		handlers = append(handlers, &lifetimeInboundHandler{Handler: handler, lifetime: lifetime})
 	}
 	return handlers, nil
 }
 
-func (r *Runtime) restoreOrFailStopped(configs []*core.InboundHandlerConfig, managedTags []string, cause error) error {
+func (r *Runtime) restoreOrFailStopped(configs []*core.InboundHandlerConfig, managedTags []string, instanceTags map[string]bool, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), inboundRecoveryTimeout)
 	defer cancel()
 	cleanupErr := r.stopInboundTags(ctx, managedTags)
-	handlers, err := r.createInboundHandlers(configs)
+	handlers, err := r.createInboundHandlers(configs, instanceTags)
 	if err == nil {
 		installed := make(map[string]bool, len(handlers))
 		for _, handler := range handlers {
@@ -480,6 +824,7 @@ func (r *Runtime) restoreOrFailStopped(configs []*core.InboundHandlerConfig, man
 		if err == nil {
 			r.inboundConfigs = cloneInboundConfigs(configs)
 			r.inboundWire, _ = canonicalInboundWire(configs)
+			r.inboundInstanceTags = instanceTags
 			return errors.Join(cause, cleanupErr)
 		}
 		cleanupErr = errors.Join(cleanupErr, r.stopInboundTags(ctx, managedTags), closeUninstalledInboundHandlers(handlers, installed))
@@ -488,6 +833,7 @@ func (r *Runtime) restoreOrFailStopped(configs []*core.InboundHandlerConfig, man
 	}
 	r.inboundConfigs = nil
 	r.inboundWire = nil
+	r.inboundInstanceTags = nil
 	cleanupErr = errors.Join(cleanupErr, r.stopInboundTags(ctx, managedTags))
 	return errors.Join(cause, ErrInboundFailStopped, err, cleanupErr)
 }
@@ -516,7 +862,7 @@ func canonicalInboundWire(configs []*core.InboundHandlerConfig) ([]byte, error) 
 		if config == nil {
 			return nil, fmt.Errorf("xrayrt: inbound[%d] is nil", index)
 		}
-		if err := validateGenerationTag(config.Tag); err != nil {
+		if err := validateInboundTag(config.Tag); err != nil {
 			return nil, fmt.Errorf("xrayrt: invalid inbound tag %q: %w", config.Tag, err)
 		}
 		if _, exists := tags[config.Tag]; exists {
@@ -538,6 +884,17 @@ func canonicalInboundWire(configs []*core.InboundHandlerConfig) ([]byte, error) 
 		return nil, fmt.Errorf("xrayrt: encode inbounds: %w", err)
 	}
 	return wire, nil
+}
+
+func validateInboundTag(tag string) error {
+	if strings.HasPrefix(tag, "xtier-inbound/") {
+		parts := strings.Split(tag, "/")
+		if len(parts) != 3 || (parts[1] != "user" && parts[1] != "node") || len(parts[2]) == 0 || len(parts[2]) > 64 {
+			return errors.New("invalid named inbound tag")
+		}
+		return validateGenerationTag(parts[2])
+	}
+	return validateGenerationTag(tag)
 }
 
 func cloneInboundConfigs(configs []*core.InboundHandlerConfig) []*core.InboundHandlerConfig {

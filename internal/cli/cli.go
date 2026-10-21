@@ -20,7 +20,6 @@ import (
 	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/settings"
 	"github.com/FrankoonG/x-tier/internal/statestore"
-	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
 type globals struct {
@@ -46,6 +45,8 @@ type commandError struct {
 	code string
 	err  error
 }
+
+func (e commandError) Unwrap() error { return e.err }
 
 type appliedCommandError struct {
 	err error
@@ -132,7 +133,41 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 	g.daemon = daemon
 	g.ownershipKey = ownershipKey
 	g.stateStore = store
-	g.ctx = ctx
+	g.ctx = WithScopedCommand(ctx, rest)
+	if len(rest) > 0 && rest[0] == "remote" {
+		if daemon {
+			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{"remote.local_process_required", errors.New("SSH execution requires the local CLI process")})}
+		}
+		return runRemoteCommand(g, rest[1:], stdout, stderr)
+	}
+	// Backup manages its own offline ownership and pristine restore directory.
+	// Intercept before generic --offline opens or initializes any state store.
+	if isStateBackupCommand(rest) {
+		return ExecutionResult{ExitCode: runStateBackup(g, rest, stdout, stderr)}
+	}
+	if isMigrationCommand(rest) {
+		return ExecutionResult{ExitCode: runMigration(g, rest, stdout, stderr)}
+	}
+	if isWebCertificateCommand(rest) {
+		if !daemon {
+			canonical, canonicalErr := configstore.CanonicalPath(g.configPath)
+			if canonicalErr != nil {
+				return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, canonicalErr)}
+			}
+			g.configPath = canonical
+		}
+		return ExecutionResult{ExitCode: runWebCertificateCommand(g, rest, stdout, stderr)}
+	}
+	if isWebAccountSet(rest) {
+		if !daemon {
+			canonical, canonicalErr := configstore.CanonicalPath(g.configPath)
+			if canonicalErr != nil {
+				return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, canonicalErr)}
+			}
+			g.configPath = canonical
+		}
+		return ExecutionResult{ExitCode: runWebAccountSet(g, rest, os.Stdin, stdout, stderr)}
+	}
 	if daemon && isMissingCredentialLedgerRecovery(rest) {
 		return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{
 			"config.credential_recovery_local_only",
@@ -221,8 +256,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 			}
 		}
 	}
+	if _, scoped := g.ctx.Value(remoteScopesKey{}).([]string); scoped {
+		cfg, err := loadConfig(g)
+		if err == nil {
+			err = CheckTargetScope(g.ctx, cfg)
+		}
+		if err != nil {
+			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, err), Outcome: controlapi.MutationOutcomeNotApplied}
+		}
+	}
 	if err := dispatch(g, rest, stdout); err != nil {
 		result := ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, err)}
+		if errorCode(err) == "book.bootstrap_commit_unknown" || errorCode(err) == "user.kick_outcome_unknown" || errorCode(err) == "connectivity.outcome_uncertain" {
+			result.ExitCode = controlapi.IndeterminateExitCode
+			result.Outcome = controlapi.MutationOutcomeIndeterminate
+		}
 		if mutates {
 			result.Applied, result.Outcome = mutationErrorOutcome(err)
 		}
@@ -308,6 +356,9 @@ func runViaDaemon(g globals, args []string, stdout, stderr io.Writer) int {
 	})
 	mutates := commandMutates(args) && !g.dryRun
 	if err != nil {
+		if runtimeSideEffectCommand(args) && controlapi.CommandMayHaveApplied(err) {
+			return writeIndeterminateMutation(g, stdout, stderr, requestID, errors.New("runtime operation response was lost; read back its current state before retry"))
+		}
 		if mutates {
 			if controlapi.CommandMayHaveApplied(err) {
 				return writeIndeterminateMutation(g, stdout, stderr, requestID, err)
@@ -329,7 +380,9 @@ func runViaDaemon(g globals, args []string, stdout, stderr io.Writer) int {
 		return writeDaemonMutationResponse(g, stdout, stderr, requestID, resp)
 	}
 	if resp.Stdout != "" {
-		_, _ = io.WriteString(stdout, resp.Stdout)
+		if _, err := io.WriteString(stdout, resp.Stdout); err != nil && runtimeSideEffectCommand(args) {
+			return controlapi.IndeterminateExitCode
+		}
 	}
 	if resp.Stderr != "" {
 		_, _ = io.WriteString(stderr, resp.Stderr)
@@ -514,6 +567,34 @@ func dispatchLocal(g globals, args []string, out io.Writer) error {
 		return localStatus(g, out)
 	case "identity":
 		return localIdentity(g, args[1:], out)
+	case "book":
+		return localBook(g, args[1:], out)
+	case "route":
+		return localRoute(g, args[1:], out)
+	case "user":
+		return localUser(g, args[1:], out)
+	case "remote":
+		return localRemote(g, args[1:], out)
+	case "rule":
+		return localRule(g, args[1:], out)
+	case "dns":
+		return localDNS(g, args[1:], out)
+	case "geodata":
+		return localGeodata(g, args[1:], out)
+	case "connectivity":
+		return localConnectivity(g, args[1:], out)
+	case "egress":
+		return localBookEgress(g, args[1:], out)
+	case "flow":
+		return localFlow(g, args[1:], out)
+	case "traversal":
+		return localTraversal(g, args[1:], out)
+	case "forward":
+		return localForward(g, args[1:], out)
+	case "vpn":
+		return localVPN(g, args[1:], out)
+	case "node-security":
+		return localNodeSecurity(g, args[1:], out)
 	case "settings":
 		return localSettings(g, args[1:], out)
 	case "config":
@@ -576,7 +657,7 @@ func localStatus(g globals, out io.Writer) error {
 			"outbound":      len(local.Outbound),
 			"bidirectional": len(local.Bidirectional),
 		},
-		"inbounds": cfg.NodeInbound,
+		"inbounds": configstore.PublicInboundViews(cfg.NodeInbound),
 	})
 }
 
@@ -853,12 +934,19 @@ func localInbound(g globals, args []string, out io.Writer) error {
 		return commandError{"cli.command_required", fmt.Errorf("inbound subcommand is required")}
 	}
 	switch args[0] {
+	case "protocols":
+		if len(args) != 1 {
+			return commandError{"cli.unknown_argument", errors.New("inbound protocols takes no arguments")}
+		}
+		return localInboundProtocols(g, out)
 	case "list":
 		cfg, err := loadConfig(g)
 		if err != nil {
 			return err
 		}
-		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": cfg.NodeInbound})
+		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.NodeInbound)})
+	case "add", "update", "remove":
+		return localInboundByID(g, args, out)
 	case "set":
 		if len(args) < 2 {
 			return commandError{"cli.argument_required", fmt.Errorf("inbound kind is required")}
@@ -870,6 +958,7 @@ func localInbound(g globals, args []string, out io.Writer) error {
 		profile := fs.String("profile", "", "")
 		purpose := fs.String("purpose", "", "")
 		exitPeer := fs.String("exit-peer", "", "")
+		certificate := fs.String("certificate", "", "")
 		if err := fs.Parse(args[2:]); err != nil {
 			return err
 		}
@@ -880,6 +969,9 @@ func localInbound(g globals, args []string, out io.Writer) error {
 		}
 		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
 			i := inboundIndex(cfg.NodeInbound, kind)
+			if i >= 0 && cfg.NodeInbound[i].ID != "" {
+				return nil, commandError{"config.inbound_id_required", errors.New("use inbound update with the inbound ID")}
+			}
 			in := configstore.InboundConfig{Kind: kind, Enabled: true}
 			switch kind {
 			case "socks":
@@ -905,12 +997,15 @@ func localInbound(g globals, args []string, out io.Writer) error {
 			if visited["exit-peer"] {
 				in.ExitPeer = *exitPeer
 			}
+			if visited["certificate"] {
+				in.CertificateID = *certificate
+			}
 			if i >= 0 {
 				cfg.NodeInbound[i] = in
 			} else {
 				cfg.NodeInbound = append(cfg.NodeInbound, in)
 			}
-			return map[string]any{"inbound": in}, nil
+			return map[string]any{"inbound": configstore.PublicInboundView(in)}, nil
 		})
 	case "enable", "disable":
 		if len(args) < 2 {
@@ -933,7 +1028,7 @@ func localInbound(g globals, args []string, out io.Writer) error {
 			} else {
 				cfg.NodeInbound[i].DisabledCause = ""
 			}
-			return map[string]any{"inbound": cfg.NodeInbound[i]}, nil
+			return map[string]any{"inbound": configstore.PublicInboundView(cfg.NodeInbound[i])}, nil
 		})
 	}
 	return commandError{"cli.unknown_command", fmt.Errorf("inbound %s", strings.Join(args, " "))}
@@ -1197,11 +1292,13 @@ func localXray(g globals, args []string, out io.Writer) error {
 		fs := flag.NewFlagSet("xray profile add", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		kind := fs.String("kind", "", "")
-		fs.String("server-name", "", "")
+		serverName := fs.String("server-name", "", "")
+		caCertificate := fs.String("ca-certificate", "", "")
 		fs.String("public-key", "", "")
 		fs.String("short-id", "", "")
 		fs.String("sni", "", "")
 		credentialFile := fs.String("credential-file", "", "")
+		pairwise := fs.Bool("pairwise", false, "")
 		username := fs.String("username", "", "")
 		transport := fs.String("transport", "tcp", "")
 		security := fs.String("security", "none", "")
@@ -1214,18 +1311,35 @@ func localXray(g globals, args []string, out io.Writer) error {
 		profile := configstore.XrayProfile{ID: id, Kind: *kind}
 		switch *kind {
 		case "vless":
-			if option := firstVisited(visited, "server-name", "public-key", "short-id", "sni", "username"); option != "" {
+			if option := firstVisited(visited, "public-key", "short-id", "sni", "username"); option != "" {
 				return commandError{"config.profile_option_unavailable", fmt.Errorf("--%s is unavailable for VLESS profiles", option)}
 			}
-			credential, err := readCredentialFile(*credentialFile)
-			if err != nil {
-				return commandError{"config.credential_file_invalid", err}
+			if *security != "tls" {
+				if option := firstVisited(visited, "server-name", "ca-certificate"); option != "" {
+					return commandError{"config.profile_option_unavailable", fmt.Errorf("--%s requires TLS", option)}
+				}
+			}
+			credential := ""
+			if *pairwise {
+				if visited["credential-file"] {
+					return commandError{"config.profile_option_unavailable", errors.New("pairwise profiles must not include --credential-file")}
+				}
+			} else {
+				var err error
+				credential, err = readCredentialFile(*credentialFile)
+				if err != nil {
+					return commandError{"config.credential_file_invalid", err}
+				}
 			}
 			profile.VLESS = &configstore.VLESSProfile{
 				UUID: credential, Transport: *transport, Security: *security, AllowInsecurePlaintext: *allowInsecure,
+				ServerName: *serverName, CACertificateID: *caCertificate,
+			}
+			if *pairwise {
+				profile.VLESS.CredentialMode = "pairwise"
 			}
 		case "socks":
-			if option := firstVisited(visited, "server-name", "public-key", "short-id", "sni", "transport", "security", "allow-insecure-plaintext"); option != "" {
+			if option := firstVisited(visited, "server-name", "ca-certificate", "public-key", "short-id", "sni", "transport", "security", "allow-insecure-plaintext", "pairwise"); option != "" {
 				return commandError{"config.profile_option_unavailable", fmt.Errorf("--%s is unavailable for SOCKS profiles", option)}
 			}
 			var password string
@@ -1238,7 +1352,7 @@ func localXray(g globals, args []string, out io.Writer) error {
 			}
 			profile.SOCKS = &configstore.SOCKSProfile{Username: *username, Password: password}
 		}
-		if err := xrayconfig.CompileProfile(profile); err != nil {
+		if err := compileCLIProfile(g, profile); err != nil {
 			return commandError{"config.profile_invalid", err}
 		}
 		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
@@ -1260,12 +1374,12 @@ func localXray(g globals, args []string, out io.Writer) error {
 			if !ok {
 				return commandError{"config.profile_unknown", fmt.Errorf("%s", id)}
 			}
-			if err := xrayconfig.CompileProfile(profile); err != nil {
+			if err := compileCLIProfile(g, profile); err != nil {
 				return commandError{"config.profile_invalid", err}
 			}
 		} else {
 			for _, profile := range cfg.XrayProfiles {
-				if err := xrayconfig.CompileProfile(profile); err != nil {
+				if err := compileCLIProfile(g, profile); err != nil {
 					return commandError{"config.profile_invalid", fmt.Errorf("%s: %w", profile.ID, err)}
 				}
 			}
@@ -1341,6 +1455,9 @@ func mutate(g globals, out io.Writer, fn func(*configstore.Config) (any, error))
 			return err
 		}
 		before := cfg.Revision
+		if err := CheckTargetScope(g.ctx, cfg); err != nil {
+			return err
+		}
 		if err := configstore.ValidateRevision(cfg, g.revision); err != nil {
 			return err
 		}
@@ -1350,6 +1467,9 @@ func mutate(g globals, out io.Writer, fn func(*configstore.Config) (any, error))
 		}
 		cfg.Revision = before
 		if err := configstore.Validate(cfg); err != nil {
+			return err
+		}
+		if err := validateDraftCertificates(g, cfg); err != nil {
 			return err
 		}
 		return writeOutput(g, out, mutationResponse(true, before, before, payload))
@@ -1372,6 +1492,9 @@ func mutate(g globals, out io.Writer, fn func(*configstore.Config) (any, error))
 		}
 	}
 	result, err := update(g.configPath, g.revision, func(cfg *configstore.Config) error {
+		if err := CheckTargetScope(g.ctx, *cfg); err != nil {
+			return err
+		}
 		if g.ctx != nil {
 			if err := g.ctx.Err(); err != nil {
 				return publicerr.Wrap("control.mutation_timeout", err)
@@ -1380,6 +1503,9 @@ func mutate(g globals, out io.Writer, fn func(*configstore.Config) (any, error))
 		var err error
 		payload, err = fn(cfg)
 		if err != nil {
+			return err
+		}
+		if err := validateDraftCertificates(g, *cfg); err != nil {
 			return err
 		}
 		if g.ctx != nil {
@@ -1457,6 +1583,13 @@ func redactSensitiveOutput(v any) {
 	switch value := v.(type) {
 	case map[string]any:
 		for key, child := range value {
+			if key == "native" && safeNativeInboundFlags(child) {
+				continue
+			}
+			if key == "native" && privateNativeInboundBlocks(child) {
+				value[key] = "[REDACTED]"
+				continue
+			}
 			if sensitiveOutputKey(key) || sensitiveOptionMapKey(key) {
 				value[key] = "[REDACTED]"
 				continue
@@ -1468,6 +1601,32 @@ func redactSensitiveOutput(v any) {
 			redactSensitiveOutput(child)
 		}
 	}
+}
+
+func safeNativeInboundFlags(value any) bool {
+	flags, ok := value.(map[string]any)
+	if !ok || len(flags) != 3 {
+		return false
+	}
+	for _, key := range []string{"settings_configured", "stream_settings_configured", "sniffing_configured"} {
+		if _, ok := flags[key].(bool); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func privateNativeInboundBlocks(value any) bool {
+	blocks, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"settings", "stream_settings", "sniffing"} {
+		if _, ok := blocks[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func sensitiveOptionMapKey(key string) bool {
@@ -1545,7 +1704,7 @@ func asRouteError(err error, target **route.CompileError) bool {
 
 func inboundIndex(inbounds []configstore.InboundConfig, kind string) int {
 	for i, in := range inbounds {
-		if in.Kind == kind {
+		if configstore.EffectiveInboundID(in) == kind {
 			return i
 		}
 	}
@@ -1610,14 +1769,62 @@ func commandMutates(args []string) bool {
 	}
 	subsystem, action := args[1], args[2]
 	switch subsystem {
+	case "forward":
+		return action == "put" || action == "remove" || action == "enable" || action == "disable"
+	case "vpn":
+		return action == "put" || action == "remove" || action == "enable" || action == "disable"
+	case "egress":
+		return action == "put" || action == "remove"
+	case "node-security":
+		return action == "put" || action == "remove"
+	case "connectivity":
+		return action == "profile" && len(args) >= 4 && (args[3] == "set" || args[3] == "remove")
+	case "remote":
+		return action == "put" || action == "remove"
+	case "geodata":
+		return action == "import" || action == "unbind" || action == "prune"
+	case "rule":
+		return action == "put" || action == "remove" || action == "enable" || action == "disable"
+	case "dns":
+		return action == "set"
+	case "user":
+		return action == "put" || action == "remove" || action == "enable" || action == "disable" || action == "reset-traffic"
+	case "route":
+		return action == "put" || action == "apply" || action == "unbind" || action == "enable" || action == "disable" || action == "remove"
 	case "identity":
 		return action == "init" || action == "rename"
+	case "book":
+		if action == "auth" && len(args) >= 4 {
+			return args[3] == "publish" || args[3] == "rotate"
+		}
+		if action == "history" && len(args) >= 4 {
+			return args[3] == "apply" || args[3] == "renew-member" || args[3] == "renew-admission"
+		}
+		if action == "directory" && len(args) >= 4 {
+			return args[3] == "apply"
+		}
+		if action == "presence" && len(args) >= 4 {
+			return args[3] == "publish"
+		}
+		if action == "sync" && len(args) >= 4 {
+			return args[3] == "pull"
+		}
+		if action == "invite" && len(args) >= 4 {
+			return args[3] == "issue" || args[3] == "revoke"
+		}
+		if action == "enrollment" && len(args) >= 4 {
+			return args[3] == "prepare" || args[3] == "cancel" || args[3] == "accept"
+		}
+		if action == "governance" && len(args) >= 4 {
+			return args[3] == "init" || args[3] == "publish" || args[3] == "checkpoint" || args[3] == "apply" || args[3] == "trust-publish"
+		}
+		return action == "init" || action == "publish-profile" || action == "rotate-keys"
 	case "settings":
 		return action == "set"
 	case "config":
 		return action == "restore-last-good" || action == "recover-missing-credential-ledger"
 	case "inbound":
-		return action == "set" || action == "enable" || action == "disable"
+		return action == "set" || action == "enable" || action == "disable" || action == "add" || action == "update" || action == "remove"
 	case "peer":
 		if action == "trust" && len(args) >= 4 {
 			return args[3] == "set" || args[3] == "revoke"

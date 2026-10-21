@@ -1,0 +1,130 @@
+package dataplane
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+
+	"github.com/FrankoonG/x-tier/internal/egresspolicy"
+	"github.com/FrankoonG/x-tier/internal/rendradapter"
+	"github.com/FrankoonG/x-tier/internal/xraybridge"
+	"github.com/FrankoonG/x-tier/internal/xrayegress"
+	xnet "github.com/xtls/xray-core/common/net"
+)
+
+type pinnedStreamRuntime interface {
+	DialWithCarrier(context.Context, string, rendradapter.Destination, *rendradapter.CarrierBinding) (net.Conn, error)
+}
+type packetRuntime interface {
+	DialPacketWithCarrier(context.Context, string, rendradapter.Destination, *rendradapter.CarrierBinding) (net.PacketConn, error)
+	SetPacketEgressDialer(rendradapter.PacketEgressDialer) error
+}
+
+func (*Plane) PacketLimit() int { return rendradapter.MaxPacketPayload }
+func (p *Plane) DialPacket(ctx context.Context, request xraybridge.UserRequest) (net.PacketConn, error) {
+	if p.isManagedRequest(request.InboundTag) {
+		return p.dialManagedPacket(ctx, request)
+	}
+	ctx, request, finishInbound, fromManaged, err := p.bindIntentInbound(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			finishInbound()
+		}
+	}()
+	if request.Target.Network != xnet.Network_UDP || !request.Target.IsValid() {
+		return nil, errors.New("dataplane: UDP destination required")
+	}
+	p.applyMu.RLock()
+	routes := p.routes.Load()
+	peerTag := ""
+	if routes != nil {
+		peerTag = routes.users[request.InboundTag]
+	}
+	runtime, ok := p.currentRendr().(packetRuntime)
+	if peerTag == "" || !ok || p.xray == nil {
+		p.applyMu.RUnlock()
+		return nil, errors.New("dataplane: UDP mesh route is unavailable")
+	}
+	lease, err := p.xray.PinStream(peerTag)
+	if err != nil {
+		p.applyMu.RUnlock()
+		return nil, err
+	}
+	_, explicit := routes.intents[request.InboundTag]
+	if fromManaged && !explicit {
+		_ = lease.Close()
+		p.applyMu.RUnlock()
+		return nil, net.ErrClosed
+	}
+	ctx, binding, err := p.pinIntentLocked(ctx, routes, request.InboundTag, "udp", lease)
+	p.applyMu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	attachInboundRelease(binding, finishInbound)
+	transferred = true
+	conn, err := runtime.DialPacketWithCarrier(ctx, peerTag, rendradapter.Destination{Host: request.Target.Address.String(), Port: uint16(request.Target.Port)}, binding)
+	if err != nil || !explicit {
+		return conn, err
+	}
+	return watchIntentPacket(ctx, conn)
+}
+
+func (p *Plane) dialPacketEgress(ctx context.Context, authorization *egressAuthorizationSnapshot, request rendradapter.EgressRequest) (rendradapter.PacketEndpoint, error) {
+	if request.Validate() != nil {
+		return nil, ErrEgressAuthorizationInvalid
+	}
+	policy, allowed := p.egressPolicyForNetwork(authorization, request.Claim.Origin, "udp")
+	if !allowed {
+		p.egressDenials.Add(1)
+		return nil, errors.New("dataplane: UDP egress is not authorized")
+	}
+	candidates, err := egresspolicy.Resolve(ctx, p.egressLookup, policy, request.Destination.Host, request.Destination.Port)
+	if err != nil {
+		p.egressDenials.Add(1)
+		return nil, err
+	}
+	authorized := func() bool { _, ok := p.egressPolicyForNetwork(authorization, request.Claim.Origin, "udp"); return ok }
+	for _, candidate := range candidates {
+		if !authorized() {
+			return nil, ErrEgressAuthorizationInvalid
+		}
+		connection, err := xrayegress.DialPacket(ctx, netip.AddrPortFrom(candidate, request.Destination.Port))
+		if err != nil {
+			continue
+		}
+		if !authorized() {
+			_ = connection.Close()
+			return nil, ErrEgressAuthorizationInvalid
+		}
+		return &authorizedPacketEndpoint{Conn: connection, authorized: authorized}, nil
+	}
+	return nil, errors.New("dataplane: no authorized UDP destination is available")
+}
+
+type authorizedPacketEndpoint struct {
+	net.Conn
+	authorized func() bool
+}
+
+func (c *authorizedPacketEndpoint) Read(payload []byte) (int, error) {
+	if !c.authorized() {
+		return 0, ErrEgressAuthorizationInvalid
+	}
+	n, err := c.Conn.Read(payload)
+	if !c.authorized() {
+		return 0, ErrEgressAuthorizationInvalid
+	}
+	return n, err
+}
+func (c *authorizedPacketEndpoint) Write(payload []byte) (int, error) {
+	if !c.authorized() {
+		return 0, ErrEgressAuthorizationInvalid
+	}
+	return c.Conn.Write(payload)
+}

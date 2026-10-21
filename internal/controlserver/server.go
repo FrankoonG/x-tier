@@ -22,17 +22,18 @@ import (
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
+	"github.com/FrankoonG/x-tier/internal/remotecontrol"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
 
 const (
-	requestCacheCapacity    = 512
-	challengeReplayCapacity = 4096
-	challengeTTL            = 30 * time.Second
-	maxRequestBodyBytes     = 1 << 20
-	maxResponseBodyBytes    = 2 << 20
-	maxCommandOutputBytes   = 128 << 10
-	defaultShutdownTimeout  = 5 * time.Second
+	requestCacheCapacity      = 512
+	challengeReplayCapacity   = 4096
+	challengeTTL              = 30 * time.Second
+	maxRequestBodyBytes       = 1 << 20
+	maxCommandOutputBytes     = 128 << 10
+	maxProofExportOutputBytes = 3 << 20
+	defaultShutdownTimeout    = 5 * time.Second
 )
 
 var ErrShutdownIncomplete = errors.New("control: server shutdown incomplete")
@@ -114,6 +115,14 @@ type RuntimeReloader interface {
 // revision and skip a security-sensitive intermediate state.
 type CommittedRevisionReconciler interface {
 	ReconcileCommittedRevision(context.Context, int64) (controlapi.ReconcileStatus, error)
+}
+
+// BookSecurityLifecycle is a separate barrier from configuration revisions.
+// Pause cancels and joins live book protocol work before local signed state is
+// changed; Resume rebuilds admission only from the resulting protected state.
+type BookSecurityLifecycle interface {
+	PauseBookSecurity(context.Context) error
+	ResumeBookSecurity(context.Context) error
 }
 
 func Start(ctx context.Context, addr, configPath string, providers ...StatusProvider) (*Server, error) {
@@ -207,6 +216,39 @@ func start(ctx context.Context, addr, configPath, ownershipKey string, store *st
 		createIdentity:      createDomainIdentity,
 		createStoreIdentity: createDomainStoreIdentity,
 		execute: func(ctx context.Context, args []string, stdout, stderr io.Writer) cli.ExecutionResult {
+			if runtime, ok := statusProvider.(cli.FlowRuntime); ok {
+				ctx = cli.WithFlowRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.TraversalRuntime); ok {
+				ctx = cli.WithTraversalRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.ForwardRuntime); ok {
+				ctx = cli.WithForwardRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.VPNRuntime); ok {
+				ctx = cli.WithVPNRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.NodeSecurityRuntime); ok {
+				ctx = cli.WithNodeSecurityRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.ConnectivityRuntime); ok {
+				ctx = cli.WithConnectivityRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.BookPresenceRuntime); ok {
+				ctx = cli.WithBookPresenceRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.BookSyncRuntime); ok {
+				ctx = cli.WithBookSyncRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.UserRuntime); ok {
+				ctx = cli.WithUserRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.RouteRuntime); ok {
+				ctx = cli.WithRouteRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(cli.BootstrapRuntime); ok {
+				ctx = cli.WithBootstrapRuntime(ctx, runtime)
+			}
 			if store != nil {
 				return cli.RunOwnedDaemonStoreContext(ctx, args, ownershipKey, store, stdout, stderr)
 			}
@@ -417,7 +459,7 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.commands.Done()
 
-	cache := cli.CommandMutates(req.Args) && !req.DryRun
+	cache := commandHasSideEffects(req)
 	if cache {
 		entry, leader, status := s.claimRequest(req)
 		if status != 0 {
@@ -443,7 +485,7 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 func (s *Server) executeCommandSafely(req controlapi.Request) (response controlapi.Response) {
 	defer func() {
 		if recover() != nil {
-			response = commandExecutionFailureResponse(req, cli.CommandMutates(req.Args) && !req.DryRun)
+			response = commandExecutionFailureResponse(req, commandHasSideEffects(req))
 		}
 	}()
 	return s.executeCommand(req)
@@ -453,6 +495,9 @@ func (s *Server) executeCommand(req controlapi.Request) controlapi.Response {
 	s.commandExecutions.Add(1)
 	mutates := cli.CommandMutates(req.Args) && !req.DryRun
 	if !mutates {
+		if isRuntimeSideEffectCommand(req.Args) && !req.DryRun {
+			return s.executeBootstrapExchange(req)
+		}
 		if isRuntimeReloadCommand(req.Args) {
 			if reloader, ok := s.status.(RuntimeReloader); ok {
 				return s.executeReload(reloader, req)
@@ -517,9 +562,78 @@ func (s *Server) executeCommand(req controlapi.Request) controlapi.Response {
 	}
 }
 
-func (s *Server) executeConfigCLICommand(ctx context.Context, req controlapi.Request) controlapi.Response {
-	response := s.executeCLICommand(ctx, req)
+// Bootstrap changes the sponsor's durable state but must not hold the local
+// mutation gates: enrollment cancellation needs those gates while the network
+// exchange is running. It still requires one execution per request ID, a bounded
+// worker, and an indeterminate result if that worker does not return reliably.
+func isBootstrapExchangeCommand(args []string) bool {
+	return len(args) >= 4 && args[0] == "local" && args[1] == "book" && args[2] == "bootstrap" && args[3] == "exchange"
+}
+func isRuntimeSideEffectCommand(args []string) bool {
+	if len(args) >= 4 && args[0] == "local" && args[1] == "traversal" && (args[2] == "prepare" || args[2] == "accept" || args[2] == "remove") {
+		return true
+	}
+	if len(args) >= 4 && args[0] == "local" && args[1] == "connectivity" && args[2] == "mapping" && (args[3] == "add" || args[3] == "renew" || args[3] == "remove") {
+		return true
+	}
+	return isBootstrapExchangeCommand(args) || len(args) >= 4 && args[0] == "local" && (args[1] == "user" && args[2] == "kick" || args[1] == "book" && args[2] == "sync" && args[3] == "pull")
+}
+
+func commandHasSideEffects(req controlapi.Request) bool {
+	return !req.DryRun && (cli.CommandMutates(req.Args) || isRuntimeSideEffectCommand(req.Args))
+}
+
+func (s *Server) executeBootstrapExchange(req controlapi.Request) controlapi.Response {
+	executionCtx, cancel := s.mutationContext()
+	defer cancel()
+	done := make(chan controlapi.Response, 1)
+	executionDone := make(chan struct{})
+	s.commands.Add(1)
+	go func() {
+		defer s.commands.Done()
+		defer func() {
+			close(executionDone)
+			s.backgroundExecutionFinished(req.RequestID, executionDone)
+		}()
+		done <- executeMutationCommandSafely(req, func() controlapi.Response {
+			return s.executeCLICommand(executionCtx, req)
+		})
+	}()
+	select {
+	case response := <-done:
+		return response
+	case <-executionCtx.Done():
+		s.pinRequestExecution(req.RequestID, executionDone)
+		if !isBootstrapExchangeCommand(req.Args) {
+			return indeterminateCommandResponse(req, "control.runtime_operation_timeout", "runtime operation did not return; read back its current state before retry")
+		}
+		return indeterminateCommandResponse(req, "control.bootstrap_timeout", "bootstrap execution did not return; sponsor consumption requires reconciliation")
+	}
+}
+
+func (s *Server) executeConfigCLICommand(ctx context.Context, req controlapi.Request) (response controlapi.Response) {
+	if cli.BookResourceCommand(req.Args) && cli.CommandMutates(req.Args) && !cli.BookPresenceCommand(req.Args) && !req.DryRun {
+		if lifecycle, ok := s.status.(BookSecurityLifecycle); ok {
+			if err := lifecycle.PauseBookSecurity(ctx); err != nil {
+				return runtimeCommandErrorResponse(req.JSON, publicerr.Errorf("service.book_security_pause_failed", "live book sessions could not be stopped before mutation"))
+			}
+			defer func() {
+				recovery, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := lifecycle.ResumeBookSecurity(recovery); err != nil {
+					failed := runtimeCommandErrorResponse(req.JSON, publicerr.Errorf("service.book_security_resume_failed", "book state was handled but protocol admission remains stopped"))
+					response = withMutationOutcome(failed, response.Applied, response.Outcome)
+				}
+			}()
+		}
+	}
+	response = s.executeCLICommand(ctx, req)
 	if !response.Applied || response.Outcome != controlapi.MutationOutcomeApplied {
+		return response
+	}
+	if cli.BookResourceCommand(req.Args) {
+		// Books have a separate CAS inventory. Its committed revision must not
+		// be mistaken for a new configuration generation to install in Xray.
 		return response
 	}
 	if req.Revision == math.MaxInt64 {
@@ -551,6 +665,9 @@ func (s *Server) reconcileCommittedRevision(
 }
 
 func (s *Server) executeCLICommand(ctx context.Context, req controlapi.Request) controlapi.Response {
+	if req.OperatorScopes != nil {
+		ctx = cli.WithRemoteScopes(ctx, req.OperatorScopes)
+	}
 	args := []string{"--offline", "--config", s.configPath}
 	if req.JSON {
 		args = append(args, "--json")
@@ -562,7 +679,7 @@ func (s *Server) executeCLICommand(ctx context.Context, req controlapi.Request) 
 		args = append(args, "--revision", strconv.FormatInt(req.Revision, 10))
 	}
 	args = append(args, req.Args...)
-	stdout := newBoundedBuffer(maxCommandOutputBytes)
+	stdout := newBoundedBuffer(commandStdoutLimit(req.Args))
 	stderr := newBoundedBuffer(maxCommandOutputBytes)
 	result := s.execute(ctx, args, &stdout, &stderr)
 	if stdout.overflow || stderr.overflow {
@@ -577,6 +694,44 @@ func (s *Server) executeCLICommand(ctx context.Context, req controlapi.Request) 
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
 	}, result.Applied, result.Outcome)
+}
+
+// Only this exact read-only operation carries a bounded public proof as
+// base64url. Prefix matches, extra arguments and malformed book IDs keep the
+// ordinary cap. Stderr is never eligible for the larger allowance.
+func commandStdoutLimit(args []string) int {
+	if len(args) >= 3 && args[0] == "local" && args[1] == "flow" && args[2] == "list" {
+		return maxProofExportOutputBytes
+	}
+	if len(args) >= 5 && args[0] == "local" && args[1] == "book" && args[2] == "history" && args[3] == "export" && validAuthorizationDigest(args[4]) {
+		return maxProofExportOutputBytes
+	}
+	// The directory has a 1 MiB signed bundle cap. Readable plus exact-wire
+	// export fits the 3 MiB command cap and existing 4 MiB response envelope.
+	if len(args) >= 5 && args[0] == "local" && args[1] == "book" && args[2] == "directory" && validAuthorizationDigest(args[4]) {
+		switch args[3] {
+		case "list", "export":
+			if len(args) == 5 {
+				return maxProofExportOutputBytes
+			}
+		case "show":
+			if len(args) == 6 {
+				return maxProofExportOutputBytes
+			}
+		case "apply":
+			return maxProofExportOutputBytes
+		}
+	}
+
+	if len(args) == 6 && args[0] == "local" && args[1] == "book" && args[2] == "invite" && args[3] == "result" && validAuthorizationDigest(args[4]) && len(args[5]) == 32 && !cli.CommandMutates(args) {
+		if _, err := hex.DecodeString(args[5]); err == nil && strings.ToLower(args[5]) == args[5] {
+			return 192 << 10
+		}
+	}
+	if len(args) == 5 && args[0] == "local" && args[1] == "book" && args[2] == "governance" && args[3] == "proof-export" && validAuthorizationDigest(args[4]) && !cli.CommandMutates(args) {
+		return maxProofExportOutputBytes
+	}
+	return maxCommandOutputBytes
 }
 
 func executeMutationCommandSafely(req controlapi.Request, execute func() controlapi.Response) (response controlapi.Response) {
@@ -802,7 +957,10 @@ func (s *Server) completeRequest(requestID string, entry *cachedResponse, respon
 	}
 	entry.response = response
 	entry.completed = true
-	entry.protected = response.Outcome == controlapi.MutationOutcomeIndeterminate
+	// Exchange has no local CAS that can reject a replay after cache eviction.
+	// Retain every result for this owner lifetime; capacity exhaustion rejects
+	// new work instead of silently executing a completed request ID again.
+	entry.protected = response.Outcome == controlapi.MutationOutcomeIndeterminate || isRuntimeSideEffectCommand(entry.request.Args)
 	if !entry.protected {
 		s.completedRequests = append(s.completedRequests, requestID)
 	}
@@ -859,28 +1017,37 @@ func (s *Server) stopAcceptingCommands() {
 }
 
 type boundedBuffer struct {
-	bytes.Buffer
+	buffer   bytes.Buffer
 	limit    int
 	overflow bool
 }
 
 func newBoundedBuffer(limit int) boundedBuffer { return boundedBuffer{limit: limit} }
+func (b *boundedBuffer) String() string        { return b.buffer.String() }
 
 func (b *boundedBuffer) Write(data []byte) (int, error) {
-	remaining := b.limit - b.Len()
+	if len(data) == 0 {
+		return 0, nil
+	}
+	remaining := b.limit - b.buffer.Len()
 	if remaining <= 0 {
 		b.overflow = true
 		return len(data), nil
 	}
 	if len(data) > remaining {
-		_, _ = b.Buffer.Write(data[:remaining])
+		_, _ = b.buffer.Write(data[:remaining])
 		b.overflow = true
 		return len(data), nil
 	}
-	return b.Buffer.Write(data)
+	return b.buffer.Write(data)
 }
 
 func validateCommandRequest(request controlapi.Request) error {
+	if request.OperatorScopes != nil {
+		if _, err := remotecontrol.ValidateCommand(request, request.OperatorScopes); err != nil {
+			return fmt.Errorf("control.operator_scope_denied")
+		}
+	}
 	if len(request.RequestID) != 32 {
 		return fmt.Errorf("control.request_id_invalid")
 	}
@@ -929,11 +1096,16 @@ func requireJSONEOF(dec *json.Decoder) error {
 }
 
 func sameRequest(a, b controlapi.Request) bool {
-	if a.JSON != b.JSON || a.DryRun != b.DryRun || a.Revision != b.Revision || len(a.Args) != len(b.Args) {
+	if a.JSON != b.JSON || a.DryRun != b.DryRun || a.Revision != b.Revision || len(a.Args) != len(b.Args) || len(a.OperatorScopes) != len(b.OperatorScopes) {
 		return false
 	}
 	for i := range a.Args {
 		if a.Args[i] != b.Args[i] {
+			return false
+		}
+	}
+	for i := range a.OperatorScopes {
+		if a.OperatorScopes[i] != b.OperatorScopes[i] {
 			return false
 		}
 	}
@@ -1001,7 +1173,7 @@ func (s *Server) authenticated(maxBody int64, next http.HandlerFunc) http.Handle
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		recorder := newBufferedResponse(maxResponseBodyBytes)
+		recorder := newBufferedResponse(controlapi.MaxResponseBytes)
 		next(recorder, r)
 		status, responseBody := recorder.result()
 		for key, values := range recorder.Header() {
@@ -1240,9 +1412,14 @@ func validateRuntimeStatus(name string, status controlapi.RuntimeStatus) error {
 	if status.InstanceID != "" && status.State != controlapi.RuntimeStateRunning {
 		return fmt.Errorf("control.status_%s_instance_without_running_runtime", name)
 	}
+	// The validated generic-stream packet frame permits 32768 bytes, of
+	// which one byte belongs to X-Tier. A runtime may impose a smaller cap.
+	if name == "rendr" && ((status.PacketSupported && (status.PacketMaxPayload < 1 || status.PacketMaxPayload > 32767)) || (!status.PacketSupported && status.PacketMaxPayload != 0)) {
+		return fmt.Errorf("control.status_rendr_packet_limit_invalid")
+	}
 	if name == "rendr" && status.State != controlapi.RuntimeStateUnavailable {
 		if status.StreamFactory != "xray-stream" || status.StreamCarrier != "unknown" ||
-			status.MobilityMode != "redial_attach" || status.EndpointOwned || status.PacketSupported {
+			status.MobilityMode != "redial_attach" || status.EndpointOwned {
 			return fmt.Errorf("control.status_rendr_capability_invalid")
 		}
 	}

@@ -7,26 +7,42 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/FrankoonG/x-tier/internal/bookruntime"
+	"github.com/FrankoonG/x-tier/internal/bootstrapauth"
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/connectivity"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/controlserver"
 	"github.com/FrankoonG/x-tier/internal/dataplane"
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
 	"github.com/FrankoonG/x-tier/internal/statestore"
+	"github.com/FrankoonG/x-tier/internal/vpn"
 	"github.com/FrankoonG/x-tier/internal/webbridge"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 	"github.com/FrankoonG/x-tier/internal/xrayrt"
 )
 
 type Options struct {
+	VPNRuntimeRoot             string
+	VPNHelper                  string
+	CharonExecutable           string
+	NodeListen                 string
+	NodeBookID                 string
+	NodeInboundID              string
+	BootstrapListen            string
+	BootstrapBookID            string
+	BootstrapInboundID         string
 	ConfigPath                 string
 	ControlAddr                string
 	WebAddr                    string
 	WebRoot                    string
+	WebAllowedHosts            []string
 	WebInsecurePrivateNetwork  bool
 	ConfigReadFailureTolerance time.Duration
 }
@@ -80,6 +96,17 @@ type failStoppingRuntimePlane interface {
 }
 
 type Daemon struct {
+	traversalMu       sync.Mutex
+	traversal         *traversalOwner
+	forward           forwardController
+	vpnMu             sync.Mutex
+	vpnServices       map[string]vpn.Service
+	vpnFailures       map[string]string
+	vpnOptions        vpn.Options
+	connectivity      *connectivity.Service
+	connectivityDone  chan struct{}
+	nodeService       *bookruntime.NodeService
+	books             *bookruntime.Runtime
 	configPath        string
 	runtimeConfigPath string
 	startedAt         time.Time
@@ -101,6 +128,9 @@ type Daemon struct {
 	observedConfig configObservation
 
 	applyPersistMu       sync.Mutex
+	bookSecurityOnce     sync.Once
+	bookSecurityGate     chan struct{}
+	bookSecurityHeld     atomic.Bool
 	operationMu          sync.Mutex
 	operations           sync.WaitGroup
 	operationsClosing    bool
@@ -150,6 +180,9 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	if opts.ConfigPath == "" {
 		return nil, fmt.Errorf("daemon.config_path_required")
 	}
+	if opts.WebInsecurePrivateNetwork {
+		return nil, fmt.Errorf("daemon.web_https_required")
+	}
 	configPath, err := configstore.CanonicalPath(opts.ConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("daemon.config_path_invalid: %w", err)
@@ -176,6 +209,16 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	cfg, migrated, configRollback, err := loadInitialConfig(stateStore, runtimeConfigPath, configPath)
 	if err != nil {
 		return nil, fmt.Errorf("daemon.config_load: %w", err)
+	}
+	if err := ValidateMappingStartup(ctx, stateStore, cfg); err != nil {
+		return nil, err
+	}
+	controlAddr := opts.ControlAddr
+	if controlAddr == "" {
+		controlAddr = controlapi.DefaultAddr
+	}
+	if err := ValidateMappingListeners(ctx, stateStore, controlAddr, opts.WebAddr, opts.NodeListen, opts.BootstrapListen); err != nil {
+		return nil, err
 	}
 	bootID, err := newBootID()
 	if err != nil {
@@ -217,6 +260,9 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 		startupRollback = configRollback
 	}
 	d.plane = runtimePlane
+	d.vpnOptions = vpn.Options{Root: opts.VPNRuntimeRoot, HelperExecutable: opts.VPNHelper, CharonExecutable: opts.CharonExecutable}
+	d.vpnServices = map[string]vpn.Service{}
+	d.vpnFailures = map[string]string{}
 	configuredDigest, err := configstore.ContentDigest(cfg)
 	if err != nil {
 		cancel()
@@ -231,6 +277,48 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	}
 	d.recordLastKnownGood(persistedRevision, "")
 	d.setStartupRollback(startupRollback)
+	books, err := bookruntime.New(daemonCtx, stateStore, bookruntime.Options{BookID: opts.BootstrapBookID, InboundID: opts.BootstrapInboundID, Listen: opts.BootstrapListen, Limits: bootstrapauth.Limits{MaxSessions: 8, SessionBudget: 10 * time.Second, AuthorizationBudget: time.Second, MonitorInterval: 50 * time.Millisecond}, MaxClients: 8, MaxAccepted: 8, DialTimeout: 3 * time.Second})
+	if err != nil {
+		cancel()
+		return nil, errors.Join(fmt.Errorf("daemon.bootstrap_start: %w", err), closeRuntimePlane(runtimePlane, d.retryDelay, d.shutdownLimit))
+	}
+	d.books = books
+	defer func() {
+		if !started {
+			closeCtx, stop := context.WithTimeout(context.Background(), d.shutdownLimit)
+			defer stop()
+			_ = books.Close(closeCtx)
+		}
+	}()
+	nodeService, err := bookruntime.NewNodeService(daemonCtx, stateStore, bookruntime.NodeOptions{BookID: opts.NodeBookID, InboundID: opts.NodeInboundID, Listen: opts.NodeListen, MaxSessions: 8, Budget: 15 * time.Second})
+	if err != nil {
+		cancel()
+		return nil, errors.Join(fmt.Errorf("daemon.node_service_start: %w", err), closeRuntimePlane(runtimePlane, d.retryDelay, d.shutdownLimit))
+	}
+	d.nodeService = nodeService
+	defer func() {
+		if !started {
+			closeCtx, stop := context.WithTimeout(context.Background(), d.shutdownLimit)
+			defer stop()
+			_ = nodeService.Close(closeCtx)
+		}
+	}()
+	d.connectivity, err = connectivity.NewService(daemonCtx, connectivity.Options{Store: connectivityStore{State: stateStore}, ValidateEndpoint: d.validateMappingEndpoint, ValidateCleanup: d.validateMappingCleanup, ValidateSource: connectivity.ValidateSelection})
+	if err != nil {
+		cancel()
+		return nil, errors.Join(fmt.Errorf("daemon.connectivity_start: %w", err), closeRuntimePlane(runtimePlane, d.retryDelay, d.shutdownLimit))
+	}
+	d.connectivityDone = make(chan struct{})
+	go d.maintainMappings()
+	defer func() {
+		if !started {
+			cancel()
+			<-d.connectivityDone
+			closeCtx, stop := context.WithTimeout(context.Background(), d.shutdownLimit)
+			defer stop()
+			_ = d.connectivity.Close(closeCtx, openMappingControl)
+		}
+	}()
 	server, err := controlserver.StartOwnedStore(
 		daemonCtx,
 		opts.ControlAddr,
@@ -259,11 +347,11 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 			)
 		}
 		web, err := webbridge.Start(daemonCtx, webbridge.Config{
-			Addr:                        opts.WebAddr,
-			ControlAddr:                 server.Addr(),
-			StateStore:                  stateStore,
-			StaticDir:                   opts.WebRoot,
-			AllowInsecurePrivateNetwork: opts.WebInsecurePrivateNetwork,
+			Addr:         opts.WebAddr,
+			ControlAddr:  server.Addr(),
+			StateStore:   stateStore,
+			StaticDir:    opts.WebRoot,
+			AllowedHosts: opts.WebAllowedHosts,
 		})
 		if err != nil {
 			controlErr := closeAndWaitControlServer(server)
@@ -279,6 +367,8 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 		d.serverMu.Unlock()
 	}
 	d.refreshOperationalStateFrom(cfg.Revision, configuredDigest, runtimePlane.Status())
+	_ = d.startVPN(daemonCtx, cfg)
+	_ = d.startForward(daemonCtx, cfg)
 	go d.reconcileLoop(cfg.Revision)
 	go d.serve()
 	started = true
@@ -391,6 +481,20 @@ func (d *Daemon) Status(ctx context.Context) (controlapi.DaemonStatus, error) {
 			status.Reconcile.NextRetryAt = &next
 		}
 	}
+	for _, v := range d.vpnStatusList() {
+		status.VPN = append(status.VPN, controlapi.ServiceStatus{ID: v.ID, Protocol: v.Protocol, State: v.State, Failure: v.Failure, Sessions: len(v.Sessions)})
+		if v.State != "running" && status.State == controlapi.DaemonStateRunning {
+			status.State = controlapi.DaemonStateDegraded
+		}
+	}
+
+	status.Forwarding = d.forwardStatusList(ctx)
+	for _, forward := range status.Forwarding {
+		if forward.State != "active" && status.State == controlapi.DaemonStateRunning {
+			status.State = controlapi.DaemonStateDegraded
+		}
+	}
+
 	return status, nil
 }
 
@@ -443,8 +547,14 @@ func (d *Daemon) Reload(ctx context.Context, expectedRevision int64, dryRun bool
 		if err := applyCtx.Err(); err != nil {
 			return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.reload_canceled", err)
 		}
-		if _, err := xrayconfig.Compile(cfg); err != nil {
+		compiled, err := xrayconfig.CompileWithCertificates(cfg, d.stateStore)
+		if err != nil {
 			return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.reload_validate", err)
+		}
+		if compiled.Policy != nil {
+			if err := compiled.Policy.Close(applyCtx); err != nil {
+				return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
+			}
 		}
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), nil
 	}
@@ -461,10 +571,26 @@ func (d *Daemon) Reload(ctx context.Context, expectedRevision int64, dryRun bool
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, before), nil
 	}
 	d.setOperationalState(true)
+	if err := d.prepareMappingApply(applyCtx, cfg); err != nil {
+		d.recordReconcileFailure(cfg.Revision, time.Now())
+		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.mapping_transition", err)
+	}
+	if err := d.stopForward(applyCtx); err != nil {
+		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
+	}
+	if err := d.stopVPN(applyCtx); err != nil {
+		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
+	}
 	if err := d.plane.Apply(applyCtx, cfg); err != nil {
 		d.setOperationalState(true)
 		d.recordReconcileFailure(cfg.Revision, time.Now())
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.reload_apply", err)
+	}
+	if err := d.startForward(applyCtx, cfg); err != nil {
+		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
+	}
+	if err := d.startVPN(applyCtx, cfg); err != nil {
+		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
 	}
 	if err := applyCtx.Err(); err != nil {
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.reload_canceled", err)
@@ -587,6 +713,24 @@ func (d *Daemon) finish(err error) {
 		shutdownLimit = defaultRuntimePlaneShutdownLimit
 	}
 	shutdownDeadline := time.Now().Add(shutdownLimit)
+	if d.books != nil {
+		closeCtx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
+		closeErr := d.books.Close(closeCtx)
+		cancel()
+		err = errors.Join(err, closeErr)
+		if closeErr != nil {
+			err = errors.Join(err, d.books.Close(context.Background()))
+		}
+	}
+	if d.nodeService != nil {
+		closeCtx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
+		closeErr := d.nodeService.Close(closeCtx)
+		cancel()
+		err = errors.Join(err, closeErr)
+		if closeErr != nil {
+			err = errors.Join(err, d.nodeService.Close(context.Background()))
+		}
+	}
 	operationDone := d.operationsDone()
 	operationBudget := shutdownLimit / 4
 	if operationBudget <= 0 {
@@ -615,6 +759,21 @@ func (d *Daemon) finish(err error) {
 		}
 	}
 	if d.plane != nil {
+		cleanupVPN, cancelVPN := context.WithDeadline(context.Background(), shutdownDeadline)
+		vpnErr := errors.Join(d.stopTraversal(cleanupVPN), d.stopForward(cleanupVPN), d.stopVPN(cleanupVPN))
+		cancelVPN()
+		err = errors.Join(err, vpnErr)
+		if vpnErr != nil {
+			err = errors.Join(err, d.stopVPN(context.Background()), d.stopForward(context.Background()), d.stopTraversal(context.Background()))
+		}
+		if d.connectivityDone != nil {
+			<-d.connectivityDone
+		}
+		if d.connectivity != nil {
+			cleanup, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
+			err = errors.Join(err, d.connectivity.Close(cleanup, openMappingControl))
+			cancel()
+		}
 		remaining := time.Until(shutdownDeadline)
 		if remaining <= 0 {
 			remaining = time.Nanosecond
@@ -774,6 +933,7 @@ func rendrStatusFrom(planeStatus dataplane.Status) controlapi.RuntimeStatus {
 		InstanceIDSource: status.InstanceIDSource,
 		ActiveClient:     status.ActiveClient,
 		ActiveAccepted:   status.ActiveAccepted,
+		ReservedAccepted: status.ReservedAccepted,
 		PendingCleanup:   status.PendingCleanup,
 		AcceptedFlowIDs:  status.AcceptedFlowIDs,
 		TotalClient:      status.TotalClient,
@@ -787,6 +947,7 @@ func rendrStatusFrom(planeStatus dataplane.Status) controlapi.RuntimeStatus {
 		MobilityMode:     status.MobilityMode,
 		EndpointOwned:    status.EndpointOwned,
 		PacketSupported:  status.PacketSupported,
+		PacketMaxPayload: status.PacketMaxPayload,
 	}
 }
 
@@ -924,7 +1085,16 @@ func (d *Daemon) reconcileLoop(initialRevision int64) {
 		}
 		d.setOperationalState(true)
 		applyCtx, cancel := context.WithTimeout(d.ctx, 15*time.Second)
-		err = d.plane.Apply(applyCtx, cfg)
+		err = d.prepareMappingApply(applyCtx, cfg)
+		if err == nil {
+			err = errors.Join(d.stopForward(applyCtx), d.stopVPN(applyCtx))
+		}
+		if err == nil {
+			err = d.plane.Apply(applyCtx, cfg)
+		}
+		if err == nil {
+			err = errors.Join(d.startForward(applyCtx, cfg), d.startVPN(applyCtx, cfg))
+		}
 		cancel()
 		if contextErr := d.ctx.Err(); contextErr != nil {
 			d.applyPersistMu.Unlock()
@@ -1410,7 +1580,8 @@ func runtimeListenersHealthy(listeners []dataplane.ListenerStatus) bool {
 		// A node carrier with no currently authorized inbound peer has nothing
 		// safe to bind and is intentionally unavailable. A configured user
 		// listener, by contrast, must never disappear without degrading runtime.
-		if listener.Tag == xrayconfig.NodeVLESSTag && listener.State == "unavailable" {
+		namedNode := strings.HasPrefix(listener.Tag, "xtier-inbound/node/") && configstore.ValidInboundID(strings.TrimPrefix(listener.Tag, "xtier-inbound/node/"))
+		if (listener.Tag == xrayconfig.NodeVLESSTag || namedNode) && listener.State == "unavailable" {
 			continue
 		}
 		return false
@@ -1517,8 +1688,11 @@ func startRuntimePlane(ctx context.Context, configPath string, store *statestore
 	}
 	startErr := precheckErr
 	var plane *dataplane.Plane
+	if startErr == nil && store != nil {
+		startErr = ValidateMappingStartup(ctx, store, configured)
+	}
 	if startErr == nil {
-		plane, startErr = dataplane.Start(ctx, configured)
+		plane, startErr = dataplane.StartWithCertificates(ctx, configured, store)
 	}
 	if startErr == nil {
 		if err := saveLastKnownGoodMonotonicStore(store, configPath, configured); err != nil {
@@ -1533,13 +1707,24 @@ func startRuntimePlane(ctx context.Context, configPath string, store *statestore
 	if !hasLastGood {
 		return nil, -1, nil, errors.Join(startErr, fmt.Errorf("load last-known-good: %w", loadErr))
 	}
-	plane, recoveryErr := dataplane.Start(ctx, lastGood)
+	if store != nil {
+		if err := ValidateMappingStartup(ctx, store, lastGood); err != nil {
+			return nil, -1, nil, errors.Join(startErr, err)
+		}
+	}
+	plane, recoveryErr := dataplane.StartWithCertificates(ctx, lastGood, store)
 	if recoveryErr != nil {
 		return nil, -1, nil, errors.Join(startErr, fmt.Errorf("start last-known-good revision %d: %w", lastGood.Revision, recoveryErr))
 	}
 
 	applyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	applyErr := plane.Apply(applyCtx, configured)
+	var applyErr error
+	if store != nil {
+		applyErr = ValidateMappingStartup(applyCtx, store, configured)
+	}
+	if applyErr == nil {
+		applyErr = plane.Apply(applyCtx, configured)
+	}
 	cancel()
 	if applyErr == nil {
 		if precheckErr != nil {

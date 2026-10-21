@@ -1,0 +1,52 @@
+services:
+  xtier:
+    image: ${XTIER_IMAGE:?Set an immutable image reference}
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      XTIER_NODE_LISTEN: ${XTIER_NODE_LISTEN:-}
+      XTIER_NODE_BOOK: ${XTIER_NODE_BOOK:-}
+      XTIER_NODE_INBOUND: ${XTIER_NODE_INBOUND:-}
+      XTIER_BOOTSTRAP_LISTEN: ${XTIER_BOOTSTRAP_LISTEN:-}
+      XTIER_BOOTSTRAP_BOOK: ${XTIER_BOOTSTRAP_BOOK:-}
+      XTIER_BOOTSTRAP_INBOUND: ${XTIER_BOOTSTRAP_INBOUND:-}
+    volumes:
+      - type: volume
+        source: state
+        target: /var/lib/xtier
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16777216,mode=1777
+    networks: [private]
+    # Control and Web are never published. Add only deliberately configured
+    # node listeners through the separate node-ports override.
+  volume-init:
+    profiles: [setup]
+    image: ${XTIER_IMAGE:?Set an immutable image reference}
+    user: "0:0"
+    entrypoint: [/usr/local/lib/xtier/init-volume.sh]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    volumes:
+      - type: volume
+        source: state
+        target: /var/lib/xtier
+volumes:
+  state:
+    external: true
+    name: ${XTIER_DATA_VOLUME:?Create and name the persistent state volume explicitly}
+networks:
+  private:
+    name: ${XTIER_NETWORK_NAME:?Set the owned Docker network name}
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: ${XTIER_APPROVED_SUBNET:?Supply an approved non-conflicting 10/8 subnet}
+          gateway: ${XTIER_APPROVED_GATEWAY:?Supply its approved 10/8 gateway}

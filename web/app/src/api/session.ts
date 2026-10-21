@@ -39,6 +39,7 @@ import {
   controlSessionGeneration,
   controlSessionGenerationMatches,
   currentControlSession,
+  notifyControlSessionLost,
   resetControlSession,
 } from './control.ts';
 import {
@@ -46,8 +47,43 @@ import {
   markSessionLogoutPending,
   sessionLogoutPending,
 } from './sessionProof.ts';
+import { isHTTPS } from '../auth/secureTransport.ts';
+
+const HTTPS_REQUIRED: SessionFailure = {
+  kind: 'refused', code: 'webbridge.https_required', detail: 'Use HTTPS before entering a username, password or private key.',
+};
 
 export const SESSION_ROUTE = '/v1/web/session';
+export const ACCOUNT_ROUTE = '/v1/web/account';
+
+let accountSessionNotice: 'changed' | 'uncertain' | null = null;
+
+/** One in-memory, non-sensitive notice for the gate transition. */
+export function takeAccountSessionNotice(): 'changed' | 'uncertain' | null {
+  const notice = accountSessionNotice;
+  accountSessionNotice = null;
+  return notice;
+}
+
+export interface AccountCredentials {
+  readonly username: string;
+  readonly password: string;
+}
+
+export interface AccountStatus {
+  readonly kind: 'ready';
+  readonly setupRequired: boolean;
+  readonly setupAllowed: boolean;
+}
+
+export type AccountStatusOutcome = AccountStatus | SessionSuperseded | SessionFailure;
+export type AccountReadOutcome =
+  | { readonly kind: 'ready'; readonly username: string }
+  | SessionSuperseded
+  | SessionFailure;
+export type AccountSaveOutcome =
+  | { readonly kind: 'saved' }
+  | Exclude<LoginOutcome, { readonly kind: 'authenticated' }>;
 
 /* -- Outcomes --------------------------------------------------------------
  * Every failure carries a `code` that the error catalogue can advise on, so
@@ -118,6 +154,9 @@ interface SessionBody {
   ok?: unknown;
   error_code?: unknown;
   message?: unknown;
+  setup_required?: unknown;
+  setup_allowed?: unknown;
+  username?: unknown;
 }
 
 function decode(text: string): SessionBody | null {
@@ -138,6 +177,17 @@ function typedErrorCode(body: SessionBody | null): string | null {
   return body.error_code;
 }
 
+const SAFE_ERROR_CODES = new Set([
+  'webbridge.account_commit_uncertain', 'webbridge.account_exists', 'webbridge.account_invalid',
+  'webbridge.account_unavailable', 'webbridge.body_forbidden', 'webbridge.body_invalid',
+  'webbridge.closing', 'webbridge.content_type_invalid', 'webbridge.credential_invalid',
+  'webbridge.credential_unavailable', 'webbridge.csrf_invalid', 'webbridge.fetch_metadata_required',
+  'webbridge.host_forbidden', 'webbridge.method_not_allowed', 'webbridge.not_found',
+  'webbridge.origin_forbidden', 'webbridge.rate_limited', 'webbridge.request_target_invalid',
+  'webbridge.request_too_large', 'webbridge.session_changed', 'webbridge.session_invalid',
+  'webbridge.session_unavailable', 'webbridge.setup_forbidden',
+]);
+
 /**
  * Classifies an HTTP failure the caller has no specific reading for.
  *
@@ -150,7 +200,7 @@ function typedErrorCode(body: SessionBody | null): string | null {
  */
 function failureFor(response: Response, body: SessionBody | null): SessionFailure {
   const code = typedErrorCode(body);
-  if (code) {
+  if (code && SAFE_ERROR_CODES.has(code)) {
     return { kind: 'refused', code, detail: `The web bridge refused the request (HTTP ${response.status}).` };
   }
   if (response.status >= 500) {
@@ -171,7 +221,9 @@ function unreachable(error: unknown): SessionFailure {
   return {
     kind: 'unreachable',
     code: 'control.unreachable',
-    detail: error instanceof Error ? error.message : String(error),
+    detail: error instanceof Error && error.name === 'AbortError'
+      ? 'The request timed out or was cancelled.'
+      : 'The web bridge could not be reached.',
   };
 }
 
@@ -199,7 +251,7 @@ function readAuthenticated(
     return malformed(text.trim() ? 'response body is not JSON' : 'empty response body');
   }
   if (body.api_version !== API_VERSION) {
-    return malformed(`unsupported api_version: ${JSON.stringify(body.api_version) ?? 'absent'}`);
+    return malformed('The response uses an unsupported API version.');
   }
   if (body.authenticated !== true) {
     return malformed('HTTP 200 without "authenticated": true');
@@ -217,7 +269,7 @@ function hasTypedError(body: SessionBody | null, expected: string): boolean {
 function readEnded(body: SessionBody | null, text: string): LogoutOutcome {
   if (!body) return malformed(text.trim() ? 'response body is not JSON' : 'empty response body');
   if (body.api_version !== API_VERSION) {
-    return malformed(`unsupported api_version: ${JSON.stringify(body.api_version) ?? 'absent'}`);
+    return malformed('The response uses an unsupported API version.');
   }
   if (body.authenticated !== false) {
     return malformed('HTTP 200 without "authenticated": false');
@@ -235,6 +287,7 @@ function readEnded(body: SessionBody | null, text: string): LogoutOutcome {
  * the notification at it would be an answer arriving twice.
  */
 export async function readSession(signal?: AbortSignal): Promise<SessionProbe> {
+  if (!isHTTPS()) return HTTPS_REQUIRED;
   const authority = currentControlSession();
   if (!authority) {
     resetControlSession(controlSessionGeneration());
@@ -280,9 +333,10 @@ export async function readSession(signal?: AbortSignal): Promise<SessionProbe> {
  * checks the header on every mutation.
  */
 export async function createSession(
-  credential: string,
+  credentials: AccountCredentials,
   signal?: AbortSignal,
 ): Promise<LoginOutcome> {
+  if (!isHTTPS()) return HTTPS_REQUIRED;
   const expectedGeneration = controlSessionGeneration();
   const token = currentControlSession()?.proof;
   let response: Response;
@@ -296,7 +350,7 @@ export async function createSession(
         accept: 'application/json',
         ...(token ? { [CSRF_HEADER]: token } : null),
       },
-      body: JSON.stringify({ credential }),
+      body: JSON.stringify({ username: credentials.username, password: credentials.password }),
       signal,
     });
   } catch (error) {
@@ -314,7 +368,7 @@ export async function createSession(
     return {
       kind: 'rejected',
       code: 'webbridge.credential_invalid',
-      detail: 'The credential was not accepted.',
+      detail: 'The username or password is incorrect.',
     };
   }
 
@@ -338,7 +392,7 @@ export async function createSession(
     return {
       kind: 'refused',
       code: 'webbridge.session_changed',
-      detail: 'The browser session changed during sign-in. Enter the credential again.',
+      detail: 'The browser session changed during sign-in. Sign in again.',
     };
   }
 
@@ -346,6 +400,155 @@ export async function createSession(
 
   const probe = readAuthenticated(response, body, text, expectedGeneration, true);
   return probe.kind === 'authenticated' ? { kind: 'authenticated' } : probe;
+}
+
+/** Public readiness metadata; never infer setup permission from a failed login. */
+export async function readAccountStatus(signal?: AbortSignal): Promise<AccountStatusOutcome> {
+  if (!isHTTPS()) return HTTPS_REQUIRED;
+  const generation = controlSessionGeneration();
+  let response: Response;
+  try {
+    response = await fetch(`${ACCOUNT_ROUTE}/status`, {
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      headers: { accept: 'application/json' },
+      signal,
+    });
+  } catch (error) {
+    return unreachable(error);
+  }
+  const text = await response.text().catch(() => '');
+  if (!controlSessionGenerationMatches(generation)) return { kind: 'superseded' };
+  const body = decode(text);
+  if (!response.ok) return failureFor(response, body);
+  if (response.status !== 200 || body?.api_version !== API_VERSION
+    || typeof body.setup_required !== 'boolean' || typeof body.setup_allowed !== 'boolean') {
+    return malformed('Account status response is incomplete.');
+  }
+  return { kind: 'ready', setupRequired: body.setup_required, setupAllowed: body.setup_allowed };
+}
+
+/** The current account name is available only with cookie and session proof. */
+export async function readAccount(signal?: AbortSignal): Promise<AccountReadOutcome> {
+  if (!isHTTPS()) return HTTPS_REQUIRED;
+  const generation = controlSessionGeneration();
+  const authority = currentControlSession();
+  if (!authority) {
+    notifyControlSessionLost(generation);
+    return { kind: 'refused', code: 'webbridge.session_invalid', detail: 'Sign in again to read your account.' };
+  }
+  let response: Response;
+  try {
+    response = await fetch(ACCOUNT_ROUTE, {
+      credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: { accept: 'application/json', [CSRF_HEADER]: authority.proof }, signal,
+    });
+  } catch (error) { return unreachable(error); }
+  const text = await response.text().catch(() => '');
+  if (!controlSessionGenerationMatches(generation)) return { kind: 'superseded' };
+  const body = decode(text);
+  if ((response.status === 401 && hasTypedError(body, 'webbridge.session_invalid'))
+    || (response.status === 403 && hasTypedError(body, 'webbridge.csrf_invalid'))) {
+    notifyControlSessionLost(generation);
+    return { kind: 'refused', code: 'webbridge.session_invalid', detail: 'Sign in again to read your account.' };
+  }
+  if (!response.ok) return failureFor(response, body);
+  if (response.status !== 200 || body?.api_version !== API_VERSION || typeof body.username !== 'string') {
+    return malformed('The account response is incomplete.');
+  }
+  return { kind: 'ready', username: body.username };
+}
+
+/** Setup does not sign in; account replacement revokes every session. */
+export async function setupAccount(
+  credentials: AccountCredentials,
+  signal?: AbortSignal,
+): Promise<AccountSaveOutcome> {
+  return saveAccount('POST', credentials, signal);
+}
+
+export async function updateAccount(
+  credentials: AccountCredentials & { readonly current_password: string },
+  signal?: AbortSignal,
+): Promise<AccountSaveOutcome> {
+  return saveAccount('PUT', credentials, signal);
+}
+
+async function saveAccount(
+  method: 'POST' | 'PUT',
+  credentials: AccountCredentials & { readonly current_password?: string },
+  signal?: AbortSignal,
+): Promise<AccountSaveOutcome> {
+  if (!isHTTPS()) return HTTPS_REQUIRED;
+  const generation = controlSessionGeneration();
+  const authority = currentControlSession();
+  if (method === 'PUT' && !authority) {
+    notifyControlSessionLost(generation);
+    return { kind: 'refused', code: 'webbridge.session_invalid', detail: 'Sign in again to change your account.' };
+  }
+  let response: Response;
+  try {
+    response = await fetch(method === 'POST' ? `${ACCOUNT_ROUTE}/setup` : ACCOUNT_ROUTE, {
+      method,
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        ...(method === 'PUT' && authority ? { [CSRF_HEADER]: authority.proof } : {}),
+      },
+      body: JSON.stringify({
+        username: credentials.username,
+        password: credentials.password,
+        ...(method === 'PUT' ? { current_password: credentials.current_password } : {}),
+      }),
+      signal,
+    });
+  } catch {
+    return { kind: 'unreachable', code: 'control.unreachable', detail: 'No response received. The account may have changed; check its status before trying again.' };
+  }
+  const text = await response.text().catch(() => '');
+  if (!controlSessionGenerationMatches(generation)) return { kind: 'superseded' };
+  const body = decode(text);
+  if (response.status === 503 && hasTypedError(body, 'webbridge.account_commit_uncertain')) {
+    if (method === 'PUT') {
+      accountSessionNotice = 'uncertain';
+      clearSessionLogoutPending();
+      notifyControlSessionLost(generation);
+    }
+    return {
+      kind: 'refused', code: 'webbridge.account_commit_uncertain',
+      detail: 'The account may have changed. Sign in with the new details to check; do not repeat the change.',
+    };
+  }
+  if (method === 'PUT' && (
+    (response.status === 401 && hasTypedError(body, 'webbridge.session_invalid'))
+    || (response.status === 403 && hasTypedError(body, 'webbridge.csrf_invalid'))
+  )) {
+    notifyControlSessionLost(generation);
+    return { kind: 'refused', code: 'webbridge.session_invalid', detail: 'Sign in again to change your account.' };
+  }
+  if (response.status === 401 && hasTypedError(body, 'webbridge.credential_invalid')) {
+    return { kind: 'rejected', code: 'webbridge.credential_invalid', detail: 'The current password is incorrect.' };
+  }
+  if (response.status === 429 && hasTypedError(body, 'webbridge.rate_limited')) {
+    return {
+      kind: 'rate_limited', code: 'webbridge.rate_limited', detail: 'Too many attempts.',
+      retryAfterSeconds: parseRetryAfter(response.headers.get('retry-after')),
+    };
+  }
+  if (!response.ok) return failureFor(response, body);
+  if (response.status !== (method === 'POST' ? 201 : 200) || body?.api_version !== API_VERSION
+    || body.ok !== true || body.authenticated !== false) {
+    return malformed('Account change response is incomplete. The account may have changed.');
+  }
+  if (method === 'PUT') {
+    accountSessionNotice = 'changed';
+    clearSessionLogoutPending();
+    notifyControlSessionLost(generation);
+  }
+  return { kind: 'saved' };
 }
 
 /**
@@ -357,6 +560,7 @@ export async function createSession(
  * claiming that an indeterminate server-side logout succeeded.
  */
 export async function destroySession(signal?: AbortSignal): Promise<LogoutOutcome> {
+  if (!isHTTPS()) return HTTPS_REQUIRED;
   const authority = currentControlSession();
   if (!authority) {
     resetControlSession(controlSessionGeneration());

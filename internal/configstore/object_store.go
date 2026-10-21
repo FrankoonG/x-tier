@@ -293,6 +293,9 @@ func SaveStoreLastKnownGood(store *statestore.Store, cfg Config) error {
 
 func saveStoreLastKnownGoodUnlocked(store *statestore.Store, cfg Config) error {
 	normalize(&cfg)
+	if err := ValidateCertificateReferences(cfg, store); err != nil {
+		return err
+	}
 	payload, err := EncodeDocument(cfg)
 	if err != nil {
 		return configErrorf("config.last_good_validate: %w", err)

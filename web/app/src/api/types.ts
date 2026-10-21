@@ -88,18 +88,47 @@ export interface PeerConfig {
   children?: PeerConfig[];
 }
 
-/* -- internal/configstore/config.go:44-50 ---------------------------------
- * `kind` is the PRIMARY KEY. `inboundIndex` resolves by it, so there is at
- * most one listener per kind and `inbound set socks` rewrites the existing
- * socks row rather than adding a second one. */
+/** Public inbound identity. Native Xray blocks are write-only. */
 export interface InboundConfig {
-  kind: string;
+  id?: string;
+  name?: string;
+  protocol?: string;
+  kind?: string;
   purpose?: string;
   listen: string;
   enabled: boolean;
   xray_profile_id?: string;
   exit_peer?: string;
   disabled_cause?: string;
+  certificate_id?: string;
+  runtime_tag?: string;
+  native?: {
+    settings_configured: boolean;
+    stream_settings_configured: boolean;
+    sniffing_configured: boolean;
+  };
+}
+
+export interface NativeInboundInput {
+  settings?: Record<string, unknown>;
+  stream_settings?: Record<string, unknown>;
+  sniffing?: Record<string, unknown>;
+}
+
+export interface InboundProtocol {
+  name: string;
+  label: string;
+  aliases?: string[];
+  listen_required: boolean;
+  default_settings: Record<string, unknown>;
+  default_stream_settings?: Record<string, unknown>;
+  note?: string;
+}
+
+export interface InboundProtocolsResponse {
+  api_version: 1;
+  ok: true;
+  protocols: InboundProtocol[];
 }
 
 /* -- internal/settings/settings.go:20-28 -----------------------------------
@@ -214,6 +243,10 @@ export interface SettingsResponse {
 export interface XrayProfile {
   id: string;
   kind: string;
+  transport?: string;
+  security?: 'none' | 'tls';
+  server_name?: string;
+  ca_certificate_id?: string;
   /** Equality-only label generated from public profile IDs after the daemon
    * groups Xray-equivalent credentials. It contains no credential material. */
   credential_group_id?: string;

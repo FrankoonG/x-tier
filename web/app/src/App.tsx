@@ -27,6 +27,7 @@ import {
   IconDiagnostics,
   IconIdentity,
   IconInbound,
+  IconLock,
   IconMenu,
   IconMoon,
   IconOverview,
@@ -59,6 +60,7 @@ import { Runtime } from './screens/Runtime';
 import { Inbounds } from './screens/Inbounds';
 import { Settings } from './screens/Settings';
 import { Profiles } from './screens/Profiles';
+import { Certificates } from './screens/Certificates';
 import { Diagnostics } from './screens/Diagnostics';
 import { PathEditor } from './screens/PathEditor';
 import { AuthGate } from './auth/AuthGate.tsx';
@@ -67,6 +69,7 @@ const SCREENS = {
   overview: { title: 'Overview', icon: <IconOverview />, render: () => <Overview /> },
   identity: { title: 'Identity', icon: <IconIdentity />, render: () => <Identity /> },
   profiles: { title: 'Profiles', icon: <IconShield />, render: () => <Profiles /> },
+  certificates: { title: 'Certificates', icon: <IconLock />, render: () => <Certificates /> },
   peers: { title: 'Peers', icon: <IconPeers />, render: () => <Peers /> },
   paths: { title: 'Paths', icon: <IconPath />, render: () => <Paths /> },
   inbounds: { title: 'Inbounds', icon: <IconInbound />, render: () => <Inbounds /> },
@@ -364,7 +367,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
       // daemon stopped.
       key: 'config',
       title: 'Configuration',
-      items: [nav('identity'), nav('profiles'), nav('peers', peerCount), nav('paths'), nav('inbounds', enabledListeners), nav('settings')],
+      items: [nav('identity'), nav('certificates'), nav('profiles'), nav('peers', peerCount), nav('paths'), nav('inbounds', enabledListeners), nav('settings')],
     },
     {
       // …and nothing here survives the daemon going away.

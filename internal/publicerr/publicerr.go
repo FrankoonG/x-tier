@@ -14,6 +14,7 @@ var allowedNamespaces = map[string]struct{}{
 	"identity": {}, "lastgood": {}, "node": {}, "path": {}, "peer": {}, "rendradapter": {},
 	"route": {}, "runtime": {}, "service": {}, "settings": {}, "topology": {}, "webbridge": {},
 	"xrayconfig": {}, "xrayrt": {},
+	"node_security": {}, "vpn": {}, "circuit": {}, "forwarding": {}, "flow": {}, "traversal": {},
 }
 
 type coder interface {

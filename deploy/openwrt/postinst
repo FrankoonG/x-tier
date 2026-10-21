@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+/usr/libexec/xtier/setup.sh
+printf '%s\n' 'X-Tier files installed. Start explicitly with /etc/init.d/xtier start; private state was preserved.'

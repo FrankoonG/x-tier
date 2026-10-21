@@ -1,6 +1,20 @@
 import { adviseCode, type FailureView } from '../api/errors.ts';
 import type { SessionFailure } from '../api/session.ts';
 
+/** Local, non-reflective messages: account responses must never echo a password. */
+export function accountFailureMessage(failure: { code: string; detail: string }): string {
+  const messages: Record<string, string> = {
+    'webbridge.account_invalid': 'Check the username and password requirements.',
+    'webbridge.account_exists': 'An administrator already exists. Sign in instead.',
+    'webbridge.setup_forbidden': 'Create the administrator on the host running X-Tier.',
+    'webbridge.account_unavailable': 'The account could not be read or saved. Check the host and try again.',
+    'webbridge.credential_invalid': 'The username or password is incorrect.',
+    'webbridge.rate_limited': 'Too many attempts. Wait before trying again.',
+    'webbridge.body_invalid': 'The account request was not accepted. Check the fields and try again.',
+  };
+  return messages[failure.code] ?? failure.detail;
+}
+
 /**
  * Presents a session failure the way every other failure in the panel is
  * presented.

@@ -6,6 +6,9 @@ import type {
   EndpointKind,
   EgressPortRange,
   InboundsResponse,
+  InboundConfig,
+  InboundProtocolsResponse,
+  NativeInboundInput,
   LocalStatus,
   NodeEgressGrantsResponse,
   PeersResponse,
@@ -99,6 +102,7 @@ const ROUTES = {
   peerState: '/v1/domain/peers/state',
   nodeEgressGrants: '/v1/domain/node-egress-grants',
   inbounds: '/v1/domain/inbounds',
+  inboundProtocols: '/v1/domain/inbound-protocols',
   inboundState: '/v1/domain/inbounds/state',
   profiles: '/v1/domain/xray-profiles',
   profileValidate: '/v1/domain/xray-profiles/validate',
@@ -469,6 +473,49 @@ export interface InboundPutInput {
   purpose?: string;
   xrayProfileId?: string;
   exitPeer?: string;
+  certificateId?: string;
+}
+
+export interface InboundInstanceInput {
+  id: string;
+  name?: string;
+  protocol?: string;
+  purpose?: 'user' | 'node';
+  listen?: string;
+  certificateId?: string;
+  exitPeer?: string;
+  native?: NativeInboundInput;
+}
+
+/** Public aliases/transport names remain readable; only credential fields redact diagnostics. */
+function nativeSecretValues(value: unknown, path: string[] = [], sensitive = false): string[] {
+  if (typeof value === 'string') return sensitive && value ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap((item) => nativeSecretValues(item, path, sensitive));
+  if (value !== null && typeof value === 'object') return Object.entries(value).flatMap(([key, entry]) => {
+    const authMode = key === 'auth' && path.length === 1 && path[0] === 'settings'
+      && (entry === 'password' || entry === 'noauth');
+    const credential = (!authMode && /^(password|pass|secret_?key|private_?key|uuid|psk|pre_?shared_?key|credential|secret|token|auth)$/i.test(key))
+      || (key === 'id' && path.includes('clients'))
+      || (key === 'key' && path.includes('certificates'));
+    return nativeSecretValues(entry, [...path, key], sensitive || credential);
+  });
+  return [];
+}
+
+function inboundInstanceMutation(input: InboundInstanceInput, create: boolean): DomainMutation {
+  const argv = ['local', 'inbound', create ? 'add' : 'update', input.id];
+  option(argv, 'name', input.name);
+  option(argv, 'protocol', input.protocol);
+  option(argv, 'purpose', input.purpose);
+  option(argv, 'listen', input.listen);
+  option(argv, 'certificate', input.certificateId);
+  option(argv, 'exit-peer', input.exitPeer);
+  if (input.native !== undefined) option(argv, 'native-file', '<protected-file>');
+  return mutation(argv, ROUTES.inbounds, create ? 'POST' : 'PATCH', {
+    id: input.id, name: input.name, protocol: input.protocol, purpose: input.purpose,
+    listen: input.listen, certificate_id: input.certificateId, exit_peer: input.exitPeer,
+    native: input.native,
+  }, nativeSecretValues(input.native));
 }
 
 export interface PeerCreateInput {
@@ -507,6 +554,8 @@ export interface XrayProfilePutInput {
   transport?: string;
   security?: string;
   allowInsecurePlaintext?: boolean;
+  serverName?: string;
+  caCertificateId?: string;
 }
 
 export type SettingsPatchInput = Partial<Pick<
@@ -553,19 +602,33 @@ export const mutations = {
     option(argv, 'purpose', input.purpose);
     option(argv, 'profile', input.xrayProfileId);
     option(argv, 'exit-peer', input.exitPeer);
+    option(argv, 'certificate', input.certificateId);
     return mutation(argv, ROUTES.inbounds, 'PUT', {
       kind: input.kind,
       listen: input.listen,
       purpose: input.purpose,
       xray_profile_id: input.xrayProfileId,
       exit_peer: input.exitPeer,
+      certificate_id: input.certificateId,
     });
   },
 
-  inboundState(kind: string, enabled: boolean, reason = ''): DomainMutation {
-    const argv = ['local', 'inbound', enabled ? 'enable' : 'disable', kind];
+  inboundCreate(input: InboundInstanceInput): DomainMutation {
+    return inboundInstanceMutation(input, true);
+  },
+
+  inboundUpdate(input: InboundInstanceInput): DomainMutation {
+    return inboundInstanceMutation(input, false);
+  },
+
+  inboundRemove(id: string): DomainMutation {
+    return mutation(['local', 'inbound', 'remove', id], ROUTES.inbounds, 'DELETE', { id });
+  },
+
+  inboundState(id: string, enabled: boolean, reason = ''): DomainMutation {
+    const argv = ['local', 'inbound', enabled ? 'enable' : 'disable', id];
     if (reason) option(argv, 'reason', reason);
-    return mutation(argv, ROUTES.inboundState, 'PATCH', { kind, enabled, reason });
+    return mutation(argv, ROUTES.inboundState, 'PATCH', { id, enabled, reason });
   },
 
   peerCreate(input: PeerCreateInput): DomainMutation {
@@ -652,6 +715,8 @@ export const mutations = {
     option(argv, 'username', input.username);
     option(argv, 'transport', input.transport);
     option(argv, 'security', input.security);
+    option(argv, 'server-name', input.serverName);
+    option(argv, 'ca-certificate', input.caCertificateId);
     if (input.allowInsecurePlaintext) argv.push('--allow-insecure-plaintext');
     return mutation(argv, ROUTES.profiles, 'PUT', {
       id: input.id,
@@ -661,6 +726,8 @@ export const mutations = {
       transport: input.transport,
       security: input.security,
       allow_insecure_plaintext: input.allowInsecurePlaintext ?? false,
+      server_name: input.serverName,
+      ca_certificate_id: input.caCertificateId,
     }, [input.credential]);
   },
 
@@ -1283,8 +1350,9 @@ function getDomain<T>(cliEquivalent: readonly string[], path: string): Promise<T
   });
 }
 
-export function getLocalStatus(): Promise<LocalStatus> {
-  return getDomain(['local', 'status'], ROUTES.local);
+export async function getLocalStatus(): Promise<LocalStatus> {
+  const response = await getDomain<LocalStatus>(['local', 'status'], ROUTES.local);
+  return { ...response, inbounds: publicInbounds(response.inbounds) };
 }
 
 export function getSettings(): Promise<SettingsResponse> {
@@ -1299,8 +1367,48 @@ export function getNodeEgressGrants(): Promise<NodeEgressGrantsResponse> {
   return getDomain(['local', 'peer', 'egress', 'list'], ROUTES.nodeEgressGrants);
 }
 
-export function getInbounds(): Promise<InboundsResponse> {
-  return getDomain(['local', 'inbound', 'list'], ROUTES.inbounds);
+function publicInbounds(value: unknown): InboundConfig[] | null {
+  if (value === null) return null;
+  if (!Array.isArray(value)) throw new TransportFailure('control.response_invalid: inbound list is invalid');
+  return value.map((item) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)
+      || typeof item.listen !== 'string' || typeof item.enabled !== 'boolean'
+      || (typeof item.id !== 'string' && typeof item.kind !== 'string')) {
+      throw new TransportFailure('control.response_invalid: inbound identity is invalid');
+    }
+    const row: InboundConfig = { listen: item.listen, enabled: item.enabled };
+    for (const key of ['id', 'name', 'protocol', 'kind', 'purpose', 'xray_profile_id', 'exit_peer', 'disabled_cause', 'certificate_id', 'runtime_tag'] as const) {
+      if (item[key] !== undefined) {
+        if (typeof item[key] !== 'string') throw new TransportFailure('control.response_invalid: inbound field is invalid');
+        row[key] = item[key];
+      }
+    }
+    if (item.native !== undefined) {
+      const flags = item.native;
+      if (flags === null || typeof flags !== 'object' || Array.isArray(flags)
+        || !['settings_configured', 'stream_settings_configured', 'sniffing_configured'].every((key) => typeof flags[key] === 'boolean')) {
+        throw new TransportFailure('control.response_invalid: native inbound metadata is invalid');
+      }
+      row.native = { settings_configured: flags.settings_configured,
+        stream_settings_configured: flags.stream_settings_configured, sniffing_configured: flags.sniffing_configured };
+    }
+    return row;
+  });
+}
+
+export async function getInbounds(): Promise<InboundsResponse> {
+  const response = await getDomain<InboundsResponse>(['local', 'inbound', 'list'], ROUTES.inbounds);
+  return { ...response, inbounds: publicInbounds(response.inbounds) };
+}
+
+export async function getInboundProtocols(): Promise<InboundProtocolsResponse> {
+  const response = await getDomain<InboundProtocolsResponse>(['local', 'inbound', 'protocols'], ROUTES.inboundProtocols);
+  if (!Array.isArray(response.protocols) || response.protocols.some((entry) => (
+    !entry || typeof entry.name !== 'string' || typeof entry.label !== 'string'
+    || typeof entry.listen_required !== 'boolean' || !entry.default_settings
+    || typeof entry.default_settings !== 'object' || Array.isArray(entry.default_settings)
+  ))) throw new TransportFailure('control.response_invalid: inbound protocol catalog is invalid');
+  return response;
 }
 
 export function getXrayProfiles(): Promise<XrayProfilesResponse> {

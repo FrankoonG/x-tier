@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,9 @@ type Config struct {
 	StaticDir                   string
 	UpstreamTimeout             time.Duration
 	AllowInsecurePrivateNetwork bool
+	AllowedHosts                []string
+	// Unexported: path-only HTTP compatibility exists solely for package tests.
+	allowHTTPForTests bool
 }
 
 // Server proxies the typed browser domain API without exposing the daemon
@@ -70,6 +74,9 @@ type Server struct {
 	origin                 string
 	trustedWebOrigin       bool
 	allowHeaderlessReads   bool
+	tlsEnabled             bool
+	allowedAuthorities     map[string]bool
+	certificateHosts       map[string]bool
 	staticRoot             *os.Root
 	controlAddr            string
 	tokenPath              string
@@ -84,6 +91,9 @@ type Server struct {
 	sessions               map[[sha256.Size]byte]webSessionRecord
 	nextSessionSequence    uint64
 	loginAttempts          map[string]loginAttemptState
+	accountWork            chan struct{}
+	certificateWork        chan struct{}
+	certificateAttempts    map[string][]time.Time
 
 	requestsMu sync.Mutex
 	closing    bool
@@ -114,6 +124,12 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		cfg.ControlAddr = controlapi.DefaultAddr
 	}
 	listenAddr, err := literalWebAddr(cfg.Addr, cfg.AllowInsecurePrivateNetwork)
+	if cfg.StateStore != nil {
+		listenAddr, err = literalIPAddr(cfg.Addr)
+		if err == nil && listenAddr.IP.IsUnspecified() {
+			err = errors.New("an explicit listening IP is required")
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("webbridge.addr_invalid: %w", err)
 	}
@@ -125,10 +141,6 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.StateStore != nil {
 		if cfg.TokenPath != "" || cfg.CredentialPath != "" {
 			return nil, fmt.Errorf("webbridge.state_source_mixed")
-		}
-		credential, err = controlapi.ReadStoreToken(cfg.StateStore, statestore.WebToken)
-		if err != nil {
-			return nil, fmt.Errorf("webbridge.credential_unavailable: %w", err)
 		}
 		controlToken, err = controlapi.ReadStoreToken(cfg.StateStore, statestore.ControlToken)
 		if err != nil {
@@ -163,6 +175,9 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	if subtle.ConstantTimeCompare([]byte(credential), []byte(controlToken)) == 1 {
 		return nil, fmt.Errorf("webbridge.credential_reuses_control_token")
+	}
+	if cfg.StateStore == nil && !cfg.allowHTTPForTests {
+		return nil, errors.New("webbridge.protected_tls_store_required")
 	}
 	if cfg.UpstreamTimeout < 0 {
 		return nil, fmt.Errorf("webbridge.upstream_timeout_invalid")
@@ -211,11 +226,48 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		credentialFingerprint:  sha256.Sum256([]byte(credential)),
 		sessions:               make(map[[sha256.Size]byte]webSessionRecord),
 		loginAttempts:          make(map[string]loginAttemptState),
+		accountWork:            make(chan struct{}, 2),
+		certificateWork:        make(chan struct{}, 2),
+		certificateAttempts:    make(map[string][]time.Time),
 		shutdownWait:           shutdownTimeout,
 		serveDone:              make(chan struct{}),
 		closedDone:             make(chan struct{}),
 	}
 	s.origin = "http://" + s.host
+	if cfg.StateStore != nil {
+		bootstrapHosts := []string{"localhost", "127.0.0.1", "::1", webAddr.IP.String()}
+		panelHosts := cfg.AllowedHosts
+		if len(panelHosts) == 0 {
+			panelHosts = bootstrapHosts
+		}
+		panelHosts, err = statestore.NormalizeTLSHosts(panelHosts)
+		if err != nil {
+			_ = listener.Close()
+			return nil, fmt.Errorf("webbridge.allowed_hosts_invalid")
+		}
+		bootstrapHosts = append(bootstrapHosts, panelHosts...)
+		if err := cfg.StateStore.EnsurePanelTLS(panelHosts, bootstrapHosts); err != nil {
+			_ = listener.Close()
+			return nil, fmt.Errorf("webbridge.tls_unavailable: %w", err)
+		}
+		s.tlsEnabled = true
+		s.allowHeaderlessReads = false
+		s.host = tlsAuthority(webAddr.IP.String(), webAddr.Port)
+		s.origin = "https://" + s.host
+		s.allowedAuthorities = map[string]bool{}
+		s.certificateHosts = map[string]bool{}
+		for _, host := range panelHosts {
+			s.allowedAuthorities[tlsAuthority(host, webAddr.Port)] = true
+			s.allowedAuthorities[net.JoinHostPort(host, strconv.Itoa(webAddr.Port))] = true
+			s.certificateHosts[host] = true
+		}
+		s.listener = tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if hello.ServerName != "" && !s.certificateHosts[strings.ToLower(hello.ServerName)] {
+				return nil, errors.New("webbridge.tls_name_forbidden")
+			}
+			return s.stateStore.LoadTLSBinding("panel", hello.ServerName)
+		}})
+	}
 	if _, err := rand.Read(s.sessionKey[:]); err != nil {
 		_ = listener.Close()
 		return nil, fmt.Errorf("webbridge.session_key_random_failed: %w", err)
@@ -230,7 +282,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	}
 
 	go func() {
-		err := s.httpServer.Serve(listener)
+		err := s.httpServer.Serve(s.listener)
 		if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 			err = nil
 		}
@@ -364,7 +416,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	domainRoute, domainRouteOK := controlapi.LookupDomainRoute(path, r.Method)
 	mutationRequest := domainRouteOK && domainRoute.Mutating
-	if !domainRouteOK && path != SessionPath && isAPINamespace(path) && mutationMethod(r.Method) {
+	if !domainRouteOK && path != SessionPath && !isAccountPath(path) && !isCertificatePath(path) && isAPINamespace(path) && mutationMethod(r.Method) {
 		mutationRequest = true
 	}
 	if !s.beginRequest() {
@@ -374,11 +426,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.requests.Done()
 
 	setResponseSecurityHeaders(w.Header())
+	if s.tlsEnabled && r.TLS == nil {
+		writeSessionError(w, http.StatusForbidden, "webbridge.https_required", "HTTPS is required.")
+		return
+	}
 	if r.URL.IsAbs() || r.URL.RawPath != "" || r.URL.Fragment != "" {
 		writeRouteSessionError(w, http.StatusBadRequest, "webbridge.request_target_invalid", "The request target is invalid.", mutationRequest)
 		return
 	}
-	if r.Host != s.host {
+	if (!s.tlsEnabled && r.Host != s.host) || (s.tlsEnabled && !s.allowedAuthorities[r.Host]) {
 		writeRouteSessionError(w, http.StatusForbidden, "webbridge.host_forbidden", "The request host is not allowed.", mutationRequest)
 		return
 	}
@@ -388,6 +444,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.RawQuery != "" && isAPINamespace(path) {
 		writeRouteSessionError(w, http.StatusBadRequest, "webbridge.request_target_invalid", "The request target is invalid.", mutationRequest)
+		return
+	}
+	if isAccountPath(path) {
+		s.handleWebAccount(w, r)
+		return
+	}
+	if isCertificatePath(path) {
+		s.handleCertificates(w, r)
 		return
 	}
 	if controlapi.IsDomainPath(path) && !domainRouteOK {
@@ -716,7 +780,7 @@ func (s *Server) upstream(parent context.Context, budget time.Duration, method, 
 	return controlapi.AuthenticatedRequestTokenContext(ctx, s.controlAddr, token, method, path, body)
 }
 
-func clearSessionCookies(w http.ResponseWriter) {
+func clearSessionCookies(w http.ResponseWriter, secure ...bool) {
 	for _, path := range []string{"/", "/v1", "/v1/"} {
 		http.SetCookie(w, &http.Cookie{
 			Name:     SessionCookieName,
@@ -724,6 +788,7 @@ func clearSessionCookies(w http.ResponseWriter) {
 			Expires:  time.Unix(1, 0).UTC(),
 			MaxAge:   -1,
 			HttpOnly: true,
+			Secure:   len(secure) > 0 && secure[0],
 			SameSite: http.SameSiteStrictMode,
 		})
 	}

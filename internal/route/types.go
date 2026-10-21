@@ -1,6 +1,11 @@
 package route
 
-import "strings"
+import (
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/binary"
+	"strings"
+)
 
 type NodeID string
 
@@ -176,14 +181,22 @@ func (p ResolvedPath) Name() string {
 }
 
 func PathID(expr string) string {
-	expr = strings.TrimSpace(expr)
-	expr = strings.ReplaceAll(expr, "/", "-")
-	expr = strings.ReplaceAll(expr, "\\", "-")
-	expr = strings.ReplaceAll(expr, " ", "-")
-	for strings.Contains(expr, "--") {
-		expr = strings.ReplaceAll(expr, "--", "-")
+	parts := splitPath(expr)
+	if len(parts) == 0 {
+		return ""
 	}
-	return strings.Trim(expr, "-")
+	// Bind the parsed hop sequence rather than replacing separators: B/C and
+	// the distinct node B-C must never name the same compiled leaf. A descriptor
+	// still separately binds its origin, terminal, authorization and generation.
+	hash := sha256.New()
+	_, _ = hash.Write([]byte("xtier/logical-path-id/v1\x00"))
+	var length [8]byte
+	for _, part := range parts {
+		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
+		_, _ = hash.Write(length[:])
+		_, _ = hash.Write([]byte(part))
+	}
+	return "p1-" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(hash.Sum(nil)))
 }
 
 type TargetKind string

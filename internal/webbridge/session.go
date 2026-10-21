@@ -128,6 +128,10 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clearBytes(body)
+	if s.stateStore != nil {
+		s.handleAccountLogin(w, r, body)
+		return
+	}
 
 	credential, err := decodeSessionCredential(body)
 	if err != nil {
@@ -205,7 +209,7 @@ func (s *Server) readOriginFailure(r *http.Request) (string, string) {
 		return "webbridge.origin_forbidden", "The request origin is not allowed."
 	}
 	if origin != "" {
-		if origin == s.origin {
+		if origin == s.expectedOrigin(r) {
 			return "", ""
 		}
 		return "webbridge.origin_forbidden", "The request origin is not allowed."
@@ -231,7 +235,7 @@ func (s *Server) readOriginFailure(r *http.Request) (string, string) {
 
 func (s *Server) validMutationOrigin(r *http.Request) bool {
 	origin, ok := exactHeader(r.Header, "Origin")
-	return ok && origin == s.origin
+	return ok && origin == s.expectedOrigin(r)
 }
 
 func decodeSessionCredential(body []byte) (string, error) {
@@ -266,6 +270,9 @@ func decodeSessionCredential(body []byte) (string, error) {
 }
 
 func (s *Server) login(credential, source string) (loginDecision, string, string, time.Time, int, error) {
+	if s.stateStore != nil {
+		return loginRejected, "", "", time.Time{}, 0, nil
+	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 
@@ -368,6 +375,19 @@ func (s *Server) evictOldestLoginSourceLocked() {
 }
 
 func (s *Server) currentCredentialLocked() (string, error) {
+	if s.stateStore != nil {
+		account, err := s.stateStore.ReadWebAccount()
+		if err != nil {
+			s.syncCredentialLocked(sha256.Sum256([]byte("account-unavailable")))
+			return "", err
+		}
+		if account == nil {
+			s.syncCredentialLocked(sha256.Sum256([]byte("account-unconfigured")))
+			return "", nil
+		}
+		s.syncCredentialLocked(account.Fingerprint())
+		return "", nil
+	}
 	credential, err := s.readCredential()
 	if err != nil {
 		return "", err
@@ -405,7 +425,10 @@ func (s *Server) syncCredentialLocked(fingerprint [sha256.Size]byte) {
 func (s *Server) uniqueValidSession(r *http.Request) (string, string, bool, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	return s.uniqueValidSessionLocked(r)
+}
 
+func (s *Server) uniqueValidSessionLocked(r *http.Request) (string, string, bool, error) {
 	if _, err := s.currentCredentialLocked(); err != nil {
 		return "", "", false, err
 	}
@@ -569,8 +592,8 @@ func (s *Server) commitLogin(w http.ResponseWriter, r *http.Request, session, cs
 	for _, cookie := range namedCookies(r, SessionCookieName) {
 		delete(s.sessions, sha256.Sum256([]byte(cookie.Value)))
 	}
-	clearSessionCookies(w)
-	setSessionCookie(w, session, expires, s.now().UTC())
+	clearSessionCookies(w, s.tlsEnabled)
+	setSessionCookie(w, session, expires, s.now().UTC(), s.tlsEnabled)
 	w.Header().Set(CSRFHeader, csrf)
 	writeSessionState(w, http.StatusOK, true)
 	return true, nil
@@ -608,7 +631,7 @@ func (s *Server) sessionMACLocked(domain, value string) []byte {
 	return mac.Sum(nil)
 }
 
-func setSessionCookie(w http.ResponseWriter, value string, expires, now time.Time) {
+func setSessionCookie(w http.ResponseWriter, value string, expires, now time.Time, secure ...bool) {
 	maxAge := int(expires.Sub(now).Seconds())
 	if maxAge < 1 {
 		maxAge = 1
@@ -620,6 +643,7 @@ func setSessionCookie(w http.ResponseWriter, value string, expires, now time.Tim
 		Expires:  expires,
 		MaxAge:   maxAge,
 		HttpOnly: true,
+		Secure:   len(secure) > 0 && secure[0],
 		SameSite: http.SameSiteStrictMode,
 	})
 }

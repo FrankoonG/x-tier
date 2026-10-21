@@ -1,72 +1,74 @@
-/* ===========================================================================
- * SIGN IN
- *
- * One field and one button, which is the whole point. Everything that could go
- * wrong is reported in the panel's existing vocabulary — the same FailureNotice
- * and the same error codes the operational screens use — so nothing here has to
- * be learned separately.
- *
- * WHERE THE SECRET LIVES
- *
- * In the input element, and nowhere else.
- *
- * The field is uncontrolled on purpose. A controlled input would put the
- * credential into React state, and from there into every render, every devtools
- * inspection of the component tree, and every error boundary that serializes
- * props on the way past. Reading `ref.current.value` at submit keeps it in the
- * one place it has to exist anyway — the DOM node the operator typed into —
- * for as long as the submission is in flight, and no longer.
- *
- * No state on this screen is derived from the credential, not even whether it
- * is empty.
- * ======================================================================== */
-
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Button, Card, Field, Mark, PasswordInput, setNativeInputValue } from '@stratum/ui';
+import {
+  Button, Card, Code, Disclosure, Field, InlineMessage, Input, Mark, PasswordInput,
+  setNativeInputValue,
+} from '@stratum/ui';
 import { FailureNotice } from '../components/FailureNotice.tsx';
-import { describeFailure, type FailureView } from '../api/errors.ts';
-import { createSession, type LoginOutcome } from '../api/session.ts';
-import { describeSessionFailure } from './sessionFailure.ts';
+import type { FailureView } from '../api/errors.ts';
+import {
+  createSession, readAccountStatus, setupAccount,
+  type AccountStatus, type AccountSaveOutcome, type LoginOutcome,
+} from '../api/session.ts';
+import { accountFailureMessage } from './sessionFailure.ts';
+import { passwordError, usernameError } from './accountValidation.ts';
+import { isHTTPS } from './secureTransport.ts';
+import { SecureConnectionRequired } from './SecureConnectionRequired.tsx';
 import './login.css';
 
 const SIGN_IN_TIMEOUT_MS = 15_000;
 
 export interface LoginScreenProps {
-  /** Called once the bridge has accepted a credential. */
   onAuthenticated: () => void;
-  /**
-   * Why the operator is looking at this screen — an expired session, a failed
-   * sign-out, a session probe that could not complete. Distinct from anything
-   * this screen produces itself, and cleared as soon as they act.
-   */
   entryNotice?: FailureView | null;
-  /** Re-runs whatever produced `entryNotice`. */
+  entryMessage?: string;
   onRetryEntry?: () => void;
 }
 
-/** What the last submission produced. Never holds anything secret. */
 type Attempt =
   | { status: 'idle' }
   | { status: 'pending' }
-  /** A verdict on the value: belongs on the field, not in a banner. */
   | { status: 'rejected'; message: string }
-  /** A verdict on the request: belongs in a banner, the value is still good. */
-  | { status: 'failed'; failure: FailureView; retryAfterSeconds: number | null };
+  | { status: 'failed'; message: string };
 
-export function LoginScreen({ onAuthenticated, entryNotice, onRetryEntry }: LoginScreenProps) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
+export function LoginScreen({ onAuthenticated, entryNotice, entryMessage, onRetryEntry }: LoginScreenProps) {
+  // Passwords stay in uncontrolled inputs and the in-flight request only.
+  const usernameRef = useRef<HTMLInputElement | null>(null);
+  const passwordRef = useRef<HTMLInputElement | null>(null);
+  const confirmRef = useRef<HTMLInputElement | null>(null);
   const submittingRef = useRef(false);
+  const requestRef = useRef<AbortController | null>(null);
   const [attempt, setAttempt] = useState<Attempt>({ status: 'idle' });
+  const [account, setAccount] = useState<AccountStatus | null>(null);
+  const [statusFailure, setStatusFailure] = useState<string | null>(null);
+  const [statusRetry, setStatusRetry] = useState(0);
+  const [fields, setFields] = useState<{ username?: string; password?: string; confirm?: string }>({});
   const [revealed, setRevealed] = useState(false);
   const [dismissedEntry, setDismissedEntry] = useState(false);
+  const [created, setCreated] = useState(false);
   const [blockedUntil, setBlockedUntil] = useState<number | null>(null);
   const [clock, setClock] = useState(() => Date.now());
 
   const pending = attempt.status === 'pending';
-  const retryAfterSeconds = blockedUntil === null
-    ? null
-    : Math.max(0, Math.ceil((blockedUntil - clock) / 1000));
-  const blocked = retryAfterSeconds !== null && retryAfterSeconds > 0;
+  const setup = account?.setupRequired === true;
+  const remoteSetup = setup && !account.setupAllowed;
+  const wait = blockedUntil === null ? 0 : Math.max(0, Math.ceil((blockedUntil - clock) / 1000));
+
+  useEffect(() => {
+    if (!isHTTPS()) return undefined;
+    const controller = new AbortController();
+    setStatusFailure(null);
+    const timeout = window.setTimeout(() => controller.abort(), SIGN_IN_TIMEOUT_MS);
+    let live = true;
+    void readAccountStatus(controller.signal).then((result) => {
+      if (!live) return;
+      if (result.kind === 'ready') setAccount(result);
+      else setStatusFailure(result.kind === 'superseded'
+        ? 'The session changed. Check account status again.' : accountFailureMessage(result));
+    }).finally(() => window.clearTimeout(timeout));
+    return () => { live = false; controller.abort(); window.clearTimeout(timeout); };
+  }, [statusRetry]);
+
+  useEffect(() => () => { requestRef.current?.abort(); }, []);
 
   useEffect(() => {
     if (blockedUntil === null) return undefined;
@@ -75,208 +77,159 @@ export function LoginScreen({ onAuthenticated, entryNotice, onRetryEntry }: Logi
       setClock(now);
       if (now >= blockedUntil) setBlockedUntil(null);
     };
-    tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
   }, [blockedUntil]);
 
-  /**
-   * Empties the field.
-   *
-   * `setNativeInputValue` rather than `input.value = ''` because the assignment
-   * has to go through the native setter to produce an `input` event; without
-   * one, a password manager that is watching the field keeps the old value and
-   * the reveal toggle can be left showing a string that is no longer there.
-   */
-  function clearCredential() {
+  function clearPasswords() {
     setRevealed(false);
-    const input = inputRef.current;
-    if (input) setNativeInputValue(input, '');
+    if (passwordRef.current) setNativeInputValue(passwordRef.current, '');
+    if (confirmRef.current) setNativeInputValue(confirmRef.current, '');
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    // Enter submits natively and does not pass through the button's own guard,
-    // so re-entry is refused here rather than there.
-    if (submittingRef.current || pending || blocked) return;
-
-    const input = inputRef.current;
-    if (!input) return;
-
-    let credential = input.value;
-    if (!credential) {
-      setRevealed(false);
-      setAttempt({ status: 'rejected', message: 'Enter the panel credential.' });
-      input.focus();
+    if (!isHTTPS() || submittingRef.current || pending || wait > 0 || !account || remoteSetup) return;
+    const username = usernameRef.current?.value ?? '';
+    let password = passwordRef.current?.value ?? '';
+    const errors = {
+      username: usernameError(username) ?? undefined,
+      password: (setup ? passwordError(password) : !password ? 'Enter your password.' : null) ?? undefined,
+      confirm: setup && password !== confirmRef.current?.value ? 'The passwords do not match.' : undefined,
+    };
+    setFields(errors);
+    if (errors.username || errors.password || errors.confirm) {
+      (errors.username ? usernameRef : errors.password ? passwordRef : confirmRef).current?.focus();
       return;
     }
-
     submittingRef.current = true;
     setDismissedEntry(true);
     setAttempt({ status: 'pending' });
-
-    let outcome: LoginOutcome;
     const controller = new AbortController();
+    requestRef.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), SIGN_IN_TIMEOUT_MS);
+    let outcome: LoginOutcome | AccountSaveOutcome;
     try {
-      outcome = await createSession(credential, controller.signal);
-    } catch (error) {
-      // createSession does not throw by contract; this is the belt on the
-      // braces, and it must not leave the button spinning forever. Handed to
-      // the panel's own describer rather than the session one: a bug in this
-      // file is not a session failure, and `panel.exception` is the view that
-      // says so.
-      setAttempt({ status: 'failed', failure: describeFailure(error), retryAfterSeconds: null });
-      input.focus();
+      outcome = setup
+        ? await setupAccount({ username, password }, controller.signal)
+        : await createSession({ username, password }, controller.signal);
+    } catch {
+      setAttempt({ status: 'failed', message: 'The request could not be completed. Try again.' });
       return;
     } finally {
+      password = '';
+      clearPasswords();
       window.clearTimeout(timeout);
       submittingRef.current = false;
-      credential = '';
-      clearCredential();
+      requestRef.current = null;
     }
 
     if (outcome.kind === 'authenticated') {
-      // Cleared before the transition, not left to unmounting. The value should
-      // be gone from the DOM whether or not this component survives the frame.
       setBlockedUntil(null);
-      setAttempt({ status: 'idle' });
       onAuthenticated();
       return;
     }
-
+    if (outcome.kind === 'saved') {
+      setAccount({ kind: 'ready', setupRequired: false, setupAllowed: false });
+      setCreated(true);
+      setAttempt({ status: 'idle' });
+      passwordRef.current?.focus();
+      return;
+    }
     if (outcome.kind === 'rejected') {
-      // The server ruled on this exact string. Retrying it verbatim cannot
-      // work, so it goes.
       setAttempt({ status: 'rejected', message: outcome.detail });
-      input.focus();
-      return;
+    } else if (outcome.kind === 'superseded') {
+      setAttempt({ status: 'failed', message: 'The session changed. Sign in again.' });
+    } else {
+      setAttempt({ status: 'failed', message: accountFailureMessage(outcome) });
+      if (outcome.kind === 'rate_limited' && outcome.retryAfterSeconds !== null) {
+        setClock(Date.now());
+        setBlockedUntil(Date.now() + outcome.retryAfterSeconds * 1000);
+      }
+      // A lost setup response may still have created the account. Re-read;
+      // never automatically repeat the write or submit a password again.
+      if (setup && (outcome.kind === 'unreachable' || outcome.kind === 'malformed'
+        || outcome.code === 'webbridge.account_exists' || outcome.code === 'webbridge.setup_forbidden'
+        || outcome.code === 'webbridge.account_commit_uncertain')) {
+        setAccount(null);
+        setStatusRetry((value) => value + 1);
+      }
     }
-
-    /*
-     * Everything below is a failure of the request, not of the credential.
-     * The value still leaves the DOM because retaining a panel credential is a
-     * worse failure mode than asking the operator to type it again.
-     */
-    if (outcome.kind === 'rate_limited') {
-      setAttempt({
-        status: 'failed',
-        failure: describeSessionFailure({
-          kind: 'refused',
-          code: outcome.code,
-          detail: outcome.detail,
-        }),
-        retryAfterSeconds: outcome.retryAfterSeconds,
-      });
-      setClock(Date.now());
-      setBlockedUntil(outcome.retryAfterSeconds === null
-        ? null
-        : Date.now() + outcome.retryAfterSeconds * 1000);
-      input.focus();
-      return;
-    }
-
-    setAttempt({
-      status: 'failed',
-      failure: describeSessionFailure(outcome.kind === 'superseded' ? SESSION_CHANGED : outcome),
-      retryAfterSeconds: null,
-    });
-    input.focus();
+    passwordRef.current?.focus();
   }
 
-  const notice =
-    attempt.status === 'failed'
-      ? {
-          ...attempt.failure,
-          detail: withWait(attempt.failure.detail, retryAfterSeconds),
-        }
-      : !dismissedEntry && entryNotice
-        ? entryNotice
-        : null;
-
-  const showEntryRetry = notice !== null && notice === entryNotice && onRetryEntry !== undefined;
+  if (!isHTTPS()) return <SecureConnectionRequired />;
 
   return (
     <main className="xtier-login">
       <div className="xtier-login__column">
-        {/* Outside the card, because it names the product rather than the task.
-         * The card holds the one thing there is to do. */}
         <div className="xtier-login__brand">
           <Mark size={26} />
           <span className="xtier-login__wordmark">X-Tier</span>
         </div>
-
-        {/* The panel's own surface, on the panel's own backdrop. Every other
-         * screen puts its content on a Card; a login that floated bare on the
-         * background would be the one screen that did not look like the
-         * product it opens. */}
         <Card className="xtier-login__card" padding="lg">
           <Card.Body className="xtier-login__body">
-            <h1 className="xtier-login__title">Sign in</h1>
-
-            {notice ? (
-              <FailureNotice
-                failure={notice}
-                actions={
-                  showEntryRetry ? (
-                    /* The same button the operational screens put on a failed
-                     * read, down to the wording: a retry is a retry wherever it
-                     * appears. */
-                    <Button size="sm" variant="default" onClick={onRetryEntry}>
-                      Try again
-                    </Button>
-                  ) : undefined
-                }
-              />
-            ) : null}
-
-            <form className="xtier-login__form" onSubmit={submit} noValidate>
-              <Field
-                label="Panel credential"
-                error={attempt.status === 'rejected' ? attempt.message : undefined}
-              >
-                <PasswordInput
-                  ref={inputRef}
-                  name="credential"
-                  autoComplete="current-password"
-                  autoFocus
-                  size="md"
-                  fullWidth
-                  revealed={revealed}
-                  onRevealedChange={setRevealed}
-                />
-              </Field>
-
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                fullWidth
-                loading={pending}
-                disabled={blocked}
-                loadingLabel="Signing in"
-              >
-                Sign in
-              </Button>
-            </form>
+            <h1 className="xtier-login__title">{setup ? 'Create administrator' : 'Sign in'}</h1>
+            {!dismissedEntry && entryMessage && <InlineMessage variant="info">{entryMessage}</InlineMessage>}
+            {!dismissedEntry && entryNotice && (
+              <FailureNotice failure={entryNotice} actions={onRetryEntry && (
+                <Button size="sm" variant="default" onClick={onRetryEntry}>Try again</Button>
+              )} />
+            )}
+            {created && <InlineMessage variant="success">Account created. Sign in to continue.</InlineMessage>}
+            {statusFailure ? (
+              <>
+                <InlineMessage variant="warning">{statusFailure}</InlineMessage>
+                <Button variant="default" onClick={() => setStatusRetry((value) => value + 1)}>Try again</Button>
+              </>
+            ) : !account ? (
+              <InlineMessage variant="info">Checking account…</InlineMessage>
+            ) : remoteSetup ? (
+              <>
+                <InlineMessage variant="info">
+                  Create the administrator on the host running X-Tier, then return here to sign in.
+                </InlineMessage>
+                <Disclosure title="Set up from the host terminal" size="sm" headingLevel={2}>
+                  <p style={{ marginBlockStart: 0 }}>Stop the daemon before running this command.</p>
+                  <Code style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                    {'xtierctl --config <path> --offline web account set --username <name> --password-stdin'}
+                  </Code>
+                </Disclosure>
+                <Button variant="default" onClick={() => setStatusRetry((value) => value + 1)}>Check again</Button>
+              </>
+            ) : (
+              <form className="xtier-login__form" onSubmit={submit} noValidate>
+                {setup && <InlineMessage variant="info">Choose the account you will use to manage this node.</InlineMessage>}
+                <Field label="Username" required error={fields.username}>
+                  <Input ref={usernameRef} name="username" autoComplete="username" autoFocus
+                    autoCapitalize="none" spellCheck={false} maxLength={64}
+                    fullWidth readOnly={pending} invalid={Boolean(fields.username)} />
+                </Field>
+                <Field label="Password" required
+                  description={setup ? '12–72 UTF-8 bytes. Spaces are preserved.' : undefined}
+                  error={fields.password ?? (attempt.status === 'rejected' ? attempt.message : undefined)}>
+                  <PasswordInput ref={passwordRef} name="password"
+                    autoComplete={setup ? 'new-password' : 'current-password'} fullWidth
+                    readOnly={pending} revealed={revealed} onRevealedChange={setRevealed}
+                    invalid={Boolean(fields.password) || attempt.status === 'rejected'} />
+                </Field>
+                {setup && (
+                  <Field label="Confirm password" required error={fields.confirm}>
+                    <PasswordInput ref={confirmRef} name="confirm-password" autoComplete="new-password"
+                      fullWidth readOnly={pending} invalid={Boolean(fields.confirm)} />
+                  </Field>
+                )}
+                {attempt.status === 'failed' && <InlineMessage variant="danger">{attempt.message}</InlineMessage>}
+                {wait > 0 && <InlineMessage variant="warning">Try again in {wait} seconds.</InlineMessage>}
+                <Button type="submit" variant="primary" fullWidth loading={pending} disabled={wait > 0}
+                  loadingLabel={setup ? 'Creating account' : 'Signing in'}>
+                  {setup ? 'Create account' : 'Sign in'}
+                </Button>
+              </form>
+            )}
           </Card.Body>
         </Card>
       </div>
     </main>
   );
-}
-
-const SESSION_CHANGED = {
-  kind: 'refused',
-  code: 'control.session_changed',
-  detail: 'Browser session authority changed while sign-in was in flight.',
-} as const;
-
-/** Appends the bridge's own wait to its message, when it gave one. */
-function withWait(detail: string, seconds: number | null): string {
-  if (seconds === null) return detail;
-  const wait = seconds < 60
-    ? `${seconds} second${seconds === 1 ? '' : 's'}`
-    : `${Math.ceil(seconds / 60)} minute${Math.ceil(seconds / 60) === 1 ? '' : 's'}`;
-  return `${detail} Try again in ${wait}.`;
 }

@@ -2,6 +2,11 @@
   .stratum-drawer__overlay {
     z-index: var(--stratum-z-drawer);
     display: grid;
+    /* The track must shrink to the viewport before the sheet's percentage
+     * max-size is resolved. Auto tracks otherwise grow to the drawer's
+     * preferred width and clip its controls on a phone. */
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   /* Dock the sheet to one edge and stretch it along the other axis.

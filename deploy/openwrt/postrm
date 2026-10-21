@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+# Do not delete the service account, /etc/xtier, private tokens, identities,
+# ledgers, certificates, or operator backups on remove or upgrade.
+printf '%s\n' 'X-Tier service binaries removed; /etc/xtier and the xtier account were retained.'
