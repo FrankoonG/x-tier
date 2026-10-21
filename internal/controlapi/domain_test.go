@@ -90,4 +90,32 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/users/reset-traffic",
 	"POST /v1/domain/users/runtime",
 	"POST /v1/domain/users/kick",
+	// VPN
+	"GET /v1/domain/vpn",
+	"PUT /v1/domain/vpn",
+	"DELETE /v1/domain/vpn",
+	"PATCH /v1/domain/vpn/state",
+	"POST /v1/domain/vpn/status",
+	"POST /v1/domain/vpn/capabilities",
+	// Forwarding
+	"GET /v1/domain/forwarding",
+	"PUT /v1/domain/forwarding",
+	"DELETE /v1/domain/forwarding",
+	"PATCH /v1/domain/forwarding/state",
+	"POST /v1/domain/forwarding/status",
+	// Node security
+	"GET /v1/domain/node-security",
+	"PUT /v1/domain/node-security",
+	"DELETE /v1/domain/node-security",
+	"POST /v1/domain/node-security/status",
+	// Connectivity
+	"GET /v1/domain/connectivity",
+	"PUT /v1/domain/connectivity",
+	"DELETE /v1/domain/connectivity",
+	"GET /v1/domain/connectivity/interfaces",
+	"POST /v1/domain/connectivity/probe",
+	"POST /v1/domain/connectivity/mappings/status",
+	"POST /v1/domain/connectivity/mappings",
+	"PATCH /v1/domain/connectivity/mappings",
+	"DELETE /v1/domain/connectivity/mappings",
 }
