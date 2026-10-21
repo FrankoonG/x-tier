@@ -162,3 +162,10 @@ test('uncatalogued domain codes are named in words with a suffix hint', () => {
   assert.match(adviseCode('flow.runtime_required').guidance, /running daemon/);
   assert.equal(adviseCode('config.rule_target_invalid').blocked, true);
 });
+
+test('an uncatalogued code on an applied outcome reads as saved, not refused', () => {
+  const view = describeFailure(new CommandFailure('vpn.lifecycle_unavailable', 'no ipsec', 1, 'applied'));
+  assert.equal(view.applied, true);
+  assert.match(view.title, /^Saved/);
+  assert.equal(view.blocked, true);
+});

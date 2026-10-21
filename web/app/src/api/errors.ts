@@ -768,6 +768,15 @@ const CATALOGUE: Record<string, ErrorAdvice> = {
     blocked: true,
     needsRefresh: true,
   },
+  'service.reload_failed': {
+    title: 'Saved, but the daemon could not apply it',
+    guidance:
+      'The configuration was written. Applying it to the running services failed, so the daemon '
+      + 'may be degraded. Open the Daemon page to see what failed, then fix or undo the change.',
+    severity: 'danger',
+    blocked: true,
+    needsRefresh: true,
+  },
   'service.reload_not_applied': {
     title: 'Configuration committed, runtime did not publish it',
     guidance:
@@ -1285,6 +1294,19 @@ function codedAdvice(code: string): ErrorAdvice {
   return { title, guidance: hint, severity: 'danger', blocked: true };
 }
 
+/* An uncatalogued code on an applied outcome: the write happened, so a
+ * "refused" reading would invite the operator to repeat it. */
+function appliedAdvice(code: string): ErrorAdvice {
+  return {
+    title: 'Saved, but applying it reported a problem',
+    guidance: `The configuration was written; the daemon then reported ${code}. Do not repeat the change. `
+      + 'Open the Daemon page to see whether the services picked it up.',
+    severity: 'warning',
+    blocked: true,
+    needsRefresh: true,
+  };
+}
+
 export function adviseCode(code: string): ErrorAdvice {
   return CATALOGUE[code] ?? unknownAdvice(code);
 }
@@ -1304,7 +1326,7 @@ export function describeFailure(err: unknown): FailureView {
   if (err instanceof CommandFailure) {
     const advice = err.code === 'config.commit_visible_and_resynced' && !err.applied
       ? unknownAdvice(err.code)
-      : adviseCode(err.code);
+      : err.applied && !(err.code in CATALOGUE) ? appliedAdvice(err.code) : adviseCode(err.code);
     return {
       ...advice,
       applied: err.isAppliedDespiteError,
