@@ -96,4 +96,8 @@ var expectedDomainRoutes = []string{
 	"DELETE /v1/domain/rules",
 	"PATCH /v1/domain/rules/state",
 	"POST /v1/domain/rules/preview",
+	// DNS
+	"GET /v1/domain/dns",
+	"PUT /v1/domain/dns",
+	"POST /v1/domain/dns/resolve",
 }
