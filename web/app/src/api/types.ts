@@ -99,6 +99,9 @@ export interface InboundConfig {
   enabled: boolean;
   xray_profile_id?: string;
   exit_peer?: string;
+  route_intent_id?: string;
+  /** Accounts come from the Users page; the native settings carry none. */
+  managed_users?: boolean;
   disabled_cause?: string;
   certificate_id?: string;
   runtime_tag?: string;

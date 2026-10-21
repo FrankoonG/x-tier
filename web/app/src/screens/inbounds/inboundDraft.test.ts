@@ -112,3 +112,17 @@ test('unauthenticated SOCKS must be explicitly selected', () => {
   assert.throws(() => buildInboundInput(draft, null, socks), /Complete every account/);
   assert.deepEqual(structuredSettings({ ...draft, authenticate: false }), { auth: 'noauth', udp: true });
 });
+
+test('managed-user inbounds carry no embedded accounts', () => {
+  const socks = { ...newInboundDraft(null), id: 'users', listen: '127.0.0.1:1080', managedUsers: true };
+  const input = buildInboundInput(socks, null);
+  assert.equal(input.managedUsers, true);
+  assert.deepEqual(input.native?.settings, { auth: 'password', udp: true });
+
+  const ss = { ...socks, protocol: 'shadowsocks', method: '2022-blake3-aes-128-gcm' };
+  assert.throws(() => buildInboundInput(ss, null), /server key/);
+  const keyed = buildInboundInput({ ...ss, serverKey: 'AAAAAAAAAAAAAAAAAAAAAA==' }, null);
+  assert.deepEqual(keyed.native?.settings, { method: '2022-blake3-aes-128-gcm', network: 'tcp,udp', password: 'AAAAAAAAAAAAAAAAAAAAAA==' });
+
+  assert.throws(() => buildInboundInput({ ...socks, protocol: 'tun' }, null), /User accounts/);
+});

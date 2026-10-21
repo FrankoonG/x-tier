@@ -31,7 +31,9 @@ export function toDiagnosticLine(
   shell: CommandShell,
   target: CommandTarget | null,
 ): LogLine {
-  const cliEquivalent = target
+  const cliEquivalent = entry.argv.length === 0
+    ? `${entry.method} ${entry.path}`
+    : target
     ? formatCommand(entry.argv, {
         shell,
         target,

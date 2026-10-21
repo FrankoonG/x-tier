@@ -296,3 +296,19 @@ export const IconSystem = icon('IconSystem', () => (
     <path d="M5.8 13.6h4.4" />
   </>
 ));
+export const IconUsers = icon('IconUsers', () => (
+  <>
+    <circle cx="6" cy="5.2" r="2.3" />
+    <path d="M1.8 13.2a4.2 4.2 0 0 1 8.4 0" />
+    <path d="M10.6 3.3a2.3 2.3 0 0 1 0 4.1M11.8 9.4a4.2 4.2 0 0 1 2.4 3.8" />
+  </>
+));
+export const IconTunnel = icon('IconTunnel', () =>
+  p('M2.5 13.5V8a5.5 5.5 0 0 1 11 0v5.5M5.5 13.5V8a2.5 2.5 0 0 1 5 0v5.5M1.5 13.5h13'),
+);
+export const IconForward = icon('IconForward', () =>
+  p('M2 5h7.5M7 2.5 9.5 5 7 7.5M14 11H6.5M9 8.5 6.5 11 9 13.5'),
+);
+export const IconSignal = icon('IconSignal', () =>
+  p('M8 9.2v4.3M5.6 6.8a3.4 3.4 0 0 1 4.8 0M3.4 4.6a6.5 6.5 0 0 1 9.2 0M8 9.2h.01'),
+);

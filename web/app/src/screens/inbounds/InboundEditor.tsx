@@ -7,7 +7,7 @@ import type { SelectOption } from '@stratum/ui';
 import type { CertificateInfo } from '../../api/certificates';
 import type { InboundConfig, InboundProtocol, PeerConfig, XrayProfile } from '../../api/types';
 import {
-  blankAccount, legacyInbound, newInboundDraft, selectInboundProtocol, structuredProtocols,
+  blankAccount, isSS2022, legacyInbound, managedProtocols, newInboundDraft, selectInboundProtocol, structuredProtocols,
   structuredSettings, structuredStream, type BlockMode, type InboundDraft,
 } from './inboundDraft';
 
@@ -36,7 +36,16 @@ export function InboundEditor({ existing, draft, onChange, protocols, certificat
   const passwordAccounts = ['socks', 'http', 'mixed'].includes(draft.protocol);
   const uuidAccounts = draft.protocol === 'vless' || draft.protocol === 'vmess';
   const nativeAccounts = draft.protocol !== 'shadowsocks' && (passwordAccounts || uuidAccounts || draft.protocol === 'trojan');
-  const usesAuth = !passwordAccounts || draft.authenticate;
+  const managed = draft.managedUsers;
+  const usesAuth = !managed && (!passwordAccounts || draft.authenticate);
+  const canManage = !isNode && !legacy && managedProtocols.has(draft.protocol);
+  const ssMethods = ['chacha20-ietf-poly1305', 'aes-128-gcm', 'aes-256-gcm', 'xchacha20-ietf-poly1305',
+    ...(managed ? ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm'] : [])];
+  const serverKey = () => {
+    const raw = new Uint8Array(draft.method === '2022-blake3-aes-128-gcm' ? 16 : 32);
+    crypto.getRandomValues(raw);
+    return btoa(String.fromCharCode(...raw));
+  };
   const choices = (availableForm: boolean): { value: string; children: string }[] => [
     ...(existing ? [{ value: 'keep', children: 'Keep saved' }] : []),
     ...(availableForm ? [{ value: 'form', children: existing ? 'Replace (form)' : 'Form' }] : []),
@@ -111,6 +120,15 @@ export function InboundEditor({ existing, draft, onChange, protocols, certificat
         options={legacy ? exitOptions.filter((option) => option.value !== '@direct') : exitOptions} fullWidth
         aria-label="Inbound exit" placeholder="Select an exit" />
     </Field>}
+    {canManage && <Field label="User accounts" orientation="horizontal"
+      description={managed ? 'Accounts come from the Users page.' : 'Off: accounts are written into this inbound.'}>
+      <Switch checked={managed} aria-label="Accept accounts from the Users page" onCheckedChange={(value) => onChange({
+        ...draft, managedUsers: value,
+        // Managed settings are generated from the form; JSON must not carry accounts.
+        settingsMode: value && existing ? 'form' : draft.settingsMode,
+        method: value || !isSS2022(draft.method) ? draft.method : 'chacha20-ietf-poly1305',
+      })} />
+    </Field>}
 
     {isNode ? <>
       <InlineMessage variant="info">Only admitted peers can use this listener. Credentials and node routing are managed by X-Tier.</InlineMessage>
@@ -143,12 +161,18 @@ export function InboundEditor({ existing, draft, onChange, protocols, certificat
                   <Textarea value={draft.settingsJSON} onValueChange={(value) => set('settingsJSON', value)} monospace fullWidth minRows={10} maxLength={131072}
                     spellCheck={false} autoComplete="off" />
                 </Field> : <>
-                  {passwordAccounts && <Switch checked={draft.authenticate} onCheckedChange={(value) => set('authenticate', value)}>Require authentication</Switch>}
-                  {passwordAccounts && !draft.authenticate && <InlineMessage variant="warning">Anyone who can reach this listener can use it. Bind it only on a trusted interface.</InlineMessage>}
+                  {managed && <InlineMessage variant="info">Each enabled user bound to this inbound is added automatically.</InlineMessage>}
+                  {passwordAccounts && !managed && <Switch checked={draft.authenticate} onCheckedChange={(value) => set('authenticate', value)}>Require authentication</Switch>}
+                  {passwordAccounts && !managed && !draft.authenticate && <InlineMessage variant="warning">Anyone who can reach this listener can use it. Bind it only on a trusted interface.</InlineMessage>}
                   {['socks', 'mixed', 'shadowsocks'].includes(draft.protocol) && <Switch checked={draft.udp} onCheckedChange={(value) => set('udp', value)}>Enable UDP</Switch>}
                   {draft.protocol === 'shadowsocks' && <Field label="Encryption method" required>
                     <Combobox fullWidth aria-label="Shadowsocks method" value={draft.method} onChange={(value) => set('method', value ?? '')}
-                      options={['chacha20-ietf-poly1305', 'aes-128-gcm', 'aes-256-gcm', 'xchacha20-ietf-poly1305'].map((value) => ({ value, label: value }))} />
+                      options={ssMethods.map((value) => ({ value, label: value }))} />
+                  </Field>}
+                  {draft.protocol === 'shadowsocks' && managed && isSS2022(draft.method) && <Field label="Server key" required
+                    description={`Base64, ${draft.method === '2022-blake3-aes-128-gcm' ? 16 : 32} bytes. Users get their own keys.`}>
+                    <PasswordInput value={draft.serverKey} onValueChange={(value) => set('serverKey', value)} generateValue={serverKey}
+                      onGenerate={(value) => set('serverKey', value)} generateLabel="Generate key" revealOnGenerate autoComplete="off" fullWidth />
                   </Field>}
                   {usesAuth && draft.accounts.map((account, index) => <Fieldset key={index} legend={nativeAccounts ? 'Account ' + (index + 1) : 'Authentication'} variant="card" size="sm">
                     <div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>

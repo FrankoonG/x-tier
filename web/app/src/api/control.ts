@@ -451,6 +451,16 @@ export interface DomainMutation {
   readonly secretValues?: readonly string[];
 }
 
+export function domainMutation(
+  path: string,
+  method: Exclude<HTTPMethod, 'GET'>,
+  body: Readonly<Record<string, unknown>>,
+  secretValues?: readonly string[],
+): DomainMutation {
+  // Feature modules added after the domain API have no CLI equivalent to show.
+  return mutation([], path, method, body, secretValues);
+}
+
 function mutation(
   cliEquivalent: readonly string[],
   path: string,
@@ -484,6 +494,9 @@ export interface InboundInstanceInput {
   listen?: string;
   certificateId?: string;
   exitPeer?: string;
+  /** Accept accounts from the Users page instead of embedded native accounts. */
+  managedUsers?: boolean;
+  routeIntentId?: string;
   native?: NativeInboundInput;
 }
 
@@ -514,6 +527,7 @@ function inboundInstanceMutation(input: InboundInstanceInput, create: boolean): 
   return mutation(argv, ROUTES.inbounds, create ? 'POST' : 'PATCH', {
     id: input.id, name: input.name, protocol: input.protocol, purpose: input.purpose,
     listen: input.listen, certificate_id: input.certificateId, exit_peer: input.exitPeer,
+    managed_users: input.managedUsers, route_intent_id: input.routeIntentId,
     native: input.native,
   }, nativeSecretValues(input.native));
 }
@@ -827,8 +841,24 @@ function mutationFacts(
   return { applied: value.applied, outcome, ...(preparations ? { preparations } : {}) };
 }
 
+/**
+ * Runtime actions change daemon state, not configuration: they carry no
+ * revision transition and are checked only for their applied/outcome facts.
+ * Feature modules register their paths here.
+ */
+const RUNTIME_ACTION_PATHS = new Set<string>();
+
+export function registerRuntimeActionPath(path: string): void {
+  RUNTIME_ACTION_PATHS.add(path);
+}
+
 function validateMutationSuccess(value: Record<string, unknown>, call: DomainCall): void {
   if (!call.mutating) return;
+  if (RUNTIME_ACTION_PATHS.has(call.path)) {
+    if (value.dry_run !== call.dryRun) throw new Error('mutation response dry_run does not match the request');
+    if (typeof value.changed !== 'boolean') throw new Error('mutation response is missing changed');
+    return;
+  }
 
   const requestedRevision = call.body?.revision;
   if (typeof requestedRevision !== 'number' || !Number.isSafeInteger(requestedRevision) || requestedRevision < 0) {
@@ -1337,6 +1367,16 @@ export async function executeMutation<T>(
     secretValues: operation.secretValues,
   };
   return executeJournaled<T>(entry, call, startedAt);
+}
+
+/** A typed GET from the domain API. */
+export function readDomain<T>(path: string): Promise<T> {
+  return executeRead<T>([], { path, method: 'GET', mutating: false, dryRun: false });
+}
+
+/** A non-mutating POST read; the bridge forbids query strings. */
+export function postDomainRead<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  return executeRead<T>([], { path, method: 'POST', body: { api_version: API_VERSION, ...body }, mutating: false, dryRun: false });
 }
 
 async function executeRead<T>(

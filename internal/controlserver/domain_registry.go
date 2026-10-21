@@ -64,7 +64,7 @@ func decodeIDRead(body io.ReadCloser) (controlapi.DomainIDRequest, error) {
 }
 
 // domainRuntimeReadTimeout bounds daemon runtime reads made for the panel.
-const domainRuntimeReadTimeout = 10 * time.Second
+const domainRuntimeReadTimeout = 8 * time.Second
 
 // runtimeActionResult reports a runtime action (daemon state, not
 // configuration). It carries the unchanged configuration revision as both

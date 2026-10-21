@@ -1462,6 +1462,10 @@ func domainErrorStatus(code string) int {
 		return http.StatusBadRequest
 	case strings.HasPrefix(code, "route."), strings.HasPrefix(code, "settings."), strings.HasPrefix(code, "identity."), strings.HasPrefix(code, "config."):
 		return http.StatusUnprocessableEntity
+	case strings.Contains(code, ".runtime_"), strings.HasSuffix(code, "_unavailable"):
+		// The daemon runtime or a protected store is absent or failing: a
+		// service condition, not a malformed request.
+		return http.StatusServiceUnavailable
 	case strings.Contains(code, "required"), strings.Contains(code, "invalid"):
 		return http.StatusBadRequest
 	case strings.HasPrefix(code, "service."):

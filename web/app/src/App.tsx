@@ -39,6 +39,7 @@ import {
   IconSignOut,
   IconSun,
   IconSystem,
+  IconUsers,
   Mark,
   Row,
   Separator,
@@ -63,10 +64,12 @@ import { Profiles } from './screens/Profiles';
 import { Certificates } from './screens/Certificates';
 import { Diagnostics } from './screens/Diagnostics';
 import { PathEditor } from './screens/PathEditor';
+import { Users } from './screens/Users';
 import { AuthGate } from './auth/AuthGate.tsx';
 
 const SCREENS = {
   overview: { title: 'Overview', icon: <IconOverview />, render: () => <Overview /> },
+  users: { title: 'Users', icon: <IconUsers />, render: () => <Users /> },
   identity: { title: 'Identity', icon: <IconIdentity />, render: () => <Identity /> },
   profiles: { title: 'Profiles', icon: <IconShield />, render: () => <Profiles /> },
   certificates: { title: 'Certificates', icon: <IconLock />, render: () => <Certificates /> },
@@ -360,21 +363,15 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
       : null),
   });
 
+  /*
+   * Grouped by the operator's task (A-014). Whether a reading needs the running
+   * daemon is shown on each screen, where it applies, rather than by the nav.
+   */
   const sections: SidebarSection[] = [
     { key: 'top', items: [nav('overview')] },
-    {
-      // Grouped by provenance: everything here is readable from disk with the
-      // daemon stopped.
-      key: 'config',
-      title: 'Configuration',
-      items: [nav('identity'), nav('certificates'), nav('profiles'), nav('peers', peerCount), nav('paths'), nav('inbounds', enabledListeners), nav('settings')],
-    },
-    {
-      // …and nothing here survives the daemon going away.
-      key: 'runtime',
-      title: 'Runtime',
-      items: [nav('runtime'), nav('diagnostics')],
-    },
+    { key: 'access', title: 'Access', items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
+    { key: 'mesh', title: 'Mesh', items: [nav('peers', peerCount), nav('paths'), nav('profiles')] },
+    { key: 'system', title: 'System', items: [nav('identity'), nav('settings'), nav('runtime'), nav('diagnostics')] },
   ];
 
   // The overlay is always full width, so the compact brand belongs to the
