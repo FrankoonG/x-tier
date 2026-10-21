@@ -235,47 +235,38 @@ export function Runtime() {
             </Card>
 
             <Card variant="outlined">
-              <CardHeader
-                headingLevel={2}
-                title="Idempotency"
-                description="How long a repeated request is recognised as the same request."
-              />
+              <CardHeader headingLevel={2} title="Apply" description="Whether the running data plane matches the saved configuration." />
               <CardBody>
-                <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
-                  <StateMatrix
-                    label="Idempotency guarantees"
-                    layout="stack"
-                    dimensions={[
-                      { key: 'scope', label: 'Scope', value: daemon.idempotency.scope },
-                      {
-                        key: 'restart',
-                        label: 'Survives restart',
-                        value: daemon.idempotency.restart_persistent ? 'yes' : 'no',
-                        status: daemon.idempotency.restart_persistent ? 'ok' : 'degraded',
-                        note: daemon.idempotency.restart_persistent
-                          ? 'Request keys are persisted, so a retry after a restart is still deduplicated.'
-                          : 'Request keys live in process memory only. After a restart, a retried request is a NEW request.',
-                      },
-                      {
-                        key: 'provisional',
-                        label: 'Provisional',
-                        value: daemon.idempotency.provisional ? 'yes' : 'no',
-                        status: daemon.idempotency.provisional ? 'degraded' : 'ok',
-                        note: daemon.idempotency.provisional
-                          ? 'The guarantee is not final and may change between builds. Do not design retry logic around it.'
-                          : undefined,
-                      },
-                    ]}
-                  />
-                  {!daemon.idempotency.restart_persistent && (
-                    <InlineMessage variant="warning">
-                      This is why the panel never auto-retries a write. A retry that crosses a
-                      daemon restart is indistinguishable from a fresh request, and the config
-                      store’s revision check is the only thing standing between that and a double
-                      apply.
-                    </InlineMessage>
-                  )}
-                </div>
+                <StateMatrix
+                  label="Configuration apply state"
+                  layout="stack"
+                  dimensions={[
+                    {
+                      key: 'state',
+                      label: 'State',
+                      value: daemon.reconcile.state,
+                      status: daemon.reconcile.state === 'applied' ? 'ok' : daemon.reconcile.state === 'failed' ? 'failed' : 'degraded',
+                    },
+                    { key: 'applied', label: 'Applied', value: `revision ${daemon.reconcile.applied_revision}` },
+                    {
+                      key: 'attempted',
+                      label: 'Last attempt',
+                      value: `revision ${daemon.reconcile.attempted_revision}`,
+                      status: daemon.reconcile.attempted_revision !== daemon.reconcile.applied_revision ? 'degraded' : undefined,
+                    },
+                    {
+                      key: 'error',
+                      label: 'Last error',
+                      value: daemon.reconcile.last_error_code ? <Code variant="plain">{daemon.reconcile.last_error_code}</Code> : 'none',
+                      status: daemon.reconcile.last_error_code ? 'failed' : undefined,
+                      note: daemon.reconcile.consecutive_failures ? `${daemon.reconcile.consecutive_failures} failed in a row` : undefined,
+                    },
+                    ...(daemon.reconcile.next_retry_at ? [{
+                      key: 'retry', label: 'Next retry', value: <Timestamp value={daemon.reconcile.next_retry_at} display="relative" />,
+                    }] : []),
+                    { key: 'lkg', label: 'Last known good', value: `revision ${daemon.configuration.last_known_good_revision}` },
+                  ]}
+                />
               </CardBody>
             </Card>
           </Columns>
@@ -284,7 +275,7 @@ export function Runtime() {
             <CardHeader
               headingLevel={2}
               title="xray"
-              description="Configuration generations and the strictness flags in force. The flags are fixed by the build; nothing in the configuration moves them."
+              description="Listeners and egress checks."
               actions={<RuntimeBadge state={daemon.xray.state} />}
             />
             <CardBody>
@@ -410,7 +401,7 @@ export function Runtime() {
             <CardHeader
               headingLevel={2}
               title="rendr"
-              description="The capabilities of the stream boundary X-Tier actually hands to rendr."
+              description="Mesh sessions and carrier capabilities."
               actions={<RuntimeBadge state={daemon.rendr.state} />}
             />
             <CardBody>
@@ -489,13 +480,24 @@ export function Runtime() {
           </Card>
 
           <Card variant="outlined">
-            <CardHeader
-              headingLevel={2}
-              title="Runtime wiring"
-              description="Runtime integration reported by the daemon."
-            />
             <CardBody>
+              <Disclosure headingLevel={2} size="sm" title="Details" description="Request handling and runtime integration.">
               <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
+                <StateMatrix
+                  label="Request handling"
+                  layout="grid"
+                  size="sm"
+                  dimensions={[
+                    { key: 'scope', label: 'Repeat detection', value: daemon.idempotency.scope },
+                    {
+                      key: 'restart',
+                      label: 'Survives restart',
+                      value: daemon.idempotency.restart_persistent ? 'yes' : 'no',
+                      note: daemon.idempotency.restart_persistent ? undefined : 'A request retried after a restart counts as new; the panel never retries writes.',
+                    },
+                  ]}
+                />
+                <Separator decorative />
                 <CapabilityGrid
                   label="Runtime wiring"
                   layout="detailed"
@@ -570,6 +572,7 @@ export function Runtime() {
                   />
                 </Disclosure>
               </div>
+              </Disclosure>
             </CardBody>
           </Card>
         </>

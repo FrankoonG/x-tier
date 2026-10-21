@@ -661,6 +661,7 @@ export function Identity() {
                 title: 'Rename this node',
                 description:
                   'Changes the label only. The node ID and the seed behind it are untouched.',
+                confirmLabel: 'Rename',
               });
             }}
           >
