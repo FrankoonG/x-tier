@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -265,4 +266,28 @@ func TestCandidateGenerationAndShortReadFailClosed(t *testing.T) {
 	if !errors.Is(pa.RequireReliableStream(context.Background()), ErrUnsupported) {
 		t.Fatal("UDP nominated lease accepted stream consumer")
 	}
+}
+
+func TestLocallyDroppedControlDatagramIsLossNotSessionFailure(t *testing.T) {
+	a, b, as, bs := fixtureRequests(t)
+	ma, mb := fixtureManager(t, context.Background(), &memoryReplayJournal{}), fixtureManager(t, context.Background(), &memoryReplayJournal{})
+	sa, err := ma.Start(context.Background(), a, as)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The local stack refuses this datagram (an IPv6 destination on the IPv4
+	// socket), standing in for Linux conntrack refusing one side of a
+	// simultaneous first exchange with EPERM. It must count as loss, not end
+	// the session.
+	if err := sa.sendControl([]byte("locally-refused-datagram"), netip.MustParseAddrPort("[::1]:9")); !errors.Is(err, errControlDropped) {
+		t.Fatal("local datagram refusal was not reported as a drop", err)
+	}
+	if status := sa.Status(); status.FailureCode != "" || status.Dropped == 0 {
+		t.Fatalf("local datagram refusal failed the session: %+v", status)
+	}
+	sb, err := mb.Start(context.Background(), b, bs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nominatePair(t, sa, sb)
 }
