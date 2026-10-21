@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PublicUser, UsersResponse } from '../../api/users.ts';
+import { translate } from '../../i18n/core.ts';
 import { buildUserInput, credentialSlots, expiryToLocal, generateSecret, localToExpiry, newUserDraft, quotaShare, secretProblem } from './userDraft.ts';
 
 const catalog: Pick<UsersResponse, 'managed_inbounds' | 'vpn_services'> = {
@@ -78,4 +79,13 @@ test('numeric limits and expiry round-trip', () => {
   assert.equal(localToExpiry(''), undefined);
   assert.equal(quotaShare(undefined, 10), null);
   assert.equal(quotaShare(100, 250), 1);
+});
+
+test('messages follow the screen language when a translator is passed', () => {
+  const zh = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('zh', key, vars);
+  const draft = newUserDraft(null);
+  Object.assign(draft, { id: 'dave', username: 'dave', inboundIds: ['vless'] });
+  assert.throws(() => buildUserInput(draft, null, catalog, zh), { message: '请为 vless 输入 vless 凭据。' });
+  const slot = credentialSlots(draft, null, catalog)[0]!;
+  assert.equal(secretProblem(slot, 'nope', zh), '请输入 UUID。');
 });

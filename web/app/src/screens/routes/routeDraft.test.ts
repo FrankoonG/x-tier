@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RoutesResponse } from '../../api/routes.ts';
+import { translate } from '../../i18n/core.ts';
 import { buildRouteIntent, canonicalLocator, newRouteDraft } from './routeDraft.ts';
 
 const node = (c: string) => 'xtier-v2-ed25519-' + c.repeat(52);
@@ -63,4 +64,11 @@ test('editing keeps the ID and round-trips a saved intent', () => {
   const saved = buildRouteIntent({ ...newRouteDraft(null), id: 'r', name: 'R', terminalNodeId: RELAY, locator: '198.51.100.7:443' }, null, catalog);
   const view = { ...saved, binding_assurance: 'xray_bearer' as const, bound_inbounds: [] };
   assert.deepEqual(buildRouteIntent(newRouteDraft(view), view, catalog), saved);
+});
+
+test('messages follow the screen language when a translator is passed', () => {
+  const ko = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('ko', key, vars);
+  const draft = { ...newRouteDraft(null), id: 'r', name: 'R', mode: 'paths' as const };
+  draft.paths = [{ id: 'p1', expectedRuntime: 'cd'.repeat(16), hops: [{ nodeId: 'bad', inboundId: 'node-in', locator: '198.51.100.7:443', sourceIp: '' }] }];
+  assert.throws(() => buildRouteIntent(draft, null, catalog, ko), /^Error: 패스 p1, 홉 1: 노드 ID를 입력하세요\.$/);
 });

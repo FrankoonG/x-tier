@@ -66,6 +66,7 @@ import { useControl } from '../state/store';
 import { FailureNotice } from '../components/FailureNotice';
 import { Absent } from '../components/Absent';
 import { toDiagnosticLine } from './diagnosticLog';
+import { useT, type MessageKey } from '../i18n';
 
 /* The level filter is the log's own vocabulary, so it uses this screen's words
  * rather than the generic severity names. `trace` is never produced and is left
@@ -78,12 +79,12 @@ import { toDiagnosticLine } from './diagnosticLog';
  * operator reads before choosing what to look at, not a column they skim — and
  * would hand a screen reader the abbreviation too. Shortening the gutter wants
  * a second prop on the component, not a shorter word here. */
-const LEVEL_LABELS: Partial<Record<LogLevel, string>> = {
-  debug: 'In flight',
-  info: 'Succeeded',
-  warn: 'Refused',
-  error: 'Unreachable',
-  fatal: 'Outcome unknown',
+const LEVEL_LABELS: Partial<Record<LogLevel, MessageKey>> = {
+  debug: 'diagnostics.level.debug',
+  info: 'diagnostics.level.info',
+  warn: 'diagnostics.level.warn',
+  error: 'diagnostics.level.error',
+  fatal: 'diagnostics.level.fatal',
 };
 
 const LEVEL_OPTIONS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error', 'fatal'];
@@ -98,9 +99,10 @@ const adviseFailure = (code: string) => ({ ...adviseCode(code), code, detail: ''
  * daemon said nothing".
  */
 function Payload({ error, data }: { error: string | null; data: LocalStatus | DaemonStatus | null }) {
+  const { t } = useT();
   if (error) return <FailureNotice failure={adviseFailure(error)} variant="inline" />;
   if (data === null) {
-    return <Absent>no payload has come back from this plane</Absent>;
+    return <Absent>{t('diagnostics.noPayload')}</Absent>;
   }
   return <JsonViewer data={data} initialDepth={2} maxHeight="18rem" />;
 }
@@ -110,6 +112,11 @@ export function Diagnostics() {
     useControl();
   const [entries, setEntries] = useState<readonly JournalEntry[]>([]);
   const [shell, setShell] = useState<CommandShell>('powershell');
+  const { t, tx } = useT();
+  const shellName = shell === 'powershell' ? 'PowerShell' : 'POSIX';
+  const levelLabels = Object.fromEntries(
+    Object.entries(LEVEL_LABELS).map(([level, key]) => [level, t(key)]),
+  ) as Partial<Record<LogLevel, string>>;
 
   useEffect(() => subscribeJournal(setEntries), []);
 
@@ -130,11 +137,11 @@ export function Diagnostics() {
     <Screen
       header={
         <PageHeader
-          title="Diagnostics"
-          description="What this panel has asked the daemon, and what the control plane cannot tell you."
+          title={t('nav.diagnostics')}
+          description={t('diagnostics.description')}
           meta={
             <Badge variant="neutral" size="sm">
-              {entries.length} {entries.length === 1 ? 'request' : 'requests'} this session
+              {entries.length === 1 ? t('diagnostics.requests.one') : t('diagnostics.requests.other', { count: entries.length })}
             </Badge>
           }
         />
@@ -144,42 +151,42 @@ export function Diagnostics() {
         <Card variant="outlined">
           <CardHeader
             headingLevel={2}
-            title="This session"
-            description="Counted since the page was loaded. Nothing here survives a reload."
+            title={t('diagnostics.session')}
+            description={t('diagnostics.sessionHelp')}
           />
           <CardBody>
             <StateMatrix
-              label="Session request counts"
+              label={t('diagnostics.sessionCounts')}
               layout="stack"
               size="sm"
               dimensions={[
-                { key: 'total', label: 'Requests sent', value: String(entries.length) },
+                { key: 'total', label: t('diagnostics.sent'), value: String(entries.length) },
                 {
                   key: 'dry',
-                  label: 'Previews',
+                  label: t('diagnostics.previews'),
                   value: String(dryRuns.length),
                   status: 'info',
-                  note: 'Checks that changed nothing. Every change is previewed before it is applied.',
+                  note: t('diagnostics.previewsNote'),
                 },
                 {
                   key: 'mutations',
-                  label: 'Changes attempted',
+                  label: t('diagnostics.changes'),
                   value: String(mutations.length),
-                  note: 'Requests that carried a revision and were not previews.',
+                  note: t('diagnostics.changesNote'),
                 },
                 {
                   key: 'failures',
-                  label: 'Failures',
+                  label: t('diagnostics.failures'),
                   value: String(failures.length),
                   status: failures.length > 0 ? 'degraded' : 'ok',
                 },
                 {
                   key: 'revision',
-                  label: 'Configuration revision',
+                  label: t('diagnostics.revision'),
                   value: revisionRead ? String(revision) : null,
                   note: revisionRead
-                    ? 'The compare-and-swap token every change is composed against.'
-                    : 'Neither plane has answered, so the revision is unknown — not zero.',
+                    ? t('diagnostics.revisionNote')
+                    : t('diagnostics.revisionUnknown'),
                 },
               ]}
             />
@@ -189,45 +196,45 @@ export function Diagnostics() {
         <Card variant="outlined">
           <CardHeader
             headingLevel={2}
-            title="What this control plane does not have"
-            description="Named explicitly, so an empty chart is never mistaken for a quiet network."
+            title={t('diagnostics.absent')}
+            description={t('diagnostics.absentHelp')}
           />
           <CardBody>
             <StateMatrix
-              label="Absent capabilities"
+              label={t('diagnostics.absentLabel')}
               layout="stack"
               size="sm"
-              unobservedLabel="no such signal"
+              unobservedLabel={t('diagnostics.noSignal')}
               dimensions={[
                 {
                   key: 'events',
-                  label: 'Event stream',
+                  label: t('diagnostics.absent.events'),
                   value: null,
-                  note: 'No SSE, websocket or long poll. Nothing in this panel can update itself, which is why every screen shows when it last read.',
+                  note: t('diagnostics.absent.eventsNote'),
                 },
                 {
                   key: 'metrics',
-                  label: 'Traffic counters',
+                  label: t('diagnostics.absent.metrics'),
                   value: null,
-                  note: 'No byte, packet, session or connection counters are exposed anywhere in the API.',
+                  note: t('diagnostics.absent.metricsNote'),
                 },
                 {
                   key: 'probes',
-                  label: 'Reachability probes',
+                  label: t('diagnostics.absent.probes'),
                   value: null,
-                  note: 'Peers are never dialled by the control plane. No latency, no last-seen, no up/down.',
+                  note: t('diagnostics.absent.probesNote'),
                 },
                 {
                   key: 'logs',
-                  label: 'Daemon log access',
+                  label: t('diagnostics.absent.logs'),
                   value: null,
-                  note: 'The daemon’s own log is not exposed over the control plane. The record on this page is the PANEL’s, not the daemon’s.',
+                  note: t('diagnostics.absent.logsNote'),
                 },
                 {
                   key: 'history',
-                  label: 'Configuration history',
+                  label: t('diagnostics.absent.history'),
                   value: null,
-                  note: 'Only the current revision number is readable. There is no audit trail and no diff against a previous revision.',
+                  note: t('diagnostics.absent.historyNote'),
                 },
               ]}
             />
@@ -241,13 +248,13 @@ export function Diagnostics() {
         <CardHeader
           padding="sm"
           headingLevel={2}
-          title="Request log"
-          description="Requests made during this browser session."
+          title={t('diagnostics.log')}
+          description={t('diagnostics.logHelp')}
           actions={
             <Row>
               <SegmentedControl
                 size="sm"
-                label="Secondary CLI equivalent shell"
+                label={t('diagnostics.shell')}
                 value={shell}
                 onValueChange={(value) => setShell(value as CommandShell)}
                 items={[
@@ -260,7 +267,7 @@ export function Diagnostics() {
                 variant={failures.length > 0 ? 'warning' : 'neutral'}
                 icon={failures.length > 0 ? <IconAlert /> : undefined}
               >
-                {failures.length} failed
+                {t('diagnostics.failed', { count: failures.length })}
               </Tag>
               <Button
                 size="xs"
@@ -269,7 +276,7 @@ export function Diagnostics() {
                 onClick={clearJournal}
                 disabled={entries.length === 0}
               >
-                Clear
+                {t('diagnostics.clear')}
               </Button>
             </Row>
           }
@@ -279,9 +286,9 @@ export function Diagnostics() {
             <div style={{ padding: 'var(--stratum-space-12)' }}>
               <EmptyState
                 icon={<IconBook />}
-                title="No requests yet"
+                title={t('diagnostics.empty')}
                 headingLevel={3}
-                description="This log clears when the page reloads."
+                description={t('diagnostics.emptyHelp')}
               />
             </div>
           ) : (
@@ -296,11 +303,11 @@ export function Diagnostics() {
               timestampFormat="time"
               ansi={false}
               levelOptions={LEVEL_OPTIONS}
-              levelLabels={LEVEL_LABELS}
-              label="HTTP request log"
-              labelCopyLine={`Copy secondary ${shell === 'powershell' ? 'PowerShell' : 'POSIX'} CLI equivalent`}
-              labelCopyAll={`Copy all secondary ${shell === 'powershell' ? 'PowerShell' : 'POSIX'} CLI equivalents`}
-              labelEmpty="No requests this session"
+              levelLabels={levelLabels}
+              label={t('diagnostics.logLabel')}
+              labelCopyLine={t('diagnostics.copyLine', { shell: shellName })}
+              labelCopyAll={t('diagnostics.copyAll', { shell: shellName })}
+              labelEmpty={t('diagnostics.logEmpty')}
             />
           )}
         </CardBody>
@@ -309,24 +316,25 @@ export function Diagnostics() {
       <Card variant="outlined">
         <CardHeader
           headingLevel={2}
-          title="Last responses, verbatim"
-          description="The unmodified payloads every other screen is drawn from."
+          title={t('diagnostics.responses')}
+          description={t('diagnostics.responsesHelp')}
           actions={
             fetchedAt ? (
               <span
                 style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)' }}
               >
-                read{' '}
-                <Timestamp
-                  value={fetchedAt}
-                  display="relative"
-                  size="sm"
-                  style={{ color: 'var(--stratum-text)' }}
-                />
+                {tx('diagnostics.readAt', { time: (
+                  <Timestamp
+                    value={fetchedAt}
+                    display="relative"
+                    size="sm"
+                    style={{ color: 'var(--stratum-text)' }}
+                  />
+                ) })}
               </span>
             ) : (
               <Badge variant="unknown" size="sm">
-                not read
+                {t('diagnostics.notRead')}
               </Badge>
             )
           }
@@ -340,8 +348,8 @@ export function Diagnostics() {
               variant="contained"
               headingLevel={3}
               icon={<IconSettings />}
-              title="Configuration plane"
-              description="Read from disk. Still authoritative while the daemon is stopped."
+              title={t('diagnostics.configPlane')}
+              description={t('diagnostics.configPlaneHelp')}
               meta={<Code variant="subtle">local status</Code>}
             >
               <Payload error={localError} data={local} />
@@ -351,8 +359,8 @@ export function Diagnostics() {
               variant="contained"
               headingLevel={3}
               icon={<IconDaemon />}
-              title="Runtime plane"
-              description="Observed by the daemon. Absent entirely when it is not running."
+              title={t('diagnostics.runtimePlane')}
+              description={t('diagnostics.runtimePlaneHelp')}
               meta={<Code variant="subtle">GET /v1/status</Code>}
             >
               <Payload error={daemonError} data={daemon} />
