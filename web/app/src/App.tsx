@@ -41,6 +41,11 @@ import {
   IconSun,
   IconSystem,
   IconUsers,
+  IconBook,
+  IconForward,
+  IconLink,
+  IconSignal,
+  IconTunnel,
   Mark,
   Row,
   Separator,
@@ -67,6 +72,11 @@ import { Diagnostics } from './screens/Diagnostics';
 import { PathEditor } from './screens/PathEditor';
 import { Users } from './screens/Users';
 import { Routes } from './screens/Routes';
+import { VPN } from './screens/VPN';
+import { Forwarding } from './screens/Forwarding';
+import { Connectivity } from './screens/Connectivity';
+import { NodeSecurity } from './screens/NodeSecurity';
+import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
 
 const SCREENS = {
@@ -82,6 +92,11 @@ const SCREENS = {
   settings: { title: 'Settings', icon: <IconSettings />, render: () => <Settings /> },
   runtime: { title: 'Daemon', icon: <IconDaemon />, render: () => <Runtime /> },
   diagnostics: { title: 'Diagnostics', icon: <IconDiagnostics />, render: () => <Diagnostics /> },
+  books: { title: 'Address book', icon: <IconBook />, render: () => <AddressBook /> },
+  'node-security': { title: 'Node security', icon: <IconLink />, render: () => <NodeSecurity /> },
+  vpn: { title: 'VPN', icon: <IconTunnel />, render: () => <VPN /> },
+  forwarding: { title: 'Forwarding', icon: <IconForward />, render: () => <Forwarding /> },
+  connectivity: { title: 'Connectivity', icon: <IconSignal />, render: () => <Connectivity /> },
 } as const;
 
 type ScreenKey = keyof typeof SCREENS;
@@ -374,7 +389,8 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
     { key: 'top', items: [nav('overview')] },
     { key: 'access', title: 'Access', items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
     { key: 'routing', title: 'Routing', items: [nav('routes')] },
-    { key: 'mesh', title: 'Mesh', items: [nav('peers', peerCount), nav('paths'), nav('profiles')] },
+    { key: 'mesh', title: 'Mesh', items: [nav('books'), nav('peers', peerCount), nav('paths'), nav('profiles'), nav('node-security')] },
+    { key: 'network', title: 'Network', items: [nav('vpn'), nav('forwarding'), nav('connectivity')] },
     { key: 'system', title: 'System', items: [nav('identity'), nav('settings'), nav('runtime'), nav('diagnostics')] },
   ];
 
