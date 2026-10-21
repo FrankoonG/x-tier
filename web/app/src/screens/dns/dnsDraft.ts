@@ -1,6 +1,10 @@
 /* Pure draft logic for the DNS policy editor: no React, unit-tested. */
 import type { DNSLimits, DNSPolicy, DNSPolicyInput, DomainStrategy } from '../../api/dns.ts';
 import { isDNSHostName, plainIP, type ParsedIP } from '../rules/ipLiteral.ts';
+import { translate } from '../../i18n/core.ts';
+import type { Translate } from '../rules/ruleDraft.ts';
+
+const english: Translate = (key, vars) => translate('en', key, vars);
 
 export type ServerProtocol = 'udp' | 'tcp';
 
@@ -55,12 +59,12 @@ function routeLiteral(ip: ParsedIP): boolean {
   return !unspecified && !multicast;
 }
 
-export function serverProblem(server: ServerDraft): string | null {
+export function serverProblem(server: ServerDraft, t: Translate = english): string | null {
   const ip = plainIP(server.address.trim());
-  if (!ip) return 'Enter an IP address.';
-  if (!routeLiteral(ip)) return 'Use a unicast address.';
+  if (!ip) return t('dns.err.serverIp');
+  if (!routeLiteral(ip)) return t('dns.err.unicast');
   const port = server.port.trim();
-  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return 'Port must be from 1 to 65535.';
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return t('dns.err.port');
   return null;
 }
 
@@ -75,17 +79,17 @@ export function splitAddresses(value: string): string[] {
   return value.split(/[\s,;]+/).filter(Boolean);
 }
 
-export function hostProblem(host: HostDraft, maxAddresses: number): string | null {
+export function hostProblem(host: HostDraft, maxAddresses: number, t: Translate = english): string | null {
   const name = host.key.trim();
-  if (!isDNSHostName(name)) return name && isDNSHostName(name.toLowerCase()) ? 'Use lowercase.' : 'Enter a host name like nas.lan.';
+  if (!isDNSHostName(name)) return name && isDNSHostName(name.toLowerCase()) ? t('dns.err.lowercase') : t('dns.err.hostName');
   const addresses = splitAddresses(host.value);
-  if (!addresses.length) return 'Add at least one address.';
-  if (addresses.length > maxAddresses) return `Use at most ${maxAddresses} addresses.`;
+  if (!addresses.length) return t('dns.err.noAddress');
+  if (addresses.length > maxAddresses) return t('dns.err.tooManyAddresses', { max: maxAddresses });
   const seen = new Set<string>();
   for (const raw of addresses) {
     const ip = plainIP(raw);
-    if (!ip) return `${raw} is not an IP address.`;
-    if (seen.has(ip.canonical)) return `${raw} is listed twice.`;
+    if (!ip) return t('dns.err.notIp', { address: raw });
+    if (seen.has(ip.canonical)) return t('dns.err.twice', { value: raw });
     seen.add(ip.canonical);
   }
   return null;
@@ -126,33 +130,33 @@ export function isDNSDraftDirty(draft: DNSDraft, policy: DNSPolicy | null): bool
 }
 
 /** Builds the write request, or throws an operator-facing message. */
-export function buildDNSPolicy(draft: DNSDraft, limits: DNSLimits): DNSPolicyInput {
+export function buildDNSPolicy(draft: DNSDraft, limits: DNSLimits, t: Translate = english): DNSPolicyInput {
   const policy: DNSPolicyInput = { domain_strategy: draft.strategy };
 
   if (draft.mode === 'explicit') {
     const servers = draft.servers.filter((server) => !blankServer(server));
-    if (!servers.length) throw new Error('Add a nameserver, or use the system resolver.');
-    if (servers.length > limits.max_nameservers) throw new Error(`Use at most ${limits.max_nameservers} nameservers.`);
+    if (!servers.length) throw new Error(t('dns.err.needServer'));
+    if (servers.length > limits.max_nameservers) throw new Error(t('dns.err.tooManyServers', { max: limits.max_nameservers }));
     const wire: string[] = [];
     for (const server of servers) {
-      const problem = serverProblem(server);
-      if (problem) throw new Error(`Nameserver ${server.address.trim()}: ${problem}`);
+      const problem = serverProblem(server, t);
+      if (problem) throw new Error(t('dns.err.server', { address: server.address.trim(), problem }));
       const text = formatServer(server);
-      if (wire.includes(text)) throw new Error(`${text} is listed twice.`);
+      if (wire.includes(text)) throw new Error(t('dns.err.twice', { value: text }));
       wire.push(text);
     }
     policy.nameservers = wire;
   }
 
   const hosts = draft.hosts.filter((host) => !blankHost(host));
-  if (hosts.length > limits.max_hosts) throw new Error(`Use at most ${limits.max_hosts} static hosts.`);
+  if (hosts.length > limits.max_hosts) throw new Error(t('dns.err.tooManyHosts', { max: limits.max_hosts }));
   if (hosts.length) {
     const out: Record<string, string[]> = {};
     for (const host of hosts) {
       const name = host.key.trim();
-      const problem = hostProblem(host, limits.max_host_addresses);
-      if (problem) throw new Error(`${name || 'Static host'}: ${problem}`);
-      if (out[name]) throw new Error(`${name} is listed twice.`);
+      const problem = hostProblem(host, limits.max_host_addresses, t);
+      if (problem) throw new Error(t('dns.err.host', { host: name || t('dns.err.staticHost'), problem }));
+      if (out[name]) throw new Error(t('dns.err.twice', { value: name }));
       out[name] = splitAddresses(host.value).map((raw) => plainIP(raw)!.canonical);
     }
     policy.hosts = out;
@@ -161,7 +165,7 @@ export function buildDNSPolicy(draft: DNSDraft, limits: DNSLimits): DNSPolicyInp
   if (draft.timeoutMs !== null) {
     const timeout = draft.timeoutMs;
     if (!Number.isInteger(timeout) || timeout < limits.min_timeout_ms || timeout > limits.max_timeout_ms) {
-      throw new Error(`Timeout must be from ${limits.min_timeout_ms} to ${limits.max_timeout_ms} ms.`);
+      throw new Error(t('dns.err.timeout', { min: limits.min_timeout_ms, max: limits.max_timeout_ms }));
     }
     policy.timeout_ms = timeout;
   }

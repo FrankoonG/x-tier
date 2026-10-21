@@ -4,6 +4,7 @@ import {
   Row, SegmentedControl, Select,
 } from '@stratum/ui';
 import type { DNSLimits } from '../../api/dns';
+import { useT, type MessageKey } from '../../i18n';
 import {
   DEFAULT_TIMEOUT_MS, emptyServer, hostProblem, serverProblem, type DNSDraft, type ServerDraft, type ServerProtocol,
 } from './dnsDraft';
@@ -24,19 +25,20 @@ interface Props {
   error: string | null;
 }
 
-const STRATEGY_HELP: Record<DNSDraft['strategy'], string> = {
-  as_is: 'Domain rules only; nothing is resolved.',
-  ip_if_non_match: 'Resolve when no domain rule matches, then try IP rules.',
-  ip_on_demand: 'Resolve as soon as an IP rule is checked.',
+export const STRATEGY_KEYS: Record<DNSDraft['strategy'], { label: MessageKey; help: MessageKey }> = {
+  as_is: { label: 'dns.strategy.as_is', help: 'dns.help.as_is' },
+  ip_if_non_match: { label: 'dns.strategy.ip_if_non_match', help: 'dns.help.ip_if_non_match' },
+  ip_on_demand: { label: 'dns.strategy.ip_on_demand', help: 'dns.help.ip_on_demand' },
 };
 
 const PROTOCOLS = [{ value: 'udp', label: 'UDP' }, { value: 'tcp', label: 'TCP' }];
 
 export function DNSPolicyForm({ draft, limits, onChange, onSubmit, onDiscard, onReset, dirty, current, hasPolicy, stale, error }: Props) {
+  const { t } = useT();
   const set = <K extends keyof DNSDraft>(key: K, value: DNSDraft[K]) => onChange({ ...draft, [key]: value });
   const hostIssues = draft.hosts
     .filter((host) => host.key.trim() || host.value.trim())
-    .map((host) => ({ host: host.key.trim() || 'Unnamed host', problem: hostProblem(host, limits.max_host_addresses) }))
+    .map((host) => ({ host: host.key.trim() || t('dns.unnamedHost'), problem: hostProblem(host, limits.max_host_addresses, t) }))
     .filter((issue) => issue.problem);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -46,48 +48,44 @@ export function DNSPolicyForm({ draft, limits, onChange, onSubmit, onDiscard, on
 
   return (
     <Card variant="outlined" padding="none">
-      <CardHeader title="Policy" headingLevel={2} padding="sm"
-        actions={<Button variant="ghost" size="sm" disabled={!hasPolicy || !current} onClick={onReset}>Reset to defaults</Button>} />
+      <CardHeader title={t('dns.policy')} headingLevel={2} padding="sm"
+        actions={<Button variant="ghost" size="sm" disabled={!hasPolicy || !current} onClick={onReset}>{t('dns.resetToDefaults')}</Button>} />
       <CardBody padding="sm">
         <form id="dns-policy" onSubmit={submit} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
           {stale && <InlineMessage variant="warning" size="sm">
             <Row gap="var(--stratum-space-4)" align="center">
-              <span>DNS changed elsewhere. Discard to load the latest.</span>
-              <Button type="button" size="xs" variant="ghost" onClick={onDiscard}>Discard edits</Button>
+              <span>{t('dns.stale')}</span>
+              <Button type="button" size="xs" variant="ghost" onClick={onDiscard}>{t('dns.discardEdits')}</Button>
             </Row>
           </InlineMessage>}
 
-          <Field label="Domain strategy" description={STRATEGY_HELP[draft.strategy]}>
-            <SegmentedControl label="Domain strategy" value={draft.strategy} onValueChange={(value) => set('strategy', value as DNSDraft['strategy'])}
-              items={[
-                { value: 'as_is', children: 'As is' },
-                { value: 'ip_if_non_match', children: 'IP if no match' },
-                { value: 'ip_on_demand', children: 'IP on demand' },
-              ]} />
+          <Field label={t('dns.strategy')} description={t(STRATEGY_KEYS[draft.strategy].help)}>
+            <SegmentedControl label={t('dns.strategy')} value={draft.strategy} onValueChange={(value) => set('strategy', value as DNSDraft['strategy'])}
+              items={(Object.keys(STRATEGY_KEYS) as DNSDraft['strategy'][]).map((value) => ({ value, children: t(STRATEGY_KEYS[value].label) }))} />
           </Field>
 
-          <Field label="Nameservers" hint={draft.mode === 'explicit' ? `max ${limits.max_nameservers}` : undefined} group>
+          <Field label={t('dns.nameservers')} hint={draft.mode === 'explicit' ? t('dns.max', { count: limits.max_nameservers }) : undefined} group>
             <div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
-              <SegmentedControl label="Resolver" value={draft.mode} style={{ justifySelf: 'start' }}
+              <SegmentedControl label={t('dns.resolverLabel')} value={draft.mode} style={{ justifySelf: 'start' }}
                 onValueChange={(value) => onChange({
                   ...draft,
                   mode: value as DNSDraft['mode'],
                   servers: value === 'explicit' && !draft.servers.length ? [emptyServer()] : draft.servers,
                 })}
-                items={[{ value: 'system', children: 'System resolver' }, { value: 'explicit', children: 'Explicit list' }]} />
+                items={[{ value: 'system', children: t('dns.systemResolver') }, { value: 'explicit', children: t('dns.explicit') }]} />
               {draft.mode === 'explicit' && (
                 <EditableList<ServerDraft> items={draft.servers} onItemsChange={(servers) => set('servers', servers)}
                   createItem={emptyServer} isItemEmpty={(server) => !server.address.trim()}
-                  validateItem={(server) => server.address.trim() ? serverProblem(server) : null}
-                  maxRows={limits.max_nameservers} minRows={1} itemLabel="Nameserver" addLabel="Add nameserver" size="sm" reorderable
+                  validateItem={(server) => server.address.trim() ? serverProblem(server, t) : null}
+                  maxRows={limits.max_nameservers} minRows={1} itemLabel={t('dns.nameserver')} addLabel={t('dns.addNameserver')} size="sm" reorderable
                   renderRow={(server, api) => (
                     <div style={{ display: 'grid', gridTemplateColumns: '5.5rem minmax(0, 1fr) 4.5rem', gap: 'var(--stratum-space-4)', inlineSize: '100%' }}>
-                      <Select options={PROTOCOLS} value={server.protocol} size="sm" aria-label={`Nameserver ${api.index + 1} protocol`}
+                      <Select options={PROTOCOLS} value={server.protocol} size="sm" aria-label={t('dns.serverProtocol', { n: api.index + 1 })}
                         onChange={(value) => api.update({ ...server, protocol: (value ?? 'udp') as ServerProtocol })} />
-                      <Input value={server.address} size="sm" placeholder="IP address" spellCheck={false} autoComplete="off" fullWidth
-                        aria-label={`Nameserver ${api.index + 1} address`} {...api.fieldProps}
+                      <Input value={server.address} size="sm" placeholder={t('dns.ipAddress')} spellCheck={false} autoComplete="off" fullWidth
+                        aria-label={t('dns.serverAddress', { n: api.index + 1 })} {...api.fieldProps}
                         onChange={(event) => api.update({ ...server, address: event.currentTarget.value })} />
-                      <Input value={server.port} size="sm" inputMode="numeric" placeholder="53" fullWidth aria-label={`Nameserver ${api.index + 1} port`}
+                      <Input value={server.port} size="sm" inputMode="numeric" placeholder="53" fullWidth aria-label={t('dns.serverPort', { n: api.index + 1 })}
                         onChange={(event) => api.update({ ...server, port: event.currentTarget.value })} />
                     </div>
                   )} />
@@ -95,24 +93,25 @@ export function DNSPolicyForm({ draft, limits, onChange, onSubmit, onDiscard, on
             </div>
           </Field>
 
-          <Field label="Static hosts" optional hint={`max ${limits.max_host_addresses} addresses each`} group
-            error={hostIssues.length ? hostIssues.map((issue) => `${issue.host}: ${issue.problem}`).join(' ') : undefined}>
+          <Field label={t('dns.hosts')} optional optionalLabel={t('dns.optional')} hint={t('dns.hostsMax', { count: limits.max_host_addresses })} group
+            error={hostIssues.length ? hostIssues.map((issue) => t('dns.err.host', { host: issue.host, problem: issue.problem! })).join(' ') : undefined}>
             <KeyValueEditor pairs={draft.hosts} onPairsChange={(pairs) => set('hosts', pairs.map(({ key, value }) => ({ key, value })))}
-              separator="=" trimEntries maxRows={limits.max_hosts} size="sm" itemLabel="Host" addLabel="Add host"
-              keyLabel="Host" valueLabel="Addresses" keyPlaceholder="nas.lan" valuePlaceholder="192.168.1.10, 2001:db8::10"
+              separator="=" trimEntries maxRows={limits.max_hosts} size="sm" itemLabel={t('dns.host')} addLabel={t('dns.addHost')}
+              keyLabel={t('dns.host')} valueLabel={t('dns.addresses')} keyPlaceholder="nas.lan" valuePlaceholder="192.168.1.10, 2001:db8::10"
+              modeLabel={t('dns.editingMode')} formModeLabel={t('dns.rows')} textModeLabel={t('dns.text')}
               textPlaceholder={'nas.lan = 192.168.1.10\nprinter.lan = 192.168.1.20'} />
           </Field>
 
-          <Field label="Timeout (ms)" optional description={`Empty uses ${DEFAULT_TIMEOUT_MS}.`}>
+          <Field label={t('dns.timeoutMs')} optional optionalLabel={t('dns.optional')} description={t('dns.timeoutHelp', { ms: DEFAULT_TIMEOUT_MS })}>
             <NumberInput value={draft.timeoutMs} min={limits.min_timeout_ms} max={limits.max_timeout_ms} step={100}
-              placeholder={String(DEFAULT_TIMEOUT_MS)} style={{ inlineSize: '10rem' }} aria-label="Timeout"
+              placeholder={String(DEFAULT_TIMEOUT_MS)} style={{ inlineSize: '10rem' }} aria-label={t('dns.timeoutLabel')}
               onValueChange={(value) => set('timeoutMs', value)} />
           </Field>
 
           {error && <InlineMessage variant="danger" size="sm">{error}</InlineMessage>}
           <FormActions>
-            <Button type="button" variant="subtle" disabled={!dirty} onClick={onDiscard}>Discard</Button>
-            <Button type="submit" variant="primary" disabled={!dirty || !current || stale}>Review change</Button>
+            <Button type="button" variant="subtle" disabled={!dirty} onClick={onDiscard}>{t('dns.discard')}</Button>
+            <Button type="submit" variant="primary" disabled={!dirty || !current || stale}>{t('dns.review')}</Button>
           </FormActions>
         </form>
       </CardBody>

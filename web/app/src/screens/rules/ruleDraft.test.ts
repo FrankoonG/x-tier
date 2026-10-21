@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RoutingRule, RulesResponse } from '../../api/rules.ts';
 import { isDNSHostName, parseCIDR, parseIP, plainIP } from './ipLiteral.ts';
+import { translate } from '../../i18n/core.ts';
 import {
   buildPreviewRequest, buildRuleInput, geodataPrefixes, intentsCovering, networkChoice, newPreviewDraft, newRuleDraft,
   suggestedPriority, targetProblem, targetSummary,
@@ -147,4 +148,14 @@ test('table summaries and the tester request', () => {
   assert.deepEqual(buildPreviewRequest(preview), { inbound_id: 'socks', network: 'tcp', host: 'example.com', port: 443 });
   preview.userId = 'alice';
   assert.equal(buildPreviewRequest(preview).user_id, 'alice');
+});
+
+test('messages follow the screen language when a translator is passed', () => {
+  const zh = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('zh', key, vars);
+  const ko = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('ko', key, vars);
+  assert.equal(targetProblem('ip', 'geoip:cn', [], zh), 'geoip.dat 未绑定。');
+  assert.match(targetProblem('domain', '10.0.0.0/8', [], ko)!, /IP 규칙/);
+  const draft = newRuleDraft(null, catalog);
+  Object.assign(draft, { id: 'x', name: 'X', targets: ['a.com', 'a.com'] });
+  assert.throws(() => buildRuleInput(draft, null, catalog, zh), /重复/);
 });

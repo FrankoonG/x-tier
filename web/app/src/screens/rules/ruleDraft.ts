@@ -3,6 +3,12 @@ import type {
   RoutingRule, RoutingRuleInput, RuleAction, RuleNetwork, RulePreviewRequest, RuleRouteIntentRef, RulesResponse, RuleType,
 } from '../../api/rules.ts';
 import { compareIP, isDNSHostName, parseCIDR, plainIP } from './ipLiteral.ts';
+import { translate } from '../../i18n/core.ts';
+import type { MessageKey } from '../../i18n/en.ts';
+
+/** The screen's `t`; English when omitted, which is what the tests read. */
+export type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+const english: Translate = (key, vars) => translate('en', key, vars);
 
 export const RULE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const MAX_PRIORITY = 1_000_000;
@@ -103,32 +109,32 @@ export function geodataPrefixes(type: RuleType, bound: readonly string[]): strin
 
 const GEO_CODE = /^[A-Za-z0-9!_@-]{1,257}$/;
 
-function geoProblem(type: 'domain' | 'ip', value: string, bound: readonly string[]): string | null {
+function geoProblem(type: 'domain' | 'ip', value: string, bound: readonly string[], t: Translate): string | null {
   let file: string;
   let code: string;
   if (value.startsWith('geoip:')) {
-    if (type !== 'ip') return 'geoip: is for IP rules. Use geosite: here.';
+    if (type !== 'ip') return t('rules.err.geoipInDomain');
     file = GEOIP_FILE;
     code = value.slice('geoip:'.length);
   } else if (value.startsWith('geosite:')) {
-    if (type !== 'domain') return 'geosite: is for domain rules. Use geoip: here.';
+    if (type !== 'domain') return t('rules.err.geositeInIp');
     file = GEOSITE_FILE;
     code = value.slice('geosite:'.length);
   } else {
     const parts = value.split(':');
-    if (parts.length !== 3 || !parts[1] || !parts[2]) return 'Use ext:<file>:<tag>.';
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return t('rules.err.extShape');
     file = parts[1];
     code = parts[2];
   }
   if (type === 'ip' && code.startsWith('!')) code = code.slice(1);
   let attrs = '';
   if (type === 'domain') [code = '', attrs = ''] = code.split(/@(.*)/s);
-  else if (code.includes('@')) return 'Attributes (@) apply to domain lists only.';
+  else if (code.includes('@')) return t('rules.err.attrsDomainOnly');
   if (!code || code.length > 128 || attrs.length > 128 || !GEO_CODE.test(code) || (attrs && !GEO_CODE.test(attrs))
     || value.endsWith('@') || value.includes('@@')) {
-    return 'Use letters, digits, "-" or "_" for the tag.';
+    return t('rules.err.tagChars');
   }
-  if (!bound.includes(file)) return `${file} is not bound.`;
+  if (!bound.includes(file)) return t('rules.err.notBound', { file });
   return null;
 }
 
@@ -138,18 +144,18 @@ function geoProblem(type: 'domain' | 'ip', value: string, bound: readonly string
  * `geosite:` or `ext:`; IP rules take an address, CIDR, range `a-b`, an
  * optional leading `!`, `geoip:` or `ext:`.
  */
-export function targetProblem(type: RuleType, target: string, bound: readonly string[]): string | null {
-  if (type === 'all') return 'A rule that matches everything has no targets.';
-  if (!plainText(target, MAX_TARGET_BYTES)) return 'Remove spaces and control characters.';
+export function targetProblem(type: RuleType, target: string, bound: readonly string[], t: Translate = english): string | null {
+  if (type === 'all') return t('rules.err.allNoTargets');
+  if (!plainText(target, MAX_TARGET_BYTES)) return t('rules.err.spaces');
   if (type === 'domain') {
-    if (/^(geoip|geosite|ext):/.test(target)) return geoProblem('domain', target, bound);
-    if (target.startsWith('!')) return 'Domain rules cannot be negated.';
+    if (/^(geoip|geosite|ext):/.test(target)) return geoProblem('domain', target, bound, t);
+    if (target.startsWith('!')) return t('rules.err.domainNegated');
     if (target.startsWith('*.')) {
-      return isDNSHostName(target.slice(2).toLowerCase()) ? null : 'Use *.example.com.';
+      return isDNSHostName(target.slice(2).toLowerCase()) ? null : t('rules.err.wildcard');
     }
     if (!target.includes(':')) {
-      if (plainIP(target) || parseCIDR(target)) return 'This is an address. Use an IP rule.';
-      return isDNSHostName(target.toLowerCase()) ? null : 'Not a valid domain.';
+      if (plainIP(target) || parseCIDR(target)) return t('rules.err.addressInDomain');
+      return isDNSHostName(target.toLowerCase()) ? null : t('rules.err.domain');
     }
     const colon = target.indexOf(':');
     const prefix = target.slice(0, colon);
@@ -157,65 +163,65 @@ export function targetProblem(type: RuleType, target: string, bound: readonly st
     switch (prefix) {
       case 'domain':
       case 'full':
-        return isDNSHostName(value.toLowerCase()) ? null : 'Not a valid domain.';
+        return isDNSHostName(value.toLowerCase()) ? null : t('rules.err.domain');
       case 'keyword':
-        return value ? null : 'Enter a keyword.';
+        return value ? null : t('rules.err.keyword');
       case 'regexp':
-        if (!value) return 'Enter a pattern.';
+        if (!value) return t('rules.err.pattern');
         try {
           new RegExp(value);
           return null;
         } catch {
-          return 'Not a valid pattern.';
+          return t('rules.err.badPattern');
         }
       default:
-        return 'Use domain:, full:, keyword:, regexp:, geosite: or ext:.';
+        return t('rules.err.prefix');
     }
   }
   const value = target.startsWith('!') ? target.slice(1) : target;
-  if (/^(geoip|geosite|ext):/.test(value)) return geoProblem('ip', value, bound);
+  if (/^(geoip|geosite|ext):/.test(value)) return geoProblem('ip', value, bound, t);
   if (value.includes('-')) {
     const [first = '', last = '', ...rest] = value.split('-');
     const a = plainIP(first);
     const b = plainIP(last);
-    if (rest.length || !a || !b) return 'Use a range like 10.0.0.1-10.0.0.9.';
-    if (a.family !== b.family) return 'Both ends must be the same family.';
-    if (compareIP(a, b) > 0) return 'The range runs backwards.';
+    if (rest.length || !a || !b) return t('rules.err.range');
+    if (a.family !== b.family) return t('rules.err.rangeFamily');
+    if (compareIP(a, b) > 0) return t('rules.err.rangeBackwards');
     return null;
   }
-  if (value.includes('/')) return parseCIDR(value) ? null : 'Not a valid CIDR.';
+  if (value.includes('/')) return parseCIDR(value) ? null : t('rules.err.cidr');
   if (plainIP(value)) return null;
-  return isDNSHostName(value.toLowerCase()) ? 'This is a domain. Use a domain rule.' : 'Not a valid IP, CIDR or range.';
+  return isDNSHostName(value.toLowerCase()) ? t('rules.err.domainInIp') : t('rules.err.ip');
 }
 
 /** Builds the write request, or throws an operator-facing message. */
-export function buildRuleInput(draft: RuleDraft, existing: RoutingRule | null, catalog: Catalog): RoutingRuleInput {
+export function buildRuleInput(draft: RuleDraft, existing: RoutingRule | null, catalog: Catalog, t: Translate = english): RoutingRuleInput {
   const id = existing ? existing.id : draft.id.trim();
-  if (!RULE_ID_PATTERN.test(id)) throw new Error('The ID must start with a letter or digit and use letters, digits, ".", "_" or "-" (64 at most).');
-  if (!existing && catalog.rules.some((rule) => rule.id === id)) throw new Error('That rule ID already exists.');
-  if (!plainText(draft.name, MAX_NAME_BYTES)) throw new Error('Enter a name without leading or trailing spaces.');
+  if (!RULE_ID_PATTERN.test(id)) throw new Error(t('rules.err.id'));
+  if (!existing && catalog.rules.some((rule) => rule.id === id)) throw new Error(t('rules.err.idExists'));
+  if (!plainText(draft.name, MAX_NAME_BYTES)) throw new Error(t('rules.err.name'));
   const priority = draft.priority;
   if (priority === null || !Number.isInteger(priority) || priority < 0 || priority > MAX_PRIORITY) {
-    throw new Error(`Priority must be a whole number from 0 to ${MAX_PRIORITY}.`);
+    throw new Error(t('rules.err.priority', { max: MAX_PRIORITY }));
   }
 
   const targets = draft.type === 'all' ? [] : draft.targets;
   if (draft.type !== 'all') {
-    if (!targets.length) throw new Error('Add at least one target.');
-    if (targets.length > catalog.max_rule_targets) throw new Error(`Use at most ${catalog.max_rule_targets} targets.`);
-    if (new Set(targets).size !== targets.length) throw new Error('Remove duplicate targets.');
+    if (!targets.length) throw new Error(t('rules.err.noTargets'));
+    if (targets.length > catalog.max_rule_targets) throw new Error(t('rules.err.tooManyTargets', { max: catalog.max_rule_targets }));
+    if (new Set(targets).size !== targets.length) throw new Error(t('rules.err.duplicateTargets'));
     for (const target of targets) {
-      const problem = targetProblem(draft.type, target, catalog.geodata);
-      if (problem) throw new Error(`${target}: ${problem}`);
+      const problem = targetProblem(draft.type, target, catalog.geodata, t);
+      if (problem) throw new Error(t('rules.err.target', { target, problem }));
     }
   }
 
-  const known = (values: readonly string[], ids: readonly string[], what: string) => {
+  const known = (values: readonly string[], ids: readonly string[], key: MessageKey) => {
     const missing = values.find((value) => !ids.includes(value));
-    if (missing) throw new Error(`${what} ${missing} no longer exists. Remove it.`);
+    if (missing) throw new Error(t(key, { id: missing }));
   };
-  known(draft.ingress, catalog.user_inbounds.map((inbound) => inbound.id), 'Inbound');
-  known(draft.users, catalog.users.map((user) => user.id), 'User');
+  known(draft.ingress, catalog.user_inbounds.map((inbound) => inbound.id), 'rules.err.inboundGone');
+  known(draft.users, catalog.users.map((user) => user.id), 'rules.err.userGone');
 
   // Keep an explicit tcp+udp list as saved rather than rewriting it to "any".
   const savedBoth = existing && networkChoice(existing.networks) === 'both' && (existing.networks?.length ?? 0) > 0;
@@ -225,9 +231,9 @@ export function buildRuleInput(draft: RuleDraft, existing: RoutingRule | null, c
   if (draft.action === 'route') {
     routeIntentId = draft.routeIntentId;
     const intent = catalog.route_intents.find((item) => item.id === routeIntentId);
-    if (!routeIntentId || !intent) throw new Error('Choose a route.');
+    if (!routeIntentId || !intent) throw new Error(t('rules.err.chooseRoute'));
     if (draft.enabled && !intentsCovering(draft.network, [intent]).length) {
-      throw new Error(`Route ${intent.name || intent.id} does not carry ${networkLabel(networks)}.`);
+      throw new Error(t('rules.err.routeNetworks', { name: intent.name || intent.id, networks: networkLabel(networks) }));
     }
   }
 
@@ -264,12 +270,12 @@ export function newPreviewDraft(catalog: Pick<RulesResponse, 'user_inbounds'>): 
 }
 
 /** Builds the preview request, or throws an operator-facing message. */
-export function buildPreviewRequest(draft: PreviewDraft): RulePreviewRequest {
-  if (!draft.inboundId) throw new Error('Choose an inbound.');
+export function buildPreviewRequest(draft: PreviewDraft, t: Translate = english): RulePreviewRequest {
+  if (!draft.inboundId) throw new Error(t('rules.err.chooseInbound'));
   const host = draft.host.trim();
-  if (!host) throw new Error('Enter a host or IP.');
+  if (!host) throw new Error(t('rules.err.host'));
   if (draft.port === null || !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) {
-    throw new Error('Port must be from 1 to 65535.');
+    throw new Error(t('rules.err.port'));
   }
   return {
     inbound_id: draft.inboundId,

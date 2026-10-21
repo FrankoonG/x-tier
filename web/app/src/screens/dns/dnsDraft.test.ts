@@ -4,6 +4,7 @@ import type { DNSLimits, DNSPolicy } from '../../api/dns.ts';
 import {
   buildDNSPolicy, emptyServer, formatServer, hostProblem, isDNSDraftDirty, newDNSDraft, parseServer, serverProblem, strategyLabel,
 } from './dnsDraft.ts';
+import { translate } from '../../i18n/core.ts';
 
 const limits: DNSLimits = { max_nameservers: 2, max_hosts: 2, max_host_addresses: 2, min_timeout_ms: 10, max_timeout_ms: 10000 };
 
@@ -85,4 +86,12 @@ test('timeout stays inside the daemon limits', () => {
   assert.throws(() => buildDNSPolicy(draft, limits), /10 to 10000/);
   draft.timeoutMs = 2500;
   assert.equal(buildDNSPolicy(draft, limits).timeout_ms, 2500);
+});
+
+test('DNS messages follow the screen language when a translator is passed', () => {
+  const zh = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('zh', key, vars);
+  assert.equal(serverProblem({ protocol: 'udp', address: '0.0.0.0', port: '53' }, zh), '请使用单播地址。');
+  const draft = newDNSDraft(null);
+  draft.timeoutMs = 5;
+  assert.throws(() => buildDNSPolicy(draft, limits, zh), /超时须在 10 到 10000 毫秒之间/);
 });

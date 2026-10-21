@@ -4,14 +4,16 @@ import { resolveHost, type DNSResolveResponse } from '../../api/dns';
 import { describeFailure, type FailureView } from '../../api/errors';
 import { FailureNotice } from '../../components/FailureNotice';
 import { Muted } from '../rules/Facts';
+import { useT, type MessageKey } from '../../i18n';
 
-const RESOLVE_FAILURE: Record<string, string> = {
-  'dns.host_invalid': 'Not a valid host name',
-  'dns.lookup_failed': 'The lookup failed',
-  'config.compile_failed': 'The configured rules do not compile',
+const RESOLVE_FAILURE: Record<string, MessageKey> = {
+  'dns.host_invalid': 'dns.resolve.fail.host',
+  'dns.lookup_failed': 'dns.resolve.fail.lookup',
+  'config.compile_failed': 'dns.resolve.fail.compile',
 };
 
 export function ResolveCard() {
+  const { t } = useT();
   const [host, setHost] = useState('');
   const [result, setResult] = useState<DNSResolveResponse | null>(null);
   const [failure, setFailure] = useState<FailureView | null>(null);
@@ -22,7 +24,7 @@ export function ResolveCard() {
     event.preventDefault();
     const name = host.trim();
     if (!name) {
-      setFormError('Enter a host name.');
+      setFormError(t('dns.resolve.enterHost'));
       return;
     }
     setFormError(null);
@@ -40,27 +42,30 @@ export function ResolveCard() {
 
   return (
     <Card variant="outlined" padding="none">
-      <CardHeader title="Resolve" headingLevel={2} padding="sm" description="Look up a host as rules would." />
+      <CardHeader title={t('dns.resolve.title')} headingLevel={2} padding="sm" description={t('dns.resolve.description')} />
       <CardBody padding="sm">
         <form onSubmit={run} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 'var(--stratum-space-4)' }}>
-            <Input value={host} placeholder="example.com" spellCheck={false} autoComplete="off" fullWidth aria-label="Host to resolve"
+            <Input value={host} placeholder="example.com" spellCheck={false} autoComplete="off" fullWidth aria-label={t('dns.resolve.hostLabel')}
               onChange={(event) => { setHost(event.currentTarget.value); setFormError(null); }} />
-            <Button type="submit" variant="default" loading={running}>Resolve</Button>
+            <Button type="submit" variant="default" loading={running}>{t('dns.resolve.run')}</Button>
           </div>
           {formError && <InlineMessage variant="danger" size="sm">{formError}</InlineMessage>}
-          {failure && <FailureNotice failure={{ ...failure, title: RESOLVE_FAILURE[failure.code] ?? failure.title }} variant="inline" />}
+          {failure && <FailureNotice failure={{ ...failure, title: RESOLVE_FAILURE[failure.code] ? t(RESOLVE_FAILURE[failure.code]!) : failure.title }} variant="inline" />}
           {result && (
             <div role="status" style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
               <Row gap="var(--stratum-space-3)" align="center">
                 <strong style={{ overflowWrap: 'anywhere' }}>{result.host}</strong>
-                <Badge size="xs" variant="neutral">{result.addresses.length} {result.addresses.length === 1 ? 'address' : 'addresses'}</Badge>
+                <Badge size="xs" variant="neutral">{result.addresses.length === 1 ? t('dns.resolve.countOne') : t('dns.resolve.countMany', { count: result.addresses.length })}</Badge>
               </Row>
               {result.addresses.length
                 ? <Row gap="var(--stratum-space-3)">{result.addresses.map((address) => <Code key={address} variant="subtle">{address}</Code>)}</Row>
-                : <Muted>No addresses.</Muted>}
+                : <Muted>{t('dns.resolve.none')}</Muted>}
               <span style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)' }}>
-                Via {result.effective.mode === 'system' ? 'system resolver' : result.effective.nameservers.join(', ')} · revision {result.revision}
+                {t('dns.resolve.via', {
+                  resolver: result.effective.mode === 'system' ? t('dns.resolve.system') : result.effective.nameservers.join(', '),
+                  revision: result.revision,
+                })}
               </span>
             </div>
           )}
