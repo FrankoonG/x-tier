@@ -273,7 +273,7 @@ func TestDomainConnectivityMappingsGoThroughTheOwningDaemon(t *testing.T) {
 
 	// A profile that still owns a lease cannot be removed.
 	profileRemove := controlapi.DomainIDMutationRequest{DomainMutationRequest: domainMutationRequest(0, "e1000000000000000000000000000006"), ID: "seeded"}
-	if status, body := requestDomain(t, server, http.MethodDelete, controlapi.DomainConnectivityPath, profileRemove); status != http.StatusUnprocessableEntity || !bytes.Contains(body, []byte("config.connectivity_profile_in_use")) {
+	if status, body := requestDomain(t, server, http.MethodDelete, controlapi.DomainConnectivityPath, profileRemove); status != http.StatusConflict || !bytes.Contains(body, []byte("config.connectivity_profile_in_use")) {
 		t.Fatalf("in-use profile removal=%d %s", status, body)
 	}
 	if read, _ := configstore.Load(path); len(read.Connectivity) != 1 {

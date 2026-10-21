@@ -119,7 +119,7 @@ func TestDomainGeodataListUnbindAndReferences(t *testing.T) {
 	// A referenced name cannot be unbound; an unknown one is reported as such.
 	unbind := controlapi.GeodataUnbindRequest{DomainMutationRequest: domainMutationRequest(0, "94000000000000000000000000000001"), Name: "sites.dat"}
 	status, body = requestStoreDomain(t, server, store, http.MethodDelete, controlapi.DomainGeodataPath, unbind)
-	expectDomainError(t, "unbind in use", status, body, http.StatusUnprocessableEntity, "config.geodata_in_use")
+	expectDomainError(t, "unbind in use", status, body, http.StatusConflict, "config.geodata_in_use")
 	unknown := controlapi.GeodataUnbindRequest{DomainMutationRequest: domainMutationRequest(0, "94000000000000000000000000000002"), Name: "absent.dat"}
 	status, body = requestStoreDomain(t, server, store, http.MethodDelete, controlapi.DomainGeodataPath, unknown)
 	expectDomainError(t, "unbind unknown", status, body, http.StatusNotFound, "config.geodata_unknown")
@@ -131,7 +131,7 @@ func TestDomainGeodataListUnbindAndReferences(t *testing.T) {
 	}
 	unbind.Revision, unbind.RequestID = 1, "94000000000000000000000000000004"
 	status, body = requestStoreDomain(t, server, store, http.MethodDelete, controlapi.DomainGeodataPath, unbind)
-	expectDomainError(t, "unbind disabled reference", status, body, http.StatusUnprocessableEntity, "config.geodata_in_use")
+	expectDomainError(t, "unbind disabled reference", status, body, http.StatusConflict, "config.geodata_in_use")
 	remove := controlapi.DomainIDMutationRequest{DomainMutationRequest: domainMutationRequest(1, "94000000000000000000000000000005"), ID: "geo-block"}
 	if status, body := requestStoreDomain(t, server, store, http.MethodDelete, controlapi.DomainRulesPath, remove); status != http.StatusOK {
 		t.Fatalf("remove rule=%d %s", status, body)

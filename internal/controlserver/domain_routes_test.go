@@ -114,7 +114,7 @@ func TestDomainRouteIntentsCRUDBindingAndExplain(t *testing.T) {
 	// A bound intent cannot be removed; disabling it disables its inbounds.
 	remove := controlapi.DomainIDMutationRequest{DomainMutationRequest: domainMutationRequest(2, "95000000000000000000000000000009"), ID: "office"}
 	status, body = requestDomain(t, server, http.MethodDelete, controlapi.DomainRouteIntentsPath, remove)
-	expectDomainError(t, "remove in use", status, body, http.StatusUnprocessableEntity, "config.route_intent_in_use")
+	expectDomainError(t, "remove in use", status, body, http.StatusConflict, "config.route_intent_in_use")
 	disable := controlapi.DomainStateRequest{DomainMutationRequest: domainMutationRequest(2, "9500000000000000000000000000000a"), ID: "office"}
 	if status, body := requestDomain(t, server, http.MethodPatch, controlapi.DomainRouteIntentStatePath, disable); status != http.StatusOK {
 		t.Fatalf("disable=%d %s", status, body)
