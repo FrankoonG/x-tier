@@ -32,6 +32,7 @@
  * ======================================================================== */
 import { useRef, useState } from 'react';
 import {
+  CopyButton,
   Badge,
   Banner,
   Button,
@@ -482,7 +483,13 @@ export function Identity() {
                     label: 'Node ID',
                     /* The local node ID is canonically derived and validated, so
                      * it earns the `Identifier` affordance a peer's does not. */
-                    value: identity?.node_id ? <NodeId value={identity.node_id} /> : null,
+                    value: identity?.node_id ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-3)' }}>
+                        <NodeId value={identity.node_id} />
+                        {/* Peers are added by node ID, so the full value must be one click away. */}
+                        <CopyButton value={identity.node_id} size="xs" variant="ghost" aria-label="Copy node ID" />
+                      </span>
+                    ) : null,
                     note: 'Derived from the seed, and validated against the identity package.',
                   },
                   {
