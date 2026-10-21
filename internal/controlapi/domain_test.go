@@ -90,4 +90,27 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/users/reset-traffic",
 	"POST /v1/domain/users/runtime",
 	"POST /v1/domain/users/kick",
+	// Routing rules
+	"GET /v1/domain/rules",
+	"PUT /v1/domain/rules",
+	"DELETE /v1/domain/rules",
+	"PATCH /v1/domain/rules/state",
+	"POST /v1/domain/rules/preview",
+	// DNS
+	"GET /v1/domain/dns",
+	"PUT /v1/domain/dns",
+	"POST /v1/domain/dns/resolve",
+	// Geodata
+	"GET /v1/domain/geodata",
+	"DELETE /v1/domain/geodata",
+	// Route intents
+	"GET /v1/domain/routes",
+	"PUT /v1/domain/routes",
+	"DELETE /v1/domain/routes",
+	"PATCH /v1/domain/routes/state",
+	"POST /v1/domain/routes/explain",
+	"PUT /v1/domain/routes/binding",
+	"DELETE /v1/domain/routes/binding",
+	// Flows
+	"POST /v1/domain/flows",
 }
