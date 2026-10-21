@@ -378,7 +378,7 @@ export function Paths() {
     <Screen
       header={
         <PageHeader
-          title={t('paths.title')}
+          title={t('nav.paths')}
           description={t('paths.description')}
           meta={
             <Badge variant="neutral" size="sm">

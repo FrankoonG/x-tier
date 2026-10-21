@@ -1146,7 +1146,7 @@ export const en = {
   'peers.form.vlessAssigned': 'VLESS; assigned to {owner}',
   'peers.form.currentNotRead': '{id} (profiles not read)',
   'peers.form.currentIncompatible': '{id} ({kind}; incompatible)',
-  'peers.form.currentUndefined': '{id} (undefined)',
+  'peers.form.currentUndefined': '{id} (not defined)',
   'peers.form.currentHelp': 'Current value; select a VLESS profile before applying',
   'peers.form.addNamed': 'Add peer {name}',
   'peers.form.updateRevokeNamed': 'Update {name} and revoke its egress grant',
