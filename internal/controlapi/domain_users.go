@@ -1,0 +1,61 @@
+package controlapi
+
+import "net/http"
+
+const (
+	DomainUsersPath       = "/v1/domain/users"
+	DomainUserStatePath   = "/v1/domain/users/state"
+	DomainUserResetPath   = "/v1/domain/users/reset-traffic"
+	DomainUserRuntimePath = "/v1/domain/users/runtime"
+	DomainUserKickPath    = "/v1/domain/users/kick"
+)
+
+func init() {
+	registerDomainRoutes(
+		DomainRoute{Path: DomainUsersPath, Method: http.MethodGet},
+		DomainRoute{Path: DomainUsersPath, Method: http.MethodPut, Mutating: true},
+		DomainRoute{Path: DomainUsersPath, Method: http.MethodDelete, Mutating: true},
+		DomainRoute{Path: DomainUserStatePath, Method: http.MethodPatch, Mutating: true},
+		DomainRoute{Path: DomainUserResetPath, Method: http.MethodPost, Mutating: true},
+		DomainRoute{Path: DomainUserRuntimePath, Method: http.MethodPost},
+		DomainRoute{Path: DomainUserKickPath, Method: http.MethodPost, Mutating: true},
+	)
+}
+
+// UserCredentialInput is write-only. An empty Secret keeps the saved secret
+// when the protocol, kind and method are unchanged; it never reveals it.
+type UserCredentialInput struct {
+	Enabled bool   `json:"enabled"`
+	Kind    string `json:"kind"`
+	Secret  string `json:"secret,omitempty"`
+	Method  string `json:"method,omitempty"`
+}
+
+type UserInput struct {
+	ID                     string                         `json:"id"`
+	Username               string                         `json:"username"`
+	Enabled                bool                           `json:"enabled"`
+	Comment                string                         `json:"comment,omitempty"`
+	ExpiresAt              uint64                         `json:"expires_at,omitempty"`
+	TrafficLimitBytes      uint64                         `json:"traffic_limit_bytes,omitempty"`
+	UploadBytesPerSecond   uint64                         `json:"upload_bytes_per_second,omitempty"`
+	DownloadBytesPerSecond uint64                         `json:"download_bytes_per_second,omitempty"`
+	MaxSessions            uint32                         `json:"max_sessions,omitempty"`
+	InboundIDs             []string                       `json:"inbound_ids"`
+	RouteIntentID          string                         `json:"route_intent_id,omitempty"`
+	Credentials            map[string]UserCredentialInput `json:"credentials"`
+}
+
+// UserPutRequest creates (Create=true) or replaces an existing user. The two
+// are distinct so a stale editor can never silently create or overwrite.
+type UserPutRequest struct {
+	DomainMutationRequest
+	Create bool      `json:"create"`
+	User   UserInput `json:"user"`
+}
+
+type UserKickRequest struct {
+	DomainMutationRequest
+	ID        string `json:"id"`
+	SessionID string `json:"session_id,omitempty"`
+}

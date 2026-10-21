@@ -170,6 +170,8 @@ type InboundCreateRequest struct {
 	Listen        string              `json:"listen,omitempty"`
 	CertificateID string              `json:"certificate_id,omitempty"`
 	ExitPeer      string              `json:"exit_peer,omitempty"`
+	RouteIntentID string              `json:"route_intent_id,omitempty"`
+	ManagedUsers  bool                `json:"managed_users,omitempty"`
 	Native        *NativeInboundInput `json:"native,omitempty"`
 }
 type InboundUpdateRequest struct {
@@ -181,6 +183,8 @@ type InboundUpdateRequest struct {
 	Listen        *string             `json:"listen,omitempty"`
 	CertificateID *string             `json:"certificate_id,omitempty"`
 	ExitPeer      *string             `json:"exit_peer,omitempty"`
+	RouteIntentID *string             `json:"route_intent_id,omitempty"`
+	ManagedUsers  *bool               `json:"managed_users,omitempty"`
 	Native        *NativeInboundInput `json:"native,omitempty"`
 }
 type InboundRemoveRequest struct {

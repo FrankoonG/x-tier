@@ -7,8 +7,19 @@ import (
 
 func TestDomainRouteSetIsClosedAndVersioned(t *testing.T) {
 	routes := DomainRoutes()
-	if len(routes) != 28 {
-		t.Fatalf("domain route count=%d, want 28", len(routes))
+	// The browser-reachable surface is an explicit, reviewed list: adding a
+	// route must also add it here.
+	want := map[string]bool{}
+	for _, key := range expectedDomainRoutes {
+		want[key] = true
+	}
+	if len(routes) != len(want) {
+		t.Fatalf("domain route count=%d, want %d", len(routes), len(want))
+	}
+	for _, route := range routes {
+		if !want[route.Method+" "+route.Path] {
+			t.Fatalf("unreviewed domain route %s %s", route.Method, route.Path)
+		}
 	}
 	seen := make(map[string]bool)
 	for _, route := range routes {
@@ -40,4 +51,43 @@ func TestDomainRouteSetIsClosedAndVersioned(t *testing.T) {
 			t.Fatalf("node egress grant route %s = %+v found=%t", method, route, ok)
 		}
 	}
+}
+
+var expectedDomainRoutes = []string{
+	"GET /v1/domain/local",
+	"GET /v1/domain/identity",
+	"POST /v1/domain/identity/init",
+	"PATCH /v1/domain/identity",
+	"GET /v1/domain/settings",
+	"PATCH /v1/domain/settings",
+	"GET /v1/domain/peers",
+	"POST /v1/domain/peers",
+	"PATCH /v1/domain/peers",
+	"DELETE /v1/domain/peers",
+	"PATCH /v1/domain/peers/state",
+	"GET /v1/domain/node-egress-grants",
+	"PUT /v1/domain/node-egress-grants",
+	"DELETE /v1/domain/node-egress-grants",
+	"GET /v1/domain/inbounds",
+	"PUT /v1/domain/inbounds",
+	"POST /v1/domain/inbounds",
+	"PATCH /v1/domain/inbounds",
+	"DELETE /v1/domain/inbounds",
+	"GET /v1/domain/inbound-protocols",
+	"PATCH /v1/domain/inbounds/state",
+	"GET /v1/domain/xray-profiles",
+	"PUT /v1/domain/xray-profiles",
+	"DELETE /v1/domain/xray-profiles",
+	"POST /v1/domain/xray-profiles/validate",
+	"POST /v1/domain/paths/compile",
+	"POST /v1/domain/runtime/reload",
+	"POST /v1/domain/config/restore-last-good",
+	// Users
+	"GET /v1/domain/users",
+	"PUT /v1/domain/users",
+	"DELETE /v1/domain/users",
+	"PATCH /v1/domain/users/state",
+	"POST /v1/domain/users/reset-traffic",
+	"POST /v1/domain/users/runtime",
+	"POST /v1/domain/users/kick",
 }

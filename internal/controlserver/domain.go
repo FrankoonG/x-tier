@@ -121,6 +121,10 @@ func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if action, ok := registeredDomainActions[domainRouteKey(r.Method, r.URL.Path)]; ok {
+		action(s, w, r)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet:
 		s.handleDomainRead(w, r)
@@ -212,8 +216,16 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 		profiles := domainProfileViews(cfg.XrayProfiles)
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "xray_profiles": profiles}
 	default:
-		writeDomainResult(w, domainErrorResult(domainFailure{code: "domain.not_found", err: fmt.Errorf("resource is not available")}, http.StatusNotFound))
-		return
+		read, ok := registeredDomainReads[r.URL.Path]
+		if !ok {
+			writeDomainResult(w, domainErrorResult(domainFailure{code: "domain.not_found", err: fmt.Errorf("resource is not available")}, http.StatusNotFound))
+			return
+		}
+		payload, err = read(s, cfg)
+		if err != nil {
+			writeDomainResult(w, domainErrorResult(err, 0))
+			return
+		}
 	}
 	writeDomainResult(w, domainJSONResult(http.StatusOK, payload))
 }
@@ -473,7 +485,12 @@ func (s *Server) handleDomainMutation(w http.ResponseWriter, r *http.Request) {
 		meta = request.DomainMutationRequest
 		mutation = profileRemoveMutation(request)
 	default:
-		err = domainFailure{code: "domain.not_found", err: fmt.Errorf("mutation is not available")}
+		decoder, ok := registeredDomainMutations[domainRouteKey(r.Method, r.URL.Path)]
+		if !ok {
+			err = domainFailure{code: "domain.not_found", err: fmt.Errorf("mutation is not available")}
+			break
+		}
+		meta, raw, mutation, err = decoder(s, r.Body)
 	}
 	if err != nil {
 		writeDomainResult(w, domainMutationErrorResult(err, http.StatusBadRequest, false, nil))

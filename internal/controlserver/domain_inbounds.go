@@ -28,7 +28,7 @@ func inboundCreateMutation(request controlapi.InboundCreateRequest) domainMutati
 		if _, _, exists := configstore.FindInbound(cfg.NodeInbound, request.ID); exists {
 			return nil, domainFailure{code: "config.inbound_duplicate", err: errors.New("the inbound ID already exists")}
 		}
-		in := configstore.InboundConfig{ID: request.ID, Name: request.Name, Protocol: request.Protocol, Purpose: request.Purpose, Listen: request.Listen, CertificateID: request.CertificateID, ExitPeer: request.ExitPeer, Native: nativeInboundInput(request.Native), Enabled: true}
+		in := configstore.InboundConfig{ID: request.ID, Name: request.Name, Protocol: request.Protocol, Purpose: request.Purpose, Listen: request.Listen, CertificateID: request.CertificateID, ExitPeer: request.ExitPeer, RouteIntentID: request.RouteIntentID, ManagedUsers: request.ManagedUsers, Native: nativeInboundInput(request.Native), Enabled: true}
 		cfg.NodeInbound = append(cfg.NodeInbound, in)
 		return map[string]any{"inbound": configstore.PublicInboundView(in)}, nil
 	}
@@ -40,10 +40,13 @@ func inboundUpdateMutation(request controlapi.InboundUpdateRequest) domainMutati
 		if !exists {
 			return nil, domainFailure{code: "config.inbound_unknown", err: errors.New("the inbound does not exist")}
 		}
-		patch := configstore.InboundPatch{Name: request.Name, Protocol: request.Protocol, Purpose: request.Purpose, Listen: request.Listen, CertificateID: request.CertificateID, ExitPeer: request.ExitPeer, Native: nativeInboundInput(request.Native)}
+		patch := configstore.InboundPatch{Name: request.Name, Protocol: request.Protocol, Purpose: request.Purpose, Listen: request.Listen, CertificateID: request.CertificateID, ExitPeer: request.ExitPeer, RouteIntentID: request.RouteIntentID, Native: nativeInboundInput(request.Native)}
 		in, err := configstore.PatchInbound(in, patch)
 		if err != nil {
 			return nil, err
+		}
+		if request.ManagedUsers != nil {
+			in.ManagedUsers = *request.ManagedUsers
 		}
 		cfg.NodeInbound[index] = in
 		return map[string]any{"inbound": configstore.PublicInboundView(in)}, nil
