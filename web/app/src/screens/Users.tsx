@@ -12,6 +12,7 @@ import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { UserEditor } from './users/UserEditor';
+import { UserShare } from './users/UserShare';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 
 interface Editing {
@@ -34,6 +35,7 @@ export function Users() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [live, setLive] = useState(false);
+  const [sharing, setSharing] = useState<PublicUser | null>(null);
   const users = read.data?.users ?? null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
   const editorCurrent = current && editing?.revision === read.data?.revision
@@ -153,6 +155,7 @@ export function Users() {
     { key: 'actions', header: '', headerLabel: 'User actions', width: 58, align: 'end', cell: (user) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={`Actions for ${label(user)}`} />}>
         <MenuItem disabled={!current} onSelect={() => openEditor(user)}>Edit user</MenuItem>
+        <MenuItem disabled={!user.enabled || !user.inbound_ids.length} onSelect={() => setSharing(user)}>Share link</MenuItem>
         <MenuItem disabled={!current} onSelect={() => reviewReset(user)}>Reset traffic</MenuItem>
         <MenuItem disabled={!runtimeAvailable || !(usage.get(user.id)?.active_sessions)} onSelect={() => reviewKick(user)}>Disconnect sessions</MenuItem>
         <MenuSeparator />
@@ -250,6 +253,10 @@ export function Users() {
           <UserEditor existing={editing.existing} draft={editing.draft} catalog={read.data}
             onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }} />
         </form>}
+      </Drawer>
+      <Drawer open={sharing !== null} onOpenChange={(open) => !open && setSharing(null)} side="right" size="md"
+        title={sharing ? `Share ${label(sharing)}` : 'Share'}>
+        {sharing && read.data && <UserShare key={sharing.id} user={sharing} inbounds={read.data.managed_inbounds} />}
       </Drawer>
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();

@@ -116,3 +116,40 @@ func TestDomainUsersCRUDKeepsSecretsWriteOnly(t *testing.T) {
 	}
 	assertDomainNeverEnteredCLI(t, server)
 }
+
+func TestDomainUserShareRevealsOnlyOnExplicitRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	server := startTestServer(t, path)
+	inbound := controlapi.InboundCreateRequest{
+		DomainMutationRequest: domainMutationRequest(0, "92000000000000000000000000000001"),
+		ID:                    "socks-users", Protocol: "socks", Purpose: "user", Listen: "127.0.0.1:19012", ManagedUsers: true,
+		Native: &controlapi.NativeInboundInput{Settings: json.RawMessage(`{"auth":"password","udp":false}`)},
+	}
+	if status, body := requestDomain(t, server, http.MethodPost, controlapi.DomainInboundsPath, inbound); status != http.StatusOK {
+		t.Fatalf("inbound=%d %s", status, body)
+	}
+	secret := "share-secret-value-1"
+	put := controlapi.UserPutRequest{DomainMutationRequest: domainMutationRequest(1, "92000000000000000000000000000002"), Create: true, User: controlapi.UserInput{
+		ID: "carol", Username: "carol", Enabled: true, InboundIDs: []string{"socks-users"},
+		Credentials: map[string]controlapi.UserCredentialInput{"socks": {Enabled: true, Kind: "password", Secret: secret}},
+	}}
+	if status, body := requestDomain(t, server, http.MethodPut, controlapi.DomainUsersPath, put); status != http.StatusOK {
+		t.Fatalf("user=%d %s", status, body)
+	}
+	share := controlapi.UserShareRequest{APIVersion: controlapi.DomainAPIVersion, ID: "carol", InboundID: "socks-users", Host: "proxy.example", Port: 19012, Format: "url"}
+	status, body := requestDomain(t, server, http.MethodPost, controlapi.DomainUserSharePath, share)
+	if status != http.StatusOK || !bytes.Contains(body, []byte(secret)) || !bytes.Contains(body, []byte("proxy.example")) {
+		t.Fatalf("share=%d %s", status, body)
+	}
+	share.InboundID = "missing"
+	if status, body := requestDomain(t, server, http.MethodPost, controlapi.DomainUserSharePath, share); status != http.StatusConflict || bytes.Contains(body, []byte(secret)) {
+		t.Fatalf("share of unassigned inbound=%d %s", status, body)
+	}
+	share.InboundID, share.Port = "socks-users", 0
+	if status, _ := requestDomain(t, server, http.MethodPost, controlapi.DomainUserSharePath, share); status != http.StatusBadRequest {
+		t.Fatalf("share without port=%d", status)
+	}
+}

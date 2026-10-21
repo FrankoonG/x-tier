@@ -11,6 +11,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/cli"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
+	"github.com/FrankoonG/x-tier/internal/userlinks"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
@@ -46,6 +47,48 @@ func init() {
 	})
 	registerDomainAction(http.MethodPost, controlapi.DomainUserRuntimePath, (*Server).handleUserRuntime)
 	registerDomainAction(http.MethodPost, controlapi.DomainUserKickPath, (*Server).handleUserKick)
+	registerDomainAction(http.MethodPost, controlapi.DomainUserSharePath, (*Server).handleUserShare)
+}
+
+// handleUserShare returns a client link carrying the user's credential. The
+// operator asked for it explicitly; it changes nothing and is not cached.
+func (s *Server) handleUserShare(w http.ResponseWriter, r *http.Request) {
+	var request controlapi.UserShareRequest
+	if _, err := decodeDomainBody(r.Body, &request); err != nil {
+		writeDomainResult(w, domainErrorResult(err, http.StatusBadRequest))
+		return
+	}
+	if err := validateDomainVersion(request.APIVersion); err != nil {
+		writeDomainResult(w, domainErrorResult(err, http.StatusBadRequest))
+		return
+	}
+	format := userlinks.Format(request.Format)
+	if request.ID == "" || request.InboundID == "" || request.Host == "" || request.Port == 0 || (format != userlinks.URL && format != userlinks.ClientJSON) {
+		writeDomainResult(w, domainErrorResult(domainFailure{code: "user.share_arguments", err: errors.New("user, inbound, host, port and format are required")}, http.StatusBadRequest))
+		return
+	}
+	cfg, err := s.loadDomainConfig()
+	if err != nil {
+		writeDomainResult(w, domainErrorResult(err, 0))
+		return
+	}
+	endpoint := userlinks.Endpoint{Host: request.Host, Port: request.Port, Name: request.Name, ServerName: request.ServerName, Fingerprint: request.Fingerprint, RealityPublicKey: request.RealityPublicKey, RealityShortID: request.RealityShortID}
+	payload, err := userlinks.Export(cfg, request.ID, request.InboundID, endpoint, format)
+	if err != nil {
+		code, status := "user.share_invalid", http.StatusBadRequest
+		switch {
+		case errors.Is(err, userlinks.ErrUnavailable):
+			code, status = "user.share_unavailable", http.StatusConflict
+		case errors.Is(err, userlinks.ErrUnsupported):
+			code, status = "user.share_unsupported", http.StatusUnprocessableEntity
+		}
+		writeDomainResult(w, domainErrorResult(domainFailure{code: code, err: errors.New("share link not available")}, status))
+		return
+	}
+	defer clear(payload)
+	s.domainExecutions.Add(1)
+	w.Header().Set("Cache-Control", "no-store")
+	writeDomainResult(w, domainJSONResult(http.StatusOK, map[string]any{"ok": true, "revision": cfg.Revision, "format": request.Format, "share": string(payload)}))
 }
 
 type domainManagedInbound struct {

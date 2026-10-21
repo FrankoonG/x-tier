@@ -8,6 +8,7 @@ const (
 	DomainUserResetPath   = "/v1/domain/users/reset-traffic"
 	DomainUserRuntimePath = "/v1/domain/users/runtime"
 	DomainUserKickPath    = "/v1/domain/users/kick"
+	DomainUserSharePath   = "/v1/domain/users/share"
 )
 
 func init() {
@@ -19,6 +20,7 @@ func init() {
 		DomainRoute{Path: DomainUserResetPath, Method: http.MethodPost, Mutating: true},
 		DomainRoute{Path: DomainUserRuntimePath, Method: http.MethodPost},
 		DomainRoute{Path: DomainUserKickPath, Method: http.MethodPost, Mutating: true},
+		DomainRoute{Path: DomainUserSharePath, Method: http.MethodPost},
 	)
 }
 
@@ -58,4 +60,20 @@ type UserKickRequest struct {
 	DomainMutationRequest
 	ID        string `json:"id"`
 	SessionID string `json:"session_id,omitempty"`
+}
+
+// UserShareRequest asks for a client link that carries the user's secret.
+// It is an explicit, non-mutating reveal for an authenticated operator.
+type UserShareRequest struct {
+	APIVersion       int    `json:"api_version"`
+	ID               string `json:"id"`
+	InboundID        string `json:"inbound_id"`
+	Host             string `json:"host"`
+	Port             uint16 `json:"port"`
+	Format           string `json:"format"`
+	Name             string `json:"name,omitempty"`
+	ServerName       string `json:"server_name,omitempty"`
+	Fingerprint      string `json:"fingerprint,omitempty"`
+	RealityPublicKey string `json:"reality_public_key,omitempty"`
+	RealityShortID   string `json:"reality_short_id,omitempty"`
 }

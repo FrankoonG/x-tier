@@ -7,6 +7,7 @@ const ROUTES = {
   reset: '/v1/domain/users/reset-traffic',
   runtime: '/v1/domain/users/runtime',
   kick: '/v1/domain/users/kick',
+  share: '/v1/domain/users/share',
 } as const;
 
 registerRuntimeActionPath(ROUTES.kick);
@@ -140,6 +141,21 @@ export function getUsers(): Promise<UsersResponse> {
 /** Usage and sessions from the running daemon. An empty ID reads every user. */
 export function getUserRuntime(id = ''): Promise<UserRuntimeResponse> {
   return postDomainRead<UserRuntimeResponse>(ROUTES.runtime, { id });
+}
+
+export interface UserShareInput {
+  id: string;
+  inbound_id: string;
+  host: string;
+  port: number;
+  format: 'url' | 'client-json';
+  name?: string;
+  server_name?: string;
+}
+
+/** Reveals a client link carrying the user's credential. Not cached, not journaled in full. */
+export function getUserShare(input: UserShareInput): Promise<{ ok: true; format: string; share: string }> {
+  return postDomainRead(ROUTES.share, { ...input });
 }
 
 export const userMutations = {
