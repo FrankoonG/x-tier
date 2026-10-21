@@ -679,7 +679,31 @@ test('an incomplete daemon status is rejected at the API boundary', async () => 
         && !error.outcomeUnknown
         && error.message.startsWith('control.response_invalid'),
     );
-    assert.equal(getJournal()[0]?.outcome, 'unreachable');
+    // The daemon answered; a malformed answer is a failure, not unreachability.
+    assert.equal(getJournal()[0]?.outcome, 'failed');
+    assert.equal(getJournal()[0]?.errorCode, 'control.response_invalid');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('reported rendr capabilities are facts, not a whitelist', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    clearJournal();
+    resetControlSession();
+    const status = validDaemonStatus();
+    Object.assign(status.rendr as Record<string, unknown>, {
+      packet_supported: true,
+      packet_max_payload: 32767,
+      stream_carrier: 'tcp',
+      endpoint_owned: true,
+      reserved_accepted_sessions: 0,
+      pending_cleanup_tasks: 0,
+    });
+    globalThis.fetch = async () => Response.json(status);
+    const read = await getDaemonStatus();
+    assert.equal((read.rendr as unknown as Record<string, unknown>).packet_supported, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -691,7 +715,9 @@ test('illegal daemon status values are rejected before screens consume them', as
     (status) => { (status.reconcile as Record<string, unknown>).state = 'bogus'; },
     (status) => { (status.reconcile as Record<string, unknown>).configuration_published = false; },
     (status) => { (status.idempotency as Record<string, unknown>).restart_persistent = true; },
-    (status) => { (status.rendr as Record<string, unknown>).endpoint_owned = true; },
+    (status) => { (status.rendr as Record<string, unknown>).endpoint_owned = 'yes'; },
+    (status) => { (status.rendr as Record<string, unknown>).packet_max_payload = -1; },
+    (status) => { Object.assign(status.rendr as Record<string, unknown>, { packet_supported: false, packet_max_payload: 1200 }); },
     (status) => { (status.xray as Record<string, unknown>).inbounds = [{ tag: 'user/socks', state: 'bogus' }]; },
     (status) => { delete (status.xray as Record<string, unknown>).egress_authorization_revision; },
     (status) => { (status.xray as Record<string, unknown>).egress_authorization_revision = -1; },

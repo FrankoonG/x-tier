@@ -1057,16 +1057,20 @@ function validateDaemonStatus(value: Record<string, unknown>): void {
     'accepted_flow_ids',
     'total_client_sessions',
     'total_accepted_sessions',
+    'reserved_accepted_sessions',
+    'pending_cleanup_tasks',
+    'packet_max_payload',
   ]) {
     optionalInteger(rendr, key);
   }
   if (instanceID && rendrState !== 'running') {
     throw new Error('daemon status rendr instance is invalid');
   }
-  if (rendrState !== 'unavailable' && (rendr.stream_factory !== 'xray-stream'
-    || rendr.stream_carrier !== 'unknown' || rendr.mobility_mode !== 'redial_attach'
-    || rendr.endpoint_owned !== false || rendr.packet_supported !== false)) {
-    throw new Error('daemon status rendr capability is invalid');
+  // Capabilities are reported facts, not a whitelist: a daemon that gains a
+  // carrier or packet support must still be readable. Only their shape is checked
+  // (above); a packet limit without packet support would be contradictory.
+  if (rendr.packet_supported === false && rendr.packet_max_payload !== undefined && rendr.packet_max_payload !== 0) {
+    throw new Error('daemon status rendr packet capability is contradictory');
   }
 
   const xray = recordField(value, 'xray');
@@ -1286,7 +1290,11 @@ async function executeJournaled<T>(entry: JournalEntry, call: DomainCall, starte
       }, startedAt);
     } else if (safeError instanceof TransportFailure) {
       closeJournal(entry, {
-        outcome: safeError.outcomeUnknown ? 'unknown' : 'unreachable',
+        // A malformed answer still proves the daemon answered; only a missing
+        // answer is "unreachable".
+        outcome: safeError.outcomeUnknown
+          ? 'unknown'
+          : safeError.message.startsWith('control.response_invalid') ? 'failed' : 'unreachable',
         errorCode: safeError.message.startsWith('control.response_invalid')
           ? 'control.response_invalid'
           : 'control.unreachable',

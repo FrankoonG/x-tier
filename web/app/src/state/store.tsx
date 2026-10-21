@@ -155,7 +155,11 @@ export function ControlProvider({ children }: { children: ReactNode }) {
 
     const describe = (err: unknown): string => {
       if (err instanceof CommandFailure) return err.code;
-      if (err instanceof TransportFailure) return 'control.unreachable';
+      if (err instanceof TransportFailure) {
+        // The daemon answered but the answer did not validate: a version or
+        // contract mismatch, not an absent daemon.
+        return err.message.startsWith('control.response_invalid') ? 'control.response_invalid' : 'control.unreachable';
+      }
       return 'control.unknown_error';
     };
 

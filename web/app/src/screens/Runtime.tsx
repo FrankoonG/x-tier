@@ -126,10 +126,12 @@ export function Runtime() {
       {daemonError && (
         <ErrorState
           headingLevel={2}
-          title="The daemon did not answer"
-          description={
-            'Unable to read runtime status. Check the connection and try again.'
-          }
+          title={daemonError === 'control.response_invalid'
+            ? 'The daemon status could not be read'
+            : 'The daemon did not answer'}
+          description={daemonError === 'control.response_invalid'
+            ? 'The daemon answered, but its status did not match what this panel understands.'
+            : 'Unable to read runtime status. Check the connection and try again.'}
           onRetry={() => void refresh()}
           retrying={loading}
           labelRetry="Try again"

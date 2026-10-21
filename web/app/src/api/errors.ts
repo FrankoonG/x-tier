@@ -1059,6 +1059,15 @@ const CATALOGUE: Record<string, ErrorAdvice> = {
     severity: 'danger',
     blocked: false,
   },
+  'control.response_invalid': {
+    title: 'The daemon answered in an unexpected form',
+    guidance:
+      'The daemon is reachable, but its answer did not match what this panel '
+      + 'understands. The panel and daemon are probably different versions. '
+      + 'Diagnostics shows the exact field that was rejected.',
+    severity: 'warning',
+    blocked: false,
+  },
   'control.http_status': {
     title: 'The control plane refused the request',
     guidance:
