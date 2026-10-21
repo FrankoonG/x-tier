@@ -1,5 +1,6 @@
 import { forwardRef, useId, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Meter.css';
 
 /** Which band the current value falls into, after the threshold rules. */
@@ -39,11 +40,6 @@ export interface MeterProps extends Omit<HTMLAttributes<HTMLDivElement>, 'childr
    */
   labelLevel?: Partial<Record<MeterLevel, string>>;
 }
-
-const DEFAULT_LEVEL_LABELS: Partial<Record<MeterLevel, string>> = {
-  suboptimal: 'above threshold',
-  poor: 'critical',
-};
 
 function clamp(value: number, min: number, max: number): number {
   if (Number.isNaN(value)) return min;
@@ -118,8 +114,9 @@ export function meterLevel(
  * - `aria-valuetext` gets the formatted string; `aria-valuenow` gets the raw
  *   number. A raw "83" announced with no unit is not information.
  */
-export const Meter = forwardRef<HTMLDivElement, MeterProps>(function Meter(
-  {
+export const Meter = forwardRef<HTMLDivElement, MeterProps>(function Meter(props, ref) {
+  const strings = useStratumStrings().meter;
+  const {
     value,
     min = 0,
     max = 100,
@@ -133,15 +130,13 @@ export const Meter = forwardRef<HTMLDivElement, MeterProps>(function Meter(
     formatValue = defaultFormat,
     valueText,
     showThresholds = true,
-    labelLevel = DEFAULT_LEVEL_LABELS,
+    labelLevel = { suboptimal: strings.suboptimal, poor: strings.poor },
     className,
     'aria-label': ariaLabelAttr,
     'aria-labelledby': ariaLabelledBy,
     'aria-describedby': ariaDescribedBy,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const reactId = useId();
   const labelId = `${reactId}-label`;
 

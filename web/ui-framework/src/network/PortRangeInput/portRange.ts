@@ -1,8 +1,10 @@
 /* ---------------------------------------------------------------------------
  * Port list parsing, normalisation and merging.
  *
- * Pure functions, zero imports. Reusable for firewall-rule diffing, config
- * export and table filtering, not only for the input in this folder.
+ * Pure functions, zero imports. `parsePortList` takes its messages as an
+ * optional last argument (English by default) so a caller can supply another
+ * language. Reusable for firewall-rule diffing, config export and table
+ * filtering, not only for the input in this folder.
  *
  * THE GRAMMAR
  * -----------
@@ -29,6 +31,41 @@
  * compare two rules for equality without reasoning about how they were typed.
  * ------------------------------------------------------------------------- */
 
+/**
+ * Parser messages: `StratumStrings['portList']`. Defined here, not with the
+ * other built-in strings, so this module keeps zero imports.
+ */
+export interface PortListMessages {
+  tooMany: (max: number, found: number) => string;
+  notPort: (item: string) => string;
+  zeroInList: string;
+  portOutside: (port: number, min: number, max: number) => string;
+  extraDash: (item: string) => string;
+  dashSides: (item: string) => string;
+  notRange: (item: string) => string;
+  zeroInRange: string;
+  rangeOutside: (item: string, min: number, max: number) => string;
+  inverted: (item: string, fixed: string) => string;
+  duplicate: (range: string) => string;
+  overlap: (range: string, other: string) => string;
+}
+
+/** English messages; the default for `parsePortList`'s `strings` argument. */
+export const PORT_LIST_MESSAGES: PortListMessages = {
+  tooMany: (max, found) => `At most ${max} entries are allowed; found ${found}.`,
+  notPort: (item) => `"${item}" is not a port number.`,
+  zeroInList: 'Port 0 means "any free port" and cannot appear in a list.',
+  portOutside: (port, min, max) => `Port ${port} is outside ${min}-${max}.`,
+  extraDash: (item) => `"${item}" has more than one "-".`,
+  dashSides: (item) => `"${item}" needs a port on both sides of the "-".`,
+  notRange: (item) => `"${item}" is not a range of port numbers.`,
+  zeroInRange: 'Port 0 means "any free port" and cannot appear in a range.',
+  rangeOutside: (item, min, max) => `"${item}" is outside ${min}-${max}.`,
+  inverted: (item, fixed) => `"${item}" runs backwards; write ${fixed}.`,
+  duplicate: (range) => `${range} appears more than once.`,
+  overlap: (range, other) => `${range} overlaps ${other}.`,
+};
+
 /** An inclusive range. A single port is a range where `start === end`. */
 export interface PortRange {
   start: number;
@@ -51,7 +88,10 @@ export interface PortRangeIssue {
   code: PortRangeIssueCode;
   /** `error` blocks; `warning` is resolved by normalisation. */
   severity: 'error' | 'warning';
-  /** English default; override by code at the component level. */
+  /**
+   * In the language of `parsePortList`'s `strings`, English by default.
+   * Override by code at the component level.
+   */
   message: string;
   /** The offending fragment, where one could be isolated. */
   item?: string;
@@ -125,7 +165,11 @@ function splitItems(text: string): { raw: string; trimmed: string }[] {
  * input can show a running port total while the operator is still fixing one
  * bad entry rather than blanking out the moment anything is wrong.
  */
-export function parsePortList(text: string, options: PortListOptions = {}): PortListResult {
+export function parsePortList(
+  text: string,
+  options: PortListOptions = {},
+  strings: PortListMessages = PORT_LIST_MESSAGES,
+): PortListResult {
   const allowZero = options.allowZero ?? false;
   const minPort = options.minPort ?? (allowZero ? MIN_PORT_NUMBER : 1);
   const maxPort = options.maxPort ?? MAX_PORT_NUMBER;
@@ -142,7 +186,7 @@ export function parsePortList(text: string, options: PortListOptions = {}): Port
     issues.push({
       code: 'too-many-items',
       severity: 'error',
-      message: `At most ${maxItems} entries are allowed; found ${items.length}.`,
+      message: strings.tooMany(maxItems, items.length),
     });
   }
 
@@ -160,15 +204,15 @@ export function parsePortList(text: string, options: PortListOptions = {}): Port
     if (dash < 0) {
       const port = parseSinglePort(trimmed);
       if (port === null) {
-        bad('port-shape', `"${trimmed}" is not a port number.`, trimmed);
+        bad('port-shape', strings.notPort(trimmed), trimmed);
         continue;
       }
       if (port === 0 && !allowZero) {
-        bad('port-zero', 'Port 0 means "any free port" and cannot appear in a list.', trimmed);
+        bad('port-zero', strings.zeroInList, trimmed);
         continue;
       }
       if (port < minPort || port > maxPort) {
-        bad('port-range', `Port ${port} is outside ${minPort}-${maxPort}.`, trimmed);
+        bad('port-range', strings.portOutside(port, minPort, maxPort), trimmed);
         continue;
       }
       ranges.push({ start: port, end: port });
@@ -177,34 +221,34 @@ export function parsePortList(text: string, options: PortListOptions = {}): Port
 
     // Exactly one dash, with something on both sides.
     if (trimmed.indexOf('-', dash + 1) >= 0) {
-      bad('item-shape', `"${trimmed}" has more than one "-".`, trimmed);
+      bad('item-shape', strings.extraDash(trimmed), trimmed);
       continue;
     }
     const startText = trimmed.slice(0, dash);
     const endText = trimmed.slice(dash + 1);
     if (startText.length === 0 || endText.length === 0) {
-      bad('item-shape', `"${trimmed}" needs a port on both sides of the "-".`, trimmed);
+      bad('item-shape', strings.dashSides(trimmed), trimmed);
       continue;
     }
 
     const start = parseSinglePort(startText);
     const end = parseSinglePort(endText);
     if (start === null || end === null) {
-      bad('port-shape', `"${trimmed}" is not a range of port numbers.`, trimmed);
+      bad('port-shape', strings.notRange(trimmed), trimmed);
       continue;
     }
     if ((start === 0 || end === 0) && !allowZero) {
-      bad('port-zero', 'Port 0 means "any free port" and cannot appear in a range.', trimmed);
+      bad('port-zero', strings.zeroInRange, trimmed);
       continue;
     }
     if (start < minPort || start > maxPort || end < minPort || end > maxPort) {
-      bad('port-range', `"${trimmed}" is outside ${minPort}-${maxPort}.`, trimmed);
+      bad('port-range', strings.rangeOutside(trimmed, minPort, maxPort), trimmed);
       continue;
     }
     if (start > end) {
       // Not auto-corrected. A swapped range is a typo, and quietly reversing it
       // turns the typo into a rule nobody reviewed.
-      bad('inverted', `"${trimmed}" runs backwards; write ${end}-${start}.`, trimmed);
+      bad('inverted', strings.inverted(trimmed, `${end}-${start}`), trimmed);
       continue;
     }
     ranges.push({ start, end });
@@ -220,7 +264,7 @@ export function parsePortList(text: string, options: PortListOptions = {}): Port
         issues.push({
           code: 'duplicate',
           severity: 'warning',
-          message: `${formatPortRange(a)} appears more than once.`,
+          message: strings.duplicate(formatPortRange(a)),
           item: formatPortRange(a),
         });
         break;
@@ -229,7 +273,7 @@ export function parsePortList(text: string, options: PortListOptions = {}): Port
         issues.push({
           code: 'overlap',
           severity: 'warning',
-          message: `${formatPortRange(a)} overlaps ${formatPortRange(b)}.`,
+          message: strings.overlap(formatPortRange(a), formatPortRange(b)),
           item: formatPortRange(a),
         });
         break;

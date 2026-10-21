@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
 import { UNOBSERVED, formatCount, formatTimestamp } from '../../network/format';
@@ -176,8 +177,9 @@ interface PreparedSeries {
  * series simply had the same value as its neighbour.
  */
 export const TimeSeriesChart = forwardRef<HTMLDivElement, TimeSeriesChartProps>(
-  function TimeSeriesChart(
-    {
+  function TimeSeriesChart(props, ref) {
+    const strings = useStratumStrings().timeSeriesChart;
+    const {
       series,
       width = 480,
       height = 200,
@@ -204,20 +206,19 @@ export const TimeSeriesChart = forwardRef<HTMLDivElement, TimeSeriesChartProps>(
       label,
       xAxisLabel,
       yAxisLabel,
-      legendLabel = 'Toggle series',
-      scrubLabel = 'Chart cursor',
-      scrubHint = 'Use the arrow keys to move between samples.',
-      emptyLabel = 'No data',
-      unobservedLabel = 'not observed',
-      tableCaption = 'Chart data',
+      legendLabel = strings.legend,
+      scrubLabel = strings.scrub,
+      scrubHint = strings.scrubHint,
+      emptyLabel = strings.empty,
+      unobservedLabel = strings.unobserved,
+      tableCaption = strings.tableCaption,
       accessibleTable = true,
       tableRowLimit = 200,
       onActiveChange,
       className,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
+
     const uid = useId();
     const plotRef = useRef<HTMLDivElement | null>(null);
 
@@ -533,11 +534,14 @@ export const TimeSeriesChart = forwardRef<HTMLDivElement, TimeSeriesChartProps>(
     /* -- Text alternative -------------------------------------------------- */
 
     const summary = useMemo(() => {
-      if (!model.hasData) return label ? `${label}. ${emptyLabel}` : emptyLabel;
-      const head = label ? `${label}. ` : '';
+      const titled = (text: string) => (label ? strings.titled(label, text) : text);
+      if (!model.hasData) return titled(emptyLabel);
       const range =
         model.xs.length > 0
-          ? `${formatXLong(model.xs[0]!)} to ${formatXLong(model.xs[model.xs.length - 1]!)}`
+          ? strings.summaryRange(
+              formatXLong(model.xs[0]!),
+              formatXLong(model.xs[model.xs.length - 1]!),
+            )
           : '';
       const bits = visible.map((s) => {
         let lo = Infinity;
@@ -554,20 +558,20 @@ export const TimeSeriesChart = forwardRef<HTMLDivElement, TimeSeriesChartProps>(
           latest = p.y;
         }
         const parts = [`${s.label}`];
-        if (Number.isFinite(lo)) parts.push(`low ${formatValue(lo)}`);
-        if (Number.isFinite(hi)) parts.push(`high ${formatValue(hi)}`);
-        if (latest != null) parts.push(`latest ${formatValue(latest)}`);
-        if (gaps > 0) parts.push(`${gaps} ${unobservedLabel}`);
+        if (Number.isFinite(lo)) parts.push(strings.low(formatValue(lo)));
+        if (Number.isFinite(hi)) parts.push(strings.high(formatValue(hi)));
+        if (latest != null) parts.push(strings.latest(formatValue(latest)));
+        if (gaps > 0) parts.push(strings.gaps(gaps, unobservedLabel));
         return parts.join(', ');
       });
       const hiddenCount = prepared.length - visible.length;
-      return (
-        `${head}Line chart, ${visible.length} series` +
-        (hiddenCount > 0 ? `, ${hiddenCount} hidden` : '') +
-        (range ? `, ${range}` : '') +
-        `. ${bits.join('. ')}`
+      return titled(
+        strings.summary(
+          visible.length,
+          (hiddenCount > 0 ? strings.summaryHidden(hiddenCount) : '') + range,
+        ) + `. ${bits.join('. ')}`,
       );
-    }, [model.hasData, model.xs, label, emptyLabel, visible, prepared.length, formatValue, formatXLong, unobservedLabel]);
+    }, [model.hasData, model.xs, label, emptyLabel, visible, prepared.length, formatValue, formatXLong, unobservedLabel, strings]);
 
     const tableRows = useMemo<ChartTableRow[]>(() => {
       if (!accessibleTable || !model.hasData) return [];
@@ -896,12 +900,12 @@ export const TimeSeriesChart = forwardRef<HTMLDivElement, TimeSeriesChartProps>(
         {accessibleTable && model.hasData && (
           <ChartTable
             caption={label ? `${label} — ${tableCaption}` : tableCaption}
-            rowHeader={xAxisLabel ?? 'Time'}
+            rowHeader={xAxisLabel ?? strings.time}
             columns={visible.map((s) => s.label)}
             rows={tableRows}
             {...(truncated
               ? {
-                  note: `Showing the first ${tableRowLimit} of ${model.xs.length} samples.`,
+                  note: strings.truncated(tableRowLimit, model.xs.length),
                 }
               : {})}
           />

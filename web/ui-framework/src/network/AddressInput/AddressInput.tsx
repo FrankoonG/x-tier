@@ -11,9 +11,10 @@ import clsx from 'clsx';
 import { useFieldControl } from '../../components/Field/Field';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import {
-  ADDRESS_KIND_LABELS,
   ALL_ADDRESS_KINDS,
+  addressKindLabels,
   parseAddress,
   type AddressErrorCode,
   type AddressKind,
@@ -147,10 +148,6 @@ export interface AddressInputProps extends NativeInputProps, AddressOptions {
   wrapperClassName?: string;
 }
 
-/** Module scope so the default does not change identity on every render. */
-const DEFAULT_HOST_BITS_NOTE = (network: string) =>
-  `Host bits are set; this describes ${network}.`;
-
 const EMPTY_VALIDATION: AddressValidation = {
   empty: true,
   valid: false,
@@ -194,7 +191,13 @@ const EMPTY_VALIDATION: AddressValidation = {
  * wrapper — it may know about a server-side rejection this control cannot see.
  */
 export const AddressInput = forwardRef<HTMLInputElement, AddressInputProps>(function AddressInput(
-  {
+  props,
+  ref,
+) {
+  const allStrings = useStratumStrings();
+  const strings = allStrings.addressInput;
+  const addressStrings = allStrings.address;
+  const {
     accept = ALL_ADDRESS_KINDS,
     value,
     defaultValue = '',
@@ -210,9 +213,10 @@ export const AddressInput = forwardRef<HTMLInputElement, AddressInputProps>(func
     messages,
     kindLabels,
     hint,
-    labelValid = 'valid',
-    labelInvalid = 'invalid',
-    hostBitsNote = DEFAULT_HOST_BITS_NOTE,
+    labelValid = strings.valid,
+    labelInvalid = strings.invalid,
+    // Stable identity: it comes from the strings context, not a fresh arrow.
+    hostBitsNote = strings.hostBits,
     fullWidth = true,
     wrapperClassName,
     className,
@@ -229,9 +233,8 @@ export const AddressInput = forwardRef<HTMLInputElement, AddressInputProps>(func
     onFocus,
     id: idProp,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   /* Wiring published by an enclosing `<Field>`. Outside one this is an inert
    * object, so the standalone case needs no branch. The Field's `<label for>`
    * already points at `field.id`, so adopting it is not optional. */
@@ -288,12 +291,12 @@ export const AddressInput = forwardRef<HTMLInputElement, AddressInputProps>(func
       if (!required) return EMPTY_VALIDATION;
       return {
         ...EMPTY_VALIDATION,
-        message: messages?.required ?? 'Enter an address.',
+        message: messages?.required ?? addressStrings.required,
         code: 'required',
       };
     }
 
-    const result: AddressResult = parseAddress(trimmed, parseOptions);
+    const result: AddressResult = parseAddress(trimmed, parseOptions, addressStrings);
     if (result.ok) {
       let message: string | null = null;
       if (result.hostBitsSet && result.network) message = hostBitsNote(result.network);
@@ -316,7 +319,7 @@ export const AddressInput = forwardRef<HTMLInputElement, AddressInputProps>(func
       code: result.code,
       detail: null,
     };
-  }, [text, required, parseOptions, messages, hostBitsNote]);
+  }, [text, required, parseOptions, messages, hostBitsNote, addressStrings]);
 
   // Report only on transitions. A callback that fires on every keystroke turns
   // into a re-render storm in a form with a dozen of these.
@@ -358,7 +361,7 @@ export const AddressInput = forwardRef<HTMLInputElement, AddressInputProps>(func
 
   const kindLabel =
     validation.valid && validation.kind
-      ? (kindLabels?.[validation.kind] ?? ADDRESS_KIND_LABELS[validation.kind])
+      ? (kindLabels?.[validation.kind] ?? addressKindLabels(addressStrings)[validation.kind])
       : null;
 
   const handleBlur = useEventCallback(onBlur);

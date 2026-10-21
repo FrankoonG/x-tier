@@ -2,6 +2,7 @@ import { forwardRef, type HTMLAttributes } from 'react';
 import clsx from 'clsx';
 import { ScrollArea } from '../ScrollArea/ScrollArea';
 import { CopyButton } from '../CopyButton/CopyButton';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Snippet.css';
 
 export type SnippetSize = 'sm' | 'md';
@@ -48,23 +49,22 @@ export interface SnippetProps
  * The copy control sits outside the scroll box, so it stays in place while the
  * content moves under it and its focus ring is never clipped by the overflow.
  */
-export const Snippet = forwardRef<HTMLDivElement, SnippetProps>(function Snippet(
-  {
+export const Snippet = forwardRef<HTMLDivElement, SnippetProps>(function Snippet(props, ref) {
+  const strings = useStratumStrings().snippet;
+  const {
     value,
     size = 'sm',
     wrap = false,
     maxHeight,
     copyable = true,
-    copyLabel = 'Copy',
-    copiedLabel = 'Copied',
-    copyErrorLabel = 'Copy failed',
+    copyLabel = strings.copy,
+    copiedLabel = strings.copied,
+    copyErrorLabel = strings.copyError,
     onCopy,
-    scrollLabel = 'Code block',
+    scrollLabel = strings.scrollRegion,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   return (
     <div
       {...rest}

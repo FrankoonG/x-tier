@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { ExpandIcon, SplitIcon, UnifiedIcon, WrapIcon } from '../_shared/icons';
 import {
@@ -80,13 +81,6 @@ export interface DiffViewerProps extends Omit<HTMLAttributes<HTMLDivElement>, 'c
   columnLabels?: { beforeLine?: string; afterLine?: string; marker?: string; content?: string };
 }
 
-const DEFAULT_ROW_LABELS = {
-  added: 'added',
-  removed: 'removed',
-  unchanged: 'unchanged',
-  absent: 'no line',
-} as const;
-
 /** Renders a changed line's word segments, or its plain text. */
 function renderLineContent(line: DiffLine, side: 'before' | 'after'): ReactNode {
   // An empty line is real content, not an absence of it. The row keeps its
@@ -139,8 +133,9 @@ function renderLineContent(line: DiffLine, side: 'before' | 'after'): ReactNode 
  * A diff whose changes genuinely number in the thousands is a file replacement,
  * and is better served by `collapseUnchanged` plus a smaller `context`.
  */
-export const DiffViewer = forwardRef<HTMLDivElement, DiffViewerProps>(function DiffViewer(
-  {
+export const DiffViewer = forwardRef<HTMLDivElement, DiffViewerProps>(function DiffViewer(props, ref) {
+  const strings = useStratumStrings().diffViewer;
+  const {
     before,
     after,
     view,
@@ -161,28 +156,26 @@ export const DiffViewer = forwardRef<HTMLDivElement, DiffViewerProps>(function D
     showLineNumbers = true,
     header = true,
     maxHeight = '32rem',
-    label = 'Difference',
-    labelBefore = 'Before',
-    labelAfter = 'After',
-    labelUnified = 'Unified view',
-    labelSplit = 'Split view',
-    labelWrap = 'Wrap lines',
-    labelExpandAll = 'Expand all',
-    labelCollapseAll = 'Collapse unchanged',
-    labelExpand = (hidden) => `Expand ${hidden} unchanged line${hidden === 1 ? '' : 's'}`,
-    labelAdditions = (count) => `${count} addition${count === 1 ? '' : 's'}`,
-    labelDeletions = (count) => `${count} deletion${count === 1 ? '' : 's'}`,
-    labelIdentical = 'The two inputs are identical.',
-    labelTruncated =
-      'The two inputs differ too extensively to align line by line; the changed region is shown as a whole-block replacement.',
+    label = strings.label,
+    labelBefore = strings.before,
+    labelAfter = strings.after,
+    labelUnified = strings.unified,
+    labelSplit = strings.split,
+    labelWrap = strings.wrap,
+    labelExpandAll = strings.expandAll,
+    labelCollapseAll = strings.collapseAll,
+    labelExpand = strings.expand,
+    labelAdditions = strings.additions,
+    labelDeletions = strings.deletions,
+    labelIdentical = strings.identical,
+    labelTruncated = strings.truncated,
     rowLabels,
     columnLabels,
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const baseId = useId();
 
   const [viewValue, setViewValue] = useControllableState<DiffView>({
@@ -201,7 +194,13 @@ export const DiffViewer = forwardRef<HTMLDivElement, DiffViewerProps>(function D
     onChange: onExpandedRegionsChange ? (next) => onExpandedRegionsChange([...next]) : undefined,
   });
 
-  const rowText = { ...DEFAULT_ROW_LABELS, ...rowLabels };
+  const rowText = {
+    added: strings.rowAdded,
+    removed: strings.rowRemoved,
+    unchanged: strings.rowUnchanged,
+    absent: strings.rowAbsent,
+    ...rowLabels,
+  };
 
   const diff: DiffResult = useMemo(
     () =>
@@ -504,20 +503,20 @@ export const DiffViewer = forwardRef<HTMLDivElement, DiffViewerProps>(function D
             <div role="rowgroup" className="stratum-visually-hidden">
               <div role="row" aria-rowindex={1}>
                 {showLineNumbers && (
-                  <span role="columnheader">{columnLabels?.beforeLine ?? 'Before line'}</span>
+                  <span role="columnheader">{columnLabels?.beforeLine ?? strings.columnBeforeLine}</span>
                 )}
                 {showLineNumbers && viewValue === 'unified' && (
-                  <span role="columnheader">{columnLabels?.afterLine ?? 'After line'}</span>
+                  <span role="columnheader">{columnLabels?.afterLine ?? strings.columnAfterLine}</span>
                 )}
                 {viewValue === 'unified' && (
-                  <span role="columnheader">{columnLabels?.marker ?? 'Change'}</span>
+                  <span role="columnheader">{columnLabels?.marker ?? strings.columnMarker}</span>
                 )}
-                <span role="columnheader">{columnLabels?.content ?? 'Content'}</span>
+                <span role="columnheader">{columnLabels?.content ?? strings.columnContent}</span>
                 {viewValue === 'split' && showLineNumbers && (
-                  <span role="columnheader">{columnLabels?.afterLine ?? 'After line'}</span>
+                  <span role="columnheader">{columnLabels?.afterLine ?? strings.columnAfterLine}</span>
                 )}
                 {viewValue === 'split' && (
-                  <span role="columnheader">{columnLabels?.content ?? 'Content'}</span>
+                  <span role="columnheader">{columnLabels?.content ?? strings.columnContent}</span>
                 )}
               </div>
             </div>

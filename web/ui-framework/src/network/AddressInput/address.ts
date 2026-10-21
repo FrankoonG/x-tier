@@ -1,7 +1,9 @@
 /* ---------------------------------------------------------------------------
  * Address validation.
  *
- * Pure functions, zero imports, no React, no CSS. They are re-exported from
+ * Pure functions, zero imports, no React, no CSS. Every parser takes its
+ * messages as an optional last argument (English by default) so a caller can
+ * supply another language. They are re-exported from
  * `AddressInput.tsx` but live here on their own so they can be used for table
  * filtering, CSV import, form-library resolvers and unit tests without dragging
  * a component into the bundle.
@@ -139,13 +141,125 @@ export interface AddressFailure {
   kind: AddressKind | null;
   input: string;
   code: AddressErrorCode;
-  /** English default. Override per code via `AddressInput`'s `messages` prop. */
+  /**
+   * In the language of the parser's `strings` argument, English by default.
+   * Override per code via `AddressInput`'s `messages` prop.
+   */
   message: string;
   /** The offending fragment, where one could be isolated. */
   detail?: string;
 }
 
 export type AddressResult = AddressSuccess | AddressFailure;
+
+/**
+ * Parser messages: `StratumStrings['address']`. Defined here, not with the
+ * other built-in strings, so this module keeps zero imports.
+ */
+export interface AddressMessages {
+  required: string;
+  ipv4Count: (found: number) => string;
+  ipv4LeadingZero: (octet: string) => string;
+  ipv4NotDecimal: (octet: string) => string;
+  ipv4OctetRange: (octet: string) => string;
+  ipv4Invalid: string;
+  ipv6ZoneNotAllowed: string;
+  ipv6ZoneEmpty: string;
+  ipv6DoubleColon: string;
+  ipv6Invalid: string;
+  cidrNoSlash: string;
+  cidrManySlashes: string;
+  cidrExpected4: string;
+  cidrExpected6: string;
+  cidrZone: string;
+  cidr6Invalid: string;
+  cidr6Prefix: string;
+  cidr4Invalid: string;
+  cidr4Prefix: string;
+  hostnameEmpty: string;
+  hostnameTrailingDot: string;
+  hostnameTooLong: (max: number, length: number) => string;
+  hostnameSingleLabel: string;
+  hostnameEmptyLabel: string;
+  hostnameLabelLength: (label: string, length: number, max: number) => string;
+  hostnameLabelHyphen: (label: string) => string;
+  hostnameLabelCharset: (label: string, char: string) => string;
+  hostnameNumericTld: string;
+  portRequired: string;
+  portRange: (min: number, max: number) => string;
+  portLeadingZero: (port: string) => string;
+  portNotNumber: (port: string) => string;
+  portAbove: (port: number, max: number) => string;
+  portZero: string;
+  hostportUnclosed: string;
+  hostportBracketPort: string;
+  hostportAfterBracket: string;
+  hostportSeparator: string;
+  hostportUnbracketed: string;
+  hostportEmptyHost: string;
+  hostportInvalidV6: string;
+  expected: (list: string) => string;
+  expectedOr: (head: string, last: string) => string;
+  anyAddress: string;
+  kindHostname: string;
+  kindHostport: string;
+}
+
+/** English messages; the default for every parser's `strings` argument. */
+export const ADDRESS_MESSAGES: AddressMessages = {
+  required: 'Enter an address.',
+  ipv4Count: (found) => `IPv4 needs exactly four dot-separated octets; found ${found}.`,
+  ipv4LeadingZero: (octet) =>
+    `Octet "${octet}" has a leading zero, which is read as octal by some resolvers and decimal by others.`,
+  ipv4NotDecimal: (octet) => `Octet "${octet}" is not a decimal number.`,
+  ipv4OctetRange: (octet) => `Octet "${octet}" is above 255.`,
+  ipv4Invalid: 'Not a valid IPv4 address.',
+  ipv6ZoneNotAllowed: 'A zone identifier is not allowed here.',
+  ipv6ZoneEmpty: 'A zone identifier must follow the "%".',
+  ipv6DoubleColon: 'An IPv6 address may contain "::" at most once.',
+  ipv6Invalid: 'Not a valid IPv6 address.',
+  cidrNoSlash: 'A CIDR block needs a "/" and a prefix length.',
+  cidrManySlashes: 'A CIDR block may contain only one "/".',
+  cidrExpected4: 'Expected an IPv4 CIDR block.',
+  cidrExpected6: 'Expected an IPv6 CIDR block.',
+  cidrZone: 'A zone identifier names one interface and cannot describe a prefix.',
+  cidr6Invalid: 'Not a valid IPv6 CIDR block.',
+  cidr6Prefix: 'An IPv6 prefix length must be a whole number from 0 to 128.',
+  cidr4Invalid: 'Not a valid IPv4 CIDR block.',
+  cidr4Prefix: 'An IPv4 prefix length must be a whole number from 0 to 32.',
+  hostnameEmpty: 'A hostname cannot be empty.',
+  hostnameTrailingDot: 'A trailing dot is not allowed here.',
+  hostnameTooLong: (max, length) => `A hostname may be at most ${max} characters; this one is ${length}.`,
+  hostnameSingleLabel: 'A fully qualified name needs at least two labels.',
+  hostnameEmptyLabel: 'A hostname cannot contain an empty label — check for a doubled dot.',
+  hostnameLabelLength: (label, length, max) =>
+    `Label "${label}…" is ${length} characters; the limit is ${max}.`,
+  hostnameLabelHyphen: (label) => `Label "${label}" may not start or end with a hyphen.`,
+  hostnameLabelCharset: (label, char) =>
+    `Label "${label}" contains "${char}"; only letters, digits and hyphens are allowed.`,
+  hostnameNumericTld: 'A name ending in an all-numeric label is indistinguishable from an IP address.',
+  portRequired: 'A port number is required.',
+  portRange: (min, max) => `Ports run from ${min} to ${max}.`,
+  portLeadingZero: (port) => `Port "${port}" has a leading zero.`,
+  portNotNumber: (port) => `Port "${port}" is not a whole number.`,
+  portAbove: (port, max) => `Port ${port} is above ${max}.`,
+  portZero: 'Port 0 means "any free port" and is not a valid destination.',
+  hostportUnclosed: 'Missing the closing "]".',
+  hostportBracketPort: 'A bracketed address still needs ":" and a port.',
+  hostportAfterBracket: 'Expected ":" after "]".',
+  hostportSeparator: 'Expected host and port separated by ":".',
+  hostportUnbracketed: 'An IPv6 host must be wrapped in square brackets, e.g. [2001:db8::1]:443.',
+  hostportEmptyHost: 'The host part is empty.',
+  hostportInvalidV6: 'Not a valid bracketed IPv6 host.',
+  expected: (list) => `Expected ${list}.`,
+  expectedOr: (head, last) => `${head} or ${last}`,
+  anyAddress: 'an address',
+  kindHostname: 'hostname',
+  kindHostport: 'host:port',
+};
+
+type AddressStrings = AddressMessages;
+const EN = ADDRESS_MESSAGES;
 
 /* ========================================================================== */
 /* Character helpers — cheaper and clearer than regex for single characters.  */
@@ -219,7 +333,7 @@ export function isIPv4(value: string): boolean {
 }
 
 /** Detailed IPv4 parse, with a specific reason on failure. */
-export function parseIPv4(value: string): AddressResult {
+export function parseIPv4(value: string, strings: AddressStrings = EN): AddressResult {
   const input = value.trim();
   const bytes = parseIPv4Bytes(input);
   if (bytes) {
@@ -233,7 +347,7 @@ export function parseIPv4(value: string): AddressResult {
       'ipv4',
       input,
       'ipv4-shape',
-      `IPv4 needs exactly four dot-separated octets; found ${parts.length}.`,
+      strings.ipv4Count(parts.length),
     );
   }
   for (const part of parts) {
@@ -242,7 +356,7 @@ export function parseIPv4(value: string): AddressResult {
         'ipv4',
         input,
         'ipv4-leading-zero',
-        `Octet "${part}" has a leading zero, which is read as octal by some resolvers and decimal by others.`,
+        strings.ipv4LeadingZero(part),
         part,
       );
     }
@@ -251,19 +365,19 @@ export function parseIPv4(value: string): AddressResult {
       if (digitValue(part.charCodeAt(i)) < 0) numeric = false;
     }
     if (!numeric) {
-      return fail('ipv4', input, 'ipv4-shape', `Octet "${part}" is not a decimal number.`, part);
+      return fail('ipv4', input, 'ipv4-shape', strings.ipv4NotDecimal(part), part);
     }
     if (Number(part) > 255) {
       return fail(
         'ipv4',
         input,
         'ipv4-octet-range',
-        `Octet "${part}" is above 255.`,
+        strings.ipv4OctetRange(part),
         part,
       );
     }
   }
-  return fail('ipv4', input, 'ipv4-shape', 'Not a valid IPv4 address.');
+  return fail('ipv4', input, 'ipv4-shape', strings.ipv4Invalid);
 }
 
 /* ========================================================================== */
@@ -395,7 +509,11 @@ export function isIPv6(value: string, options: IPv6Options = {}): boolean {
 }
 
 /** Detailed IPv6 parse. */
-export function parseIPv6(value: string, options: IPv6Options = {}): AddressResult {
+export function parseIPv6(
+  value: string,
+  options: IPv6Options = {},
+  strings: AddressStrings = EN,
+): AddressResult {
   const input = value.trim();
   const parsed = parseIPv6Bytes(input, options);
   if (parsed) {
@@ -413,21 +531,16 @@ export function parseIPv6(value: string, options: IPv6Options = {}): AddressResu
   const pct = input.indexOf('%');
   if (pct >= 0) {
     if (options.allowZone === false) {
-      return fail('ipv6', input, 'ipv6-zone', 'A zone identifier is not allowed here.');
+      return fail('ipv6', input, 'ipv6-zone', strings.ipv6ZoneNotAllowed);
     }
     if (pct === input.length - 1) {
-      return fail('ipv6', input, 'ipv6-zone', 'A zone identifier must follow the "%".');
+      return fail('ipv6', input, 'ipv6-zone', strings.ipv6ZoneEmpty);
     }
   }
   if (input.split('::').length > 2) {
-    return fail(
-      'ipv6',
-      input,
-      'ipv6-shape',
-      'An IPv6 address may contain "::" at most once.',
-    );
+    return fail('ipv6', input, 'ipv6-shape', strings.ipv6DoubleColon);
   }
-  return fail('ipv6', input, 'ipv6-shape', 'Not a valid IPv6 address.');
+  return fail('ipv6', input, 'ipv6-shape', strings.ipv6Invalid);
 }
 
 /**
@@ -542,16 +655,20 @@ function maskBytes(bytes: readonly number[], prefix: number): { masked: number[]
  * portion turns out to be. The result always reports the masked `network`, so a
  * caller can tell an operator that `10.1.2.3/24` describes `10.1.2.0/24`.
  */
-export function parseCidr(value: string, family?: 4 | 6): AddressResult {
+export function parseCidr(
+  value: string,
+  family?: 4 | 6,
+  strings: AddressStrings = EN,
+): AddressResult {
   const input = value.trim();
   const kindGuess: AddressKind = family === 6 ? 'cidr6' : 'cidr4';
 
   const slash = input.indexOf('/');
   if (slash < 0) {
-    return fail(kindGuess, input, 'cidr-shape', 'A CIDR block needs a "/" and a prefix length.');
+    return fail(kindGuess, input, 'cidr-shape', strings.cidrNoSlash);
   }
   if (input.indexOf('/', slash + 1) >= 0) {
-    return fail(kindGuess, input, 'cidr-shape', 'A CIDR block may contain only one "/".');
+    return fail(kindGuess, input, 'cidr-shape', strings.cidrManySlashes);
   }
 
   const addrText = input.slice(0, slash);
@@ -559,26 +676,21 @@ export function parseCidr(value: string, family?: 4 | 6): AddressResult {
 
   const looksV6 = addrText.includes(':');
   if (family === 4 && looksV6) {
-    return fail('cidr4', input, 'cidr-shape', 'Expected an IPv4 CIDR block.');
+    return fail('cidr4', input, 'cidr-shape', strings.cidrExpected4);
   }
   if (family === 6 && !looksV6) {
-    return fail('cidr6', input, 'cidr-shape', 'Expected an IPv6 CIDR block.');
+    return fail('cidr6', input, 'cidr-shape', strings.cidrExpected6);
   }
 
   if (looksV6) {
     if (addrText.includes('%')) {
-      return fail(
-        'cidr6',
-        input,
-        'cidr-zone',
-        'A zone identifier names one interface and cannot describe a prefix.',
-      );
+      return fail('cidr6', input, 'cidr-zone', strings.cidrZone);
     }
     const parsed = parseIPv6Bytes(addrText, { allowZone: false });
     if (!parsed) {
-      const inner = parseIPv6(addrText, { allowZone: false });
+      const inner = parseIPv6(addrText, { allowZone: false }, strings);
       return inner.ok
-        ? fail('cidr6', input, 'cidr-shape', 'Not a valid IPv6 CIDR block.')
+        ? fail('cidr6', input, 'cidr-shape', strings.cidr6Invalid)
         : fail('cidr6', input, inner.code, inner.message, inner.detail);
     }
     const prefix = parsePrefixLength(prefixText, 128);
@@ -587,7 +699,7 @@ export function parseCidr(value: string, family?: 4 | 6): AddressResult {
         'cidr6',
         input,
         'cidr-prefix-range',
-        'An IPv6 prefix length must be a whole number from 0 to 128.',
+        strings.cidr6Prefix,
         prefixText,
       );
     }
@@ -606,9 +718,9 @@ export function parseCidr(value: string, family?: 4 | 6): AddressResult {
 
   const v4 = parseIPv4Bytes(addrText);
   if (!v4) {
-    const inner = parseIPv4(addrText);
+    const inner = parseIPv4(addrText, strings);
     return inner.ok
-      ? fail('cidr4', input, 'cidr-shape', 'Not a valid IPv4 CIDR block.')
+      ? fail('cidr4', input, 'cidr-shape', strings.cidr4Invalid)
       : fail('cidr4', input, inner.code, inner.message, inner.detail);
   }
   const prefix = parsePrefixLength(prefixText, 32);
@@ -617,7 +729,7 @@ export function parseCidr(value: string, family?: 4 | 6): AddressResult {
       'cidr4',
       input,
       'cidr-prefix-range',
-      'An IPv4 prefix length must be a whole number from 0 to 32.',
+      strings.cidr4Prefix,
       prefixText,
     );
   }
@@ -652,7 +764,11 @@ const MAX_NAME_LENGTH = 253;
 const MAX_LABEL_LENGTH = 63;
 
 /** Detailed hostname parse. */
-export function parseHostname(value: string, options: HostnameOptions = {}): AddressResult {
+export function parseHostname(
+  value: string,
+  options: HostnameOptions = {},
+  strings: AddressStrings = EN,
+): AddressResult {
   const {
     allowUnderscore = false,
     allowTrailingDot = true,
@@ -662,18 +778,13 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
 
   const input = value.trim();
   if (input.length === 0) {
-    return fail('hostname', input, 'hostname-empty-label', 'A hostname cannot be empty.');
+    return fail('hostname', input, 'hostname-empty-label', strings.hostnameEmpty);
   }
 
   let name = input;
   if (name.endsWith('.')) {
     if (!allowTrailingDot) {
-      return fail(
-        'hostname',
-        input,
-        'hostname-empty-label',
-        'A trailing dot is not allowed here.',
-      );
+      return fail('hostname', input, 'hostname-empty-label', strings.hostnameTrailingDot);
     }
     name = name.slice(0, -1);
   }
@@ -685,11 +796,11 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
       'hostname',
       input,
       'hostname-total-length',
-      `A hostname may be at most ${MAX_NAME_LENGTH} characters; this one is ${name.length}.`,
+      strings.hostnameTooLong(MAX_NAME_LENGTH, name.length),
     );
   }
   if (name.length === 0) {
-    return fail('hostname', input, 'hostname-empty-label', 'A hostname cannot be empty.');
+    return fail('hostname', input, 'hostname-empty-label', strings.hostnameEmpty);
   }
 
   const labels = name.split('.');
@@ -698,7 +809,7 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
       'hostname',
       input,
       'hostname-single-label',
-      'A fully qualified name needs at least two labels.',
+      strings.hostnameSingleLabel,
     );
   }
 
@@ -708,7 +819,7 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
         'hostname',
         input,
         'hostname-empty-label',
-        'A hostname cannot contain an empty label — check for a doubled dot.',
+        strings.hostnameEmptyLabel,
       );
     }
     if (label.length > MAX_LABEL_LENGTH) {
@@ -716,7 +827,7 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
         'hostname',
         input,
         'hostname-label-length',
-        `Label "${label.slice(0, 16)}…" is ${label.length} characters; the limit is ${MAX_LABEL_LENGTH}.`,
+        strings.hostnameLabelLength(label.slice(0, 16), label.length, MAX_LABEL_LENGTH),
         label,
       );
     }
@@ -725,7 +836,7 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
         'hostname',
         input,
         'hostname-label-hyphen',
-        `Label "${label}" may not start or end with a hyphen.`,
+        strings.hostnameLabelHyphen(label),
         label,
       );
     }
@@ -738,7 +849,7 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
         'hostname',
         input,
         'hostname-label-charset',
-        `Label "${label}" contains "${label.charAt(i)}"; only letters, digits and hyphens are allowed.`,
+        strings.hostnameLabelCharset(label, label.charAt(i)),
         label.charAt(i),
       );
     }
@@ -755,7 +866,7 @@ export function parseHostname(value: string, options: HostnameOptions = {}): Add
         'hostname',
         input,
         'hostname-numeric-tld',
-        'A name ending in an all-numeric label is indistinguishable from an IP address.',
+        strings.hostnameNumericTld,
         tld,
       );
     }
@@ -792,19 +903,20 @@ export const MAX_PORT = 65535;
 export function parsePort(
   text: string,
   { allowZero = false }: { allowZero?: boolean } = {},
+  strings: AddressStrings = EN,
 ): { ok: true; port: number } | { ok: false; code: AddressErrorCode; message: string } {
   const t = text.trim();
   if (t.length === 0) {
-    return { ok: false, code: 'hostport-port-shape', message: 'A port number is required.' };
+    return { ok: false, code: 'hostport-port-shape', message: strings.portRequired };
   }
   if (t.length > 5) {
-    return { ok: false, code: 'hostport-port-range', message: `Ports run from ${MIN_PORT} to ${MAX_PORT}.` };
+    return { ok: false, code: 'hostport-port-range', message: strings.portRange(MIN_PORT, MAX_PORT) };
   }
   if (t.length > 1 && t.charCodeAt(0) === 48) {
     return {
       ok: false,
       code: 'hostport-port-shape',
-      message: `Port "${t}" has a leading zero.`,
+      message: strings.portLeadingZero(t),
     };
   }
   let n = 0;
@@ -814,19 +926,19 @@ export function parsePort(
       return {
         ok: false,
         code: 'hostport-port-shape',
-        message: `Port "${t}" is not a whole number.`,
+        message: strings.portNotNumber(t),
       };
     }
     n = n * 10 + d;
   }
   if (n > MAX_PORT) {
-    return { ok: false, code: 'hostport-port-range', message: `Port ${n} is above ${MAX_PORT}.` };
+    return { ok: false, code: 'hostport-port-range', message: strings.portAbove(n, MAX_PORT) };
   }
   if (n === 0 && !allowZero) {
     return {
       ok: false,
       code: 'hostport-port-zero',
-      message: 'Port 0 means "any free port" and is not a valid destination.',
+      message: strings.portZero,
     };
   }
   return { ok: true, port: n };
@@ -839,7 +951,11 @@ export function parsePort(
  * genuinely ambiguous — it is a complete IPv6 address on its own — and RFC 3986
  * §3.2.2 resolves that ambiguity with brackets, so this does too.
  */
-export function parseHostPort(value: string, options: HostPortOptions = {}): AddressResult {
+export function parseHostPort(
+  value: string,
+  options: HostPortOptions = {},
+  strings: AddressStrings = EN,
+): AddressResult {
   const { allowPortZero = false, allowZone = true, ...hostnameOptions } = options;
   const input = value.trim();
 
@@ -850,61 +966,46 @@ export function parseHostPort(value: string, options: HostPortOptions = {}): Add
   if (input.startsWith('[')) {
     const close = input.indexOf(']');
     if (close < 0) {
-      return fail('hostport', input, 'hostport-brackets', 'Missing the closing "]".');
+      return fail('hostport', input, 'hostport-brackets', strings.hostportUnclosed);
     }
     bracketed = true;
     hostText = input.slice(1, close);
     const rest = input.slice(close + 1);
     if (rest.length === 0) {
-      return fail(
-        'hostport',
-        input,
-        'hostport-missing-port',
-        'A bracketed address still needs ":" and a port.',
-      );
+      return fail('hostport', input, 'hostport-missing-port', strings.hostportBracketPort);
     }
     if (!rest.startsWith(':')) {
-      return fail('hostport', input, 'hostport-brackets', 'Expected ":" after "]".');
+      return fail('hostport', input, 'hostport-brackets', strings.hostportAfterBracket);
     }
     portText = rest.slice(1);
   } else {
     const colon = input.lastIndexOf(':');
     if (colon < 0) {
-      return fail(
-        'hostport',
-        input,
-        'hostport-missing-port',
-        'Expected host and port separated by ":".',
-      );
+      return fail('hostport', input, 'hostport-missing-port', strings.hostportSeparator);
     }
     hostText = input.slice(0, colon);
     portText = input.slice(colon + 1);
     if (hostText.includes(':')) {
-      return fail(
-        'hostport',
-        input,
-        'hostport-unbracketed-ipv6',
-        'An IPv6 host must be wrapped in square brackets, e.g. [2001:db8::1]:443.',
-      );
+      return fail('hostport', input, 'hostport-unbracketed-ipv6', strings.hostportUnbracketed);
     }
   }
 
-  const port = parsePort(portText, { allowZero: allowPortZero });
+  const port = parsePort(portText, { allowZero: allowPortZero }, strings);
   if (!port.ok) {
     return fail('hostport', input, port.code, port.message, portText);
   }
 
   if (hostText.length === 0) {
-    return fail('hostport', input, 'hostport-host', 'The host part is empty.');
+    return fail('hostport', input, 'hostport-host', strings.hostportEmptyHost);
   }
 
   // Bracketed hosts are IPv6 by definition.
   if (bracketed) {
     const v6 = parseIPv6Bytes(hostText, { allowZone });
     if (!v6) {
-      const inner = parseIPv6(hostText, { allowZone });
+      const inner = parseIPv6(hostText, { allowZone }, strings);
       return inner.ok
-        ? fail('hostport', input, 'hostport-host', 'Not a valid bracketed IPv6 host.')
+        ? fail('hostport', input, 'hostport-host', strings.hostportInvalidV6)
         : fail('hostport', input, inner.code, inner.message, inner.detail);
     }
     const host = formatIPv6(v6.bytes, v6.zone);
@@ -935,7 +1036,7 @@ export function parseHostPort(value: string, options: HostPortOptions = {}): Add
     };
   }
 
-  const name = parseHostname(hostText, hostnameOptions);
+  const name = parseHostname(hostText, hostnameOptions, strings);
   if (!name.ok) {
     return fail('hostport', input, name.code, name.message, name.detail);
   }
@@ -978,6 +1079,14 @@ export const ADDRESS_KIND_LABELS: Record<AddressKind, string> = {
 };
 
 /**
+ * Shape names in the language of `strings`. The protocol names stay as they
+ * are; only the two shapes named in words follow the strings.
+ */
+export function addressKindLabels(strings: AddressStrings = EN): Record<AddressKind, string> {
+  return { ...ADDRESS_KIND_LABELS, hostname: strings.kindHostname, hostport: strings.kindHostport };
+}
+
+/**
  * Guesses which shape the operator was reaching for, purely from punctuation.
  *
  * This is only used to choose WHICH specific error message to show. It never
@@ -1005,21 +1114,26 @@ export function guessAddressKind(value: string): AddressKind {
   return digitsAndDots ? 'ipv4' : 'hostname';
 }
 
-function parseAs(kind: AddressKind, value: string, options: AddressOptions): AddressResult {
+function parseAs(
+  kind: AddressKind,
+  value: string,
+  options: AddressOptions,
+  strings: AddressStrings,
+): AddressResult {
   const { allowZone = true, allowPortZero = false, ...rest } = options;
   switch (kind) {
     case 'ipv4':
-      return parseIPv4(value);
+      return parseIPv4(value, strings);
     case 'ipv6':
-      return parseIPv6(value, { allowZone });
+      return parseIPv6(value, { allowZone }, strings);
     case 'cidr4':
-      return parseCidr(value, 4);
+      return parseCidr(value, 4, strings);
     case 'cidr6':
-      return parseCidr(value, 6);
+      return parseCidr(value, 6, strings);
     case 'hostname':
-      return parseHostname(value, rest);
+      return parseHostname(value, rest, strings);
     case 'hostport':
-      return parseHostPort(value, { ...rest, allowZone, allowPortZero });
+      return parseHostPort(value, { ...rest, allowZone, allowPortZero }, strings);
   }
 }
 
@@ -1035,17 +1149,21 @@ function parseAs(kind: AddressKind, value: string, options: AddressOptions): Add
  * as acceptable should check for it before calling — the component in this
  * folder does exactly that, because "not filled in yet" is not "wrong".
  */
-export function parseAddress(value: string, options: AddressOptions = {}): AddressResult {
+export function parseAddress(
+  value: string,
+  options: AddressOptions = {},
+  strings: AddressStrings = EN,
+): AddressResult {
   const input = value.trim();
   const accept = options.accept && options.accept.length > 0 ? options.accept : ALL_ADDRESS_KINDS;
 
   if (input.length === 0) {
-    return fail(null, input, 'required', 'Enter an address.');
+    return fail(null, input, 'required', strings.required);
   }
 
   const ordered = ALL_ADDRESS_KINDS.filter((k) => accept.includes(k));
   for (const kind of ordered) {
-    const result = parseAs(kind, input, options);
+    const result = parseAs(kind, input, options, strings);
     if (result.ok) return result;
   }
 
@@ -1053,16 +1171,17 @@ export function parseAddress(value: string, options: AddressOptions = {}): Addre
   // resembles, provided that shape is actually on offer.
   const guess = guessAddressKind(input);
   if (ordered.includes(guess)) {
-    const detailed = parseAs(guess, input, options);
+    const detailed = parseAs(guess, input, options, strings);
     if (!detailed.ok) return detailed;
   }
 
-  const names = ordered.map((k) => ADDRESS_KIND_LABELS[k]);
+  const kindLabels = addressKindLabels(strings);
+  const names = ordered.map((k) => kindLabels[k]);
   const list =
     names.length <= 1
-      ? (names[0] ?? 'an address')
-      : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
-  return fail(null, input, 'not-accepted', `Expected ${list}.`);
+      ? (names[0] ?? strings.anyAddress)
+      : strings.expectedOr(names.slice(0, -1).join(', '), names[names.length - 1]!);
+  return fail(null, input, 'not-accepted', strings.expected(list));
 }
 
 /** `true` when `value` matches any accepted shape. */

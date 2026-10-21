@@ -13,6 +13,7 @@ import {
 import clsx from 'clsx';
 import { useFieldControl } from '../Field/Field';
 import { observeFormReset } from './inputResetState';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Input.css';
 
 export type InputSize = 'sm' | 'md' | 'lg';
@@ -175,14 +176,18 @@ const IconClear = () => (
  * the button. `onValueChange` fires from the change event in both modes.
  */
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().input;
+  const {
     size: sizeProp,
     variant = 'default',
     invalid: invalidProp,
     prefix,
     suffix,
     clearable = false,
-    clearLabel = 'Clear',
+    clearLabel = strings.clear,
     onClear,
     fullWidth = false,
     value: valueProp,
@@ -203,9 +208,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     'aria-required': ariaRequiredProp,
     'aria-describedby': ariaDescribedByProp,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const field = useFieldControl();
   const size = sizeProp ?? field.size;
   const invalid = invalidProp ?? field.invalid;

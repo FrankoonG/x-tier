@@ -38,6 +38,7 @@ import { useControllableState } from '../../hooks/useControllableState';
 import { Spinner } from '../Spinner/Spinner';
 import type { SelectOption, SelectSize } from '../Select/Select';
 import { usePresence } from '../../hooks/usePresence';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Combobox.css';
 
 /* Positioning geometry — see the note in Menu.tsx. */
@@ -179,7 +180,11 @@ function ChevronDownIcon() {
  *     filter changes underneath it.
  */
 export const Combobox = forwardRef<HTMLInputElement, ComboboxProps>(function Combobox(
-  {
+  props,
+  forwardedRef,
+) {
+  const strings = useStratumStrings().combobox;
+  const {
     options,
     value: valueProp,
     defaultValue = null,
@@ -189,8 +194,8 @@ export const Combobox = forwardRef<HTMLInputElement, ComboboxProps>(function Com
     onInputValueChange,
     allowCustomValue = false,
     loading = false,
-    labelLoading = 'Loading options',
-    emptyLabel = 'No matches',
+    labelLoading = strings.loading,
+    emptyLabel = strings.empty,
     placeholder,
     size: sizeProp = 'md',
     invalid = false,
@@ -198,7 +203,7 @@ export const Combobox = forwardRef<HTMLInputElement, ComboboxProps>(function Com
     highlightMatches = true,
     shouldFilter = true,
     filter,
-    labelResultCount = (count) => `${count} ${count === 1 ? 'result' : 'results'} available`,
+    labelResultCount = strings.resultCount,
     open: openProp,
     defaultOpen = false,
     onOpenChange,
@@ -211,9 +216,7 @@ export const Combobox = forwardRef<HTMLInputElement, ComboboxProps>(function Com
     onBlur,
     onClick,
     ...rest
-  },
-  forwardedRef,
-) {
+  } = props;
   const [value, setValue] = useControllableState<string | null>({
     value: valueProp,
     defaultValue,

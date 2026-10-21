@@ -1,6 +1,7 @@
 import { forwardRef, useMemo, type CSSProperties, type HTMLAttributes } from 'react';
 import clsx from 'clsx';
 import { UNOBSERVED, formatCount, formatPercent } from '../format';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './HealthBar.css';
 
 /**
@@ -96,23 +97,22 @@ interface Band {
  * sub-pixel nothing. Flexbox honours the minimum by shrinking its neighbours,
  * which keeps the total width exact.
  */
-export const HealthBar = forwardRef<HTMLDivElement, HealthBarProps>(function HealthBar(
-  {
+export const HealthBar = forwardRef<HTMLDivElement, HealthBarProps>(function HealthBar(props, ref) {
+  const strings = useStratumStrings().healthBar;
+  const {
     segments,
     total,
     size = 'md',
     showLegend = true,
     showCounts = true,
     label,
-    emptyLabel = 'nothing counted',
-    unaccountedLabel = 'unaccounted',
-    unobservedLabel = 'not observed',
+    emptyLabel = strings.empty,
+    unaccountedLabel = strings.unaccounted,
+    unobservedLabel = strings.unobserved,
     locale,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const model = useMemo(() => {
     let counted = 0;
     let hasUnobserved = false;

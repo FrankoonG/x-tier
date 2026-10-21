@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useCopyAction } from '../_shared/useCopyAction';
 import { findMatchRanges, splitByRanges, type MatchRange } from '../_shared/matches';
@@ -150,8 +151,9 @@ function rowKey(row: FlatRow): string {
  * Enter toggles, `p` copies the path and `c` copies the value. The active row is
  * published through `aria-activedescendant`.
  */
-export const JsonViewer = forwardRef<HTMLDivElement, JsonViewerProps>(function JsonViewer(
-  {
+export const JsonViewer = forwardRef<HTMLDivElement, JsonViewerProps>(function JsonViewer(props, ref) {
+  const strings = useStratumStrings().jsonViewer;
+  const {
     data,
     initialDepth = 1,
     windowSize = 100,
@@ -171,25 +173,24 @@ export const JsonViewer = forwardRef<HTMLDivElement, JsonViewerProps>(function J
     maxHeight = '24rem',
     onSelect,
     onCopy,
-    label = 'Data',
-    labelSearch = 'Search keys and values',
-    searchPlaceholder = 'Search…',
-    labelClearSearch = 'Clear search',
-    labelCopyPath = 'Copy path',
-    labelCopyValue = 'Copy value',
-    labelCopied = 'Copied',
-    labelCopyFailed = 'Copy failed',
-    labelExpandAll = 'Expand',
-    labelCollapseAll = 'Collapse',
-    labelShowMore = (remaining) => `Show ${remaining} more`,
-    labelTruncated = 'truncated',
-    labelMatchCount = (count) => `${count} match${count === 1 ? '' : 'es'}`,
+    label = strings.label,
+    labelSearch = strings.search,
+    searchPlaceholder = strings.searchPlaceholder,
+    labelClearSearch = strings.clearSearch,
+    labelCopyPath = strings.copyPath,
+    labelCopyValue = strings.copyValue,
+    labelCopied = strings.copied,
+    labelCopyFailed = strings.copyFailed,
+    labelExpandAll = strings.expandAll,
+    labelCollapseAll = strings.collapseAll,
+    labelShowMore = strings.showMore,
+    labelTruncated = strings.truncated,
+    labelMatchCount = strings.matchCount,
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const baseId = useId();
   const treeRef = useRef<HTMLDivElement | null>(null);
 
@@ -239,6 +240,18 @@ export const JsonViewer = forwardRef<HTMLDivElement, JsonViewerProps>(function J
 
   /* -- Search -------------------------------------------------------------- */
 
+  // The two leaves `tree.ts` describes in words rather than as a value. The
+  // tree keeps its English text; what is shown and searched is localised here.
+  const leafText = useCallback(
+    (node: JsonNode): string =>
+      node.kind === 'accessor'
+        ? strings.accessor
+        : node.kind === 'circular'
+          ? strings.circular
+          : node.text,
+    [strings],
+  );
+
   const query = searchValue.trim();
   const needle = caseSensitive ? query : query.toLowerCase();
 
@@ -248,10 +261,11 @@ export const JsonViewer = forwardRef<HTMLDivElement, JsonViewerProps>(function J
       const key = node.key ?? '';
       const haystackKey = caseSensitive ? key : key.toLowerCase();
       if (haystackKey.includes(needle)) return true;
-      const text = caseSensitive ? node.text : node.text.toLowerCase();
+      const shown = leafText(node);
+      const text = caseSensitive ? shown : shown.toLowerCase();
       return text.length > 0 && text.includes(needle);
     });
-  }, [root, query, needle, caseSensitive]);
+  }, [root, query, needle, caseSensitive, leafText]);
 
   const expandedSet = useMemo(() => {
     const set = new Set(expandedValue);
@@ -565,7 +579,7 @@ export const JsonViewer = forwardRef<HTMLDivElement, JsonViewerProps>(function J
 
         {isLeaf ? (
           <span className="stratum-json__value" data-kind={node.kind}>
-            {highlight(node.text)}
+            {highlight(leafText(node))}
           </span>
         ) : (
           <span className="stratum-json__summary" data-kind={node.kind}>

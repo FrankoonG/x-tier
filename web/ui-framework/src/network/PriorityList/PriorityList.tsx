@@ -14,6 +14,7 @@ import { Switch } from '../../components/Switch/Switch';
 import { Tag } from '../../components/Tag/Tag';
 import { InlineMessage } from '../../components/InlineMessage/InlineMessage';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { UNOBSERVED, formatCount } from '../format';
 import {
   AddRowButton,
@@ -205,7 +206,11 @@ function entryName(entry: PriorityEntry): string | undefined {
  * is valid configuration, and refusing it would be wrong.
  */
 export const PriorityList = forwardRef<HTMLDivElement, PriorityListProps>(function PriorityList(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().priorityList;
+  const {
     entries,
     onReorder,
     onToggleEnabled,
@@ -220,38 +225,32 @@ export const PriorityList = forwardRef<HTMLDivElement, PriorityListProps>(functi
     size = 'md',
     label,
     maxEntries,
-    labelFirstMatch = 'First match wins — evaluated top to bottom.',
-    labelLastMatch = 'Last match wins — evaluated top to bottom, the final match applies.',
-    labelAllMatch = 'Every matching entry applies, in order.',
-    labelMatched = 'matched',
-    labelEvaluated = 'evaluated, no match',
-    labelUnreachable = 'never reached',
-    labelUnknownMatch = 'not measured',
-    labelHits = (count) => `${formatCount(count)} hits`,
-    labelNoHits = 'no hit counter',
-    labelEnabled = (name) => `Enable ${name}`,
-    labelRemove = (name) => `Remove ${name}`,
-    labelAdd = 'Add entry',
-    labelMaxReached = (max) => `Limit of ${max} entries reached.`,
-    labelDirty = 'edited',
-    labelPending = 'not yet applied',
-    labelShadowed = (by) => `Never reached: already matched by ${by.join(', ')}.`,
-    labelShadowSummary = (count) =>
-      count === 1 ? '1 entry can never be reached.' : `${count} entries can never be reached.`,
-    labelStaleAttribution =
-      'Match counts are from the previous order and no longer identify these entries.',
-    announceRemoved = (name, remaining) =>
-      `${name} removed. ${remaining} ${remaining === 1 ? 'entry' : 'entries'} remain.`,
-    announceToggled = (name, enabled) => `${name} ${enabled ? 'enabled' : 'disabled'}.`,
-    announceAdded = (total) => `Entry added. ${total} entries.`,
-    labelRow = (position, total, name) =>
-      name ? `${name}, position ${position} of ${total}` : `Entry ${position} of ${total}`,
+    labelFirstMatch = strings.firstMatch,
+    labelLastMatch = strings.lastMatch,
+    labelAllMatch = strings.allMatch,
+    labelMatched = strings.matched,
+    labelEvaluated = strings.evaluated,
+    labelUnreachable = strings.unreachable,
+    labelUnknownMatch = strings.unknownMatch,
+    labelHits = (count: number) => strings.hits(formatCount(count)),
+    labelNoHits = strings.noHits,
+    labelEnabled = strings.enable,
+    labelRemove = strings.remove,
+    labelAdd = strings.add,
+    labelMaxReached = strings.maxReached,
+    labelDirty = strings.dirty,
+    labelPending = strings.pending,
+    labelShadowed = (by: string[]) => strings.shadowed(by.join(', ')),
+    labelShadowSummary = strings.shadowSummary,
+    labelStaleAttribution = strings.staleAttribution,
+    announceRemoved = strings.announceRemoved,
+    announceToggled = strings.announceToggled,
+    announceAdded = strings.announceAdded,
+    labelRow = strings.row,
     reorderLabels,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const uid = useId();
   const semanticsId = `${uid}semantics`;
   const total = entries.length;

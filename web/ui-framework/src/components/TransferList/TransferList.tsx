@@ -15,6 +15,7 @@ import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { VisuallyHidden } from '../../primitives/VisuallyHidden';
 import { SearchInput } from '../SearchInput/SearchInput';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './TransferList.css';
 
 /* -------------------------------------------------------------------------- */
@@ -449,8 +450,9 @@ function TransferPane({
  * knows which side they are on, and every transfer and reorder is reported
  * through one polite live region with the resulting counts.
  */
-export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(function TransferList(
-  {
+export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(function TransferList(props, ref) {
+  const strings = useStratumStrings().transferList;
+  const {
     options,
     value: valueProp,
     defaultValue,
@@ -461,34 +463,32 @@ export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(functi
     size = 'md',
     disabled = false,
     listHeight = '16rem',
-    availableLabel = 'Available',
-    selectedLabel = 'Selected',
-    searchAvailablePlaceholder = 'Search',
-    searchSelectedPlaceholder = 'Search',
-    labelSearchAvailable = 'Search available items',
-    labelSearchSelected = 'Search selected items',
-    labelMoveRight = 'Move marked items to selected',
-    labelMoveLeft = 'Move marked items to available',
-    labelMoveAllRight = 'Move all shown items to selected',
-    labelMoveAllLeft = 'Move all shown items to available',
-    labelSelectAll = 'Mark all shown',
-    labelClearMarks = 'Clear marks',
-    labelMoveUp = 'Move marked items up',
-    labelMoveDown = 'Move marked items down',
+    availableLabel = strings.available,
+    selectedLabel = strings.selected,
+    searchAvailablePlaceholder = strings.searchPlaceholder,
+    searchSelectedPlaceholder = strings.searchPlaceholder,
+    labelSearchAvailable = strings.searchAvailable,
+    labelSearchSelected = strings.searchSelected,
+    labelMoveRight = strings.moveRight,
+    labelMoveLeft = strings.moveLeft,
+    labelMoveAllRight = strings.moveAllRight,
+    labelMoveAllLeft = strings.moveAllLeft,
+    labelSelectAll = strings.selectAll,
+    labelClearMarks = strings.clearMarks,
+    labelMoveUp = strings.moveUp,
+    labelMoveDown = strings.moveDown,
     labelCount,
-    emptyAvailableLabel = 'Nothing available.',
-    emptySelectedLabel = 'Nothing selected yet.',
+    emptyAvailableLabel = strings.emptyAvailable,
+    emptySelectedLabel = strings.emptySelected,
     labelTransferred,
     labelReordered,
-    labelReorderFiltered = 'Clear the search before reordering.',
-    labelNothingMarked = 'Nothing is marked. Use Space to mark an item.',
-    labelHelp = 'Use the arrow keys to move, Space to mark, Enter to transfer.',
+    labelReorderFiltered = strings.reorderFiltered,
+    labelNothingMarked = strings.nothingMarked,
+    labelHelp = strings.help,
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const uid = useId();
   const helpId = `${uid}help`;
 
@@ -551,8 +551,12 @@ export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(functi
 
   const count = useCallback(
     (shown: number, total: number) =>
-      labelCount ? labelCount(shown, total) : shown === total ? `${total}` : `${shown} of ${total}`,
-    [labelCount],
+      labelCount
+        ? labelCount(shown, total)
+        : shown === total
+          ? `${total}`
+          : strings.countFiltered(shown, total),
+    [labelCount, strings],
   );
 
   const announceTransfer = useCallback(
@@ -560,12 +564,15 @@ export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(functi
       setAnnouncement(
         labelTransferred
           ? labelTransferred(moved, destination)
-          : `${moved} moved to ${destination}. ${availableAll.length - moved} available, ${
-              selected.length + moved
-            } selected.`,
+          : strings.transferred(
+              moved,
+              destination,
+              availableAll.length - moved,
+              selected.length + moved,
+            ),
       );
     },
-    [availableAll.length, labelTransferred, selected.length],
+    [availableAll.length, labelTransferred, selected.length, strings],
   );
 
   const toSelected = useCallback(
@@ -595,9 +602,12 @@ export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(functi
       setAnnouncement(
         labelTransferred
           ? labelTransferred(removals.length, availableLabel)
-          : `${removals.length} moved to ${availableLabel}. ${
-              availableAll.length + removals.length
-            } available, ${selected.length - removals.length} selected.`,
+          : strings.transferred(
+              removals.length,
+              availableLabel,
+              availableAll.length + removals.length,
+              selected.length - removals.length,
+            ),
       );
     },
     [
@@ -609,6 +619,7 @@ export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(functi
       selected,
       selectedSet,
       setSelected,
+      strings,
     ],
   );
 
@@ -663,7 +674,7 @@ export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(functi
       setAnnouncement(
         labelReordered
           ? labelReordered(label, position + 1, next.length)
-          : `${label} moved to position ${position + 1} of ${next.length}.`,
+          : strings.reordered(label, position + 1, next.length),
       );
     },
     [
@@ -679,6 +690,7 @@ export const TransferList = forwardRef<HTMLDivElement, TransferListProps>(functi
       selectedSet,
       selectedShown,
       setSelected,
+      strings,
     ],
   );
 

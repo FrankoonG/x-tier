@@ -9,6 +9,7 @@ import {
 } from 'react';
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './SegmentedControl.css';
 
 export type SegmentedControlSize = 'sm' | 'md' | 'lg';
@@ -70,8 +71,9 @@ function cssVars(vars: Record<string, string | number>): CSSProperties {
  * and disabled segments are skipped rather than focused-and-ignored.
  */
 export const SegmentedControl = forwardRef<HTMLDivElement, SegmentedControlProps>(
-  function SegmentedControl(
-    {
+  function SegmentedControl(props, ref) {
+    const strings = useStratumStrings().segmentedControl;
+    const {
       items,
       value,
       defaultValue = null,
@@ -79,14 +81,12 @@ export const SegmentedControl = forwardRef<HTMLDivElement, SegmentedControlProps
       size = 'md',
       fullWidth = false,
       disabled = false,
-      label = 'Options',
+      label = strings.label,
       className,
       style,
       onKeyDown,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
     const generatedId = useId();
     const [selected, setSelected] = useControllableState<string | null>({
       value,

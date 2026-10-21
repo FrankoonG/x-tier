@@ -35,6 +35,7 @@ import {
   scheduleReturnFocus,
   useIsomorphicLayoutEffect,
 } from '../Popover/overlayFocus';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Dialog.css';
 
 export type DialogSize = 'sm' | 'md' | 'lg' | 'xl' | 'full';
@@ -320,7 +321,11 @@ const CloseIcon = () => (
 /* -------------------------------------------------------------------------- */
 
 const DialogImpl = forwardRef<HTMLDivElement, DialogProps>(function DialogImpl(
-  {
+  props,
+  forwardedRef,
+) {
+  const strings = useStratumStrings().dialog;
+  const {
     open,
     onOpenChange,
     title,
@@ -331,7 +336,7 @@ const DialogImpl = forwardRef<HTMLDivElement, DialogProps>(function DialogImpl(
     dismissBehavior = 'layer',
     autoResize = false,
     showCloseButton,
-    closeLabel = 'Close',
+    closeLabel = strings.close,
     hideTitle = false,
     originRef,
     origin,
@@ -341,9 +346,7 @@ const DialogImpl = forwardRef<HTMLDivElement, DialogProps>(function DialogImpl(
     className,
     style,
     ...rest
-  },
-  forwardedRef,
-) {
+  } = props;
   const nodeId = useFloatingNodeId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const generatedId = useId();

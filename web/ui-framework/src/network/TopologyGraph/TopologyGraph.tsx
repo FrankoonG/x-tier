@@ -18,6 +18,7 @@ import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
 import { useMeasure } from '../../hooks/useMeasure';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { UNOBSERVED, formatBytes, formatPercent, formatRate, truncateId } from '../format';
 import { NodeGlyph } from './NodeGlyph';
 import {
@@ -270,6 +271,8 @@ const ROLES: GraphRole[] = [
   'disabled',
 ];
 
+/** English role names; exported as `TOPOLOGY_ROLE_LABELS`. What renders
+ * follows the strings provider (`topologyGraph.role*`). */
 const DEFAULT_ROLE_LABELS: Record<GraphRole, string> = {
   self: 'this node',
   reachable: 'reachable',
@@ -278,13 +281,6 @@ const DEFAULT_ROLE_LABELS: Record<GraphRole, string> = {
   native: 'native',
   nested: 'nested',
   disabled: 'disabled',
-};
-
-const DEFAULT_STATUS_LABELS: Record<EdgeStatus, string> = {
-  ok: 'link healthy',
-  degraded: 'link degraded',
-  down: 'link down',
-  unknown: 'link state not observed',
 };
 
 /**
@@ -379,9 +375,6 @@ const BUILT_IN_STATUS_STYLES: Record<EdgeStatus, ResolvedStatusStyle> = {
  */
 const UNKNOWN_ROLE_SHAPE: TopologyRoleShape = 'hexagon';
 const UNKNOWN_STATUS_DASH = '7 3 2 3';
-
-const DEFAULT_INSTRUCTIONS =
-  'Interactive topology. Arrow keys move to a connected node. Enter or Space selects the focused node, Escape clears the selection. Hold Shift with an arrow key to move a node. Page Down and Page Up step through every node including unconnected ones. Home jumps to the root node. Plus and minus zoom, and 0 resets the view.';
 
 const EMPTY_POSITIONS: Record<string, GraphPoint> = {};
 
@@ -633,7 +626,11 @@ export interface TopologyGraphProps
  *     dropped under `forced-colors`, where shape and dash carry the meaning.
  */
 export const TopologyGraph = forwardRef<HTMLDivElement, TopologyGraphProps>(function TopologyGraph(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().topologyGraph;
+  const {
     nodes: nodesProp,
     edges: edgesProp,
 
@@ -687,29 +684,27 @@ export const TopologyGraph = forwardRef<HTMLDivElement, TopologyGraphProps>(func
     description = true,
     maxDescribedNeighbours = 8,
 
-    label = 'Network topology',
-    roleDescription = 'network topology graph',
-    instructions = DEFAULT_INSTRUCTIONS,
+    label = strings.label,
+    roleDescription = strings.roleDescription,
+    instructions = strings.instructions,
     roleLabels,
     statusLabels,
-    connectionsLabel = (n) => (n === 1 ? '1 connection' : `${n} connections`),
-    moreLabel = (n) => `and ${n} more`,
-    summaryLabel = (n, e) =>
-      `Topology with ${n} node${n === 1 ? '' : 's'} and ${e} link${e === 1 ? '' : 's'}.`,
-    selectedLabel = 'selected',
-    pathLabel = (hop, total) => `hop ${hop} of ${total} on the selected path`,
-    transitLabel = 'transit node',
-    unobservedLabel = 'not observed',
-    emptyLabel = 'No nodes to display',
-    zoomInLabel = 'Zoom in',
-    zoomOutLabel = 'Zoom out',
-    resetViewLabel = 'Reset view',
+    connectionsLabel = strings.connections,
+    moreLabel = strings.more,
+    summaryLabel = (n: number, e: number) =>
+      strings.summary(strings.nodeCount(n), strings.linkCount(e)),
+    selectedLabel = strings.selected,
+    pathLabel = strings.path,
+    transitLabel = strings.transit,
+    unobservedLabel = strings.unobserved,
+    emptyLabel = strings.empty,
+    zoomInLabel = strings.zoomIn,
+    zoomOutLabel = strings.zoomOut,
+    resetViewLabel = strings.resetView,
 
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const uid = useId();
   const gridId = `${uid}-grid`;
   const instructionsId = `${uid}-instructions`;
@@ -1193,11 +1188,19 @@ export const TopologyGraph = forwardRef<HTMLDivElement, TopologyGraphProps>(func
 
   /* -- Text ---------------------------------------------------------------- */
 
-  // Precedence: the English defaults, then a registered style's own `label`,
+  // Precedence: the built-in names, then a registered style's own `label`,
   // then `roleLabels`. A registered role with neither falls back to its key,
   // which is still text — a role must never be announced as nothing at all.
   const roleText = useMemo(() => {
-    const out: Record<string, string> = { ...DEFAULT_ROLE_LABELS };
+    const out: Record<string, string> = {
+      self: strings.roleSelf,
+      reachable: strings.roleReachable,
+      medium: strings.roleMedium,
+      offline: strings.roleOffline,
+      native: strings.roleNative,
+      nested: strings.roleNested,
+      disabled: strings.roleDisabled,
+    } satisfies Record<GraphRole, string>;
     for (const [key, style] of roleStyles) if (style.label) out[key] = style.label;
     if (roleLabels) {
       for (const [key, text] of Object.entries(roleLabels)) {
@@ -1205,10 +1208,15 @@ export const TopologyGraph = forwardRef<HTMLDivElement, TopologyGraphProps>(func
       }
     }
     return out;
-  }, [roleStyles, roleLabels]);
+  }, [roleStyles, roleLabels, strings]);
 
   const statusText = useMemo(() => {
-    const out: Record<string, string> = { ...DEFAULT_STATUS_LABELS };
+    const out: Record<string, string> = {
+      ok: strings.statusOk,
+      degraded: strings.statusDegraded,
+      down: strings.statusDown,
+      unknown: strings.statusUnknown,
+    } satisfies Record<EdgeStatus, string>;
     for (const [key, style] of statusStyles) if (style.label) out[key] = style.label;
     if (statusLabels) {
       for (const [key, text] of Object.entries(statusLabels)) {
@@ -1216,7 +1224,7 @@ export const TopologyGraph = forwardRef<HTMLDivElement, TopologyGraphProps>(func
       }
     }
     return out;
-  }, [statusStyles, statusLabels]);
+  }, [statusStyles, statusLabels, strings]);
 
   // A Map rather than `nodes.find`: accessible names are rebuilt on every
   // render, and a drag re-renders on every pointer move, so a linear scan per
@@ -1282,19 +1290,19 @@ export const TopologyGraph = forwardRef<HTMLDivElement, TopologyGraphProps>(func
         statusText[e.status] ?? e.status,
       ];
       if (e.traffic.kind === 'unobserved') {
-        bits.push(`throughput ${unobservedLabel}`);
+        bits.push(strings.throughput(unobservedLabel));
       } else {
         bits.push(
           `${e.traffic.direction === 'forward' ? '→' : '←'} ${formatRate(e.traffic.magnitude)}`,
         );
       }
       if (typeof e.edge.capacity === 'number' && Number.isFinite(e.edge.capacity)) {
-        bits.push(`capacity ${formatBytes(e.edge.capacity, { base: 'decimal' })}/s`);
+        bits.push(strings.capacity(`${formatBytes(e.edge.capacity, { base: 'decimal' })}/s`));
         if (e.utilisation !== null) bits.push(formatPercent(e.utilisation));
       }
       return bits.join(' · ');
     },
-    [nameOf, statusText, unobservedLabel],
+    [nameOf, statusText, unobservedLabel, strings],
   );
 
   /* -- Emphasis ------------------------------------------------------------ */

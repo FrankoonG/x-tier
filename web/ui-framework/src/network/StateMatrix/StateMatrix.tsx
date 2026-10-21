@@ -1,5 +1,6 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './StateMatrix.css';
 
 /**
@@ -106,17 +107,19 @@ function rendersUnobserved(value: unknown): boolean {
  * drawn as degraded.
  */
 export const StateMatrix = forwardRef<HTMLDListElement, StateMatrixProps>(function StateMatrix(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().stateMatrix;
+  const {
     dimensions,
     layout = 'inline',
     size = 'md',
-    unobservedLabel = 'not observed',
+    unobservedLabel = strings.unobserved,
     label,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   return (
     <dl
       // Before the spread: `label` is optional, so after it the `undefined`
@@ -174,8 +177,8 @@ export const StateMatrix = forwardRef<HTMLDListElement, StateMatrixProps>(functi
                 {observed ? d.value : unobservedLabel}
               </span>
               {d.explicit && observed && (
-                <span className="stratum-state-matrix__explicit" title="Explicitly configured">
-                  <span className="stratum-visually-hidden">, explicitly configured</span>
+                <span className="stratum-state-matrix__explicit" title={strings.explicitTitle}>
+                  <span className="stratum-visually-hidden">{`, ${strings.explicit}`}</span>
                   {/* A map pin — "an operator pinned this value here".
                     *
                     * Two earlier glyphs were rejected against the rendered

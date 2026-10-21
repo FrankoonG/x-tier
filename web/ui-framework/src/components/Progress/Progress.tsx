@@ -1,5 +1,6 @@
 import { forwardRef, useId, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Progress.css';
 
 export type ProgressVariant =
@@ -74,8 +75,9 @@ const defaultFormat = (value: number, min: number, max: number): string => {
  * a static tinted track. Losing the loop does not lose the meaning: the bar is
  * still visibly in a busy state, and `aria-busy` says so regardless.
  */
-export const Progress = forwardRef<HTMLDivElement, ProgressProps>(function Progress(
-  {
+export const Progress = forwardRef<HTMLDivElement, ProgressProps>(function Progress(props, ref) {
+  const strings = useStratumStrings().progress;
+  const {
     value,
     min = 0,
     max = 100,
@@ -86,7 +88,7 @@ export const Progress = forwardRef<HTMLDivElement, ProgressProps>(function Progr
     showValue = false,
     formatValue = defaultFormat,
     valueText,
-    indeterminateLabel = 'Working',
+    indeterminateLabel = strings.indeterminate,
     inverted = false,
     className,
     // Pulled off `rest` deliberately: naming attributes belong on the element
@@ -95,9 +97,7 @@ export const Progress = forwardRef<HTMLDivElement, ProgressProps>(function Progr
     'aria-labelledby': ariaLabelledBy,
     'aria-describedby': ariaDescribedBy,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const reactId = useId();
   const labelId = `${reactId}-label`;
 

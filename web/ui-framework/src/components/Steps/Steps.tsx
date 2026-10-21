@@ -1,5 +1,6 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Steps.css';
 
 export type StepStatus = 'complete' | 'current' | 'upcoming' | 'error';
@@ -92,25 +93,24 @@ function resolveStatus(step: StepItem, index: number, activeStep: number): StepS
  * disabled buttons instead would put four dead tab stops in front of a keyboard
  * user before they reach the form the wizard is actually asking them to fill in.
  */
-export const Steps = forwardRef<HTMLElement, StepsProps>(function Steps(
-  {
+export const Steps = forwardRef<HTMLElement, StepsProps>(function Steps(props, ref) {
+  const strings = useStratumStrings().steps;
+  const {
     steps,
     activeStep = 0,
     orientation = 'horizontal',
     size = 'md',
     onStepSelect,
     showNumbers = true,
-    label = 'Progress',
-    labelComplete = 'Completed',
-    labelCurrent = 'Current step',
-    labelUpcoming = 'Not started',
-    labelError = 'Error',
-    labelStep = (index: number, total: number) => `Step ${index + 1} of ${total}`,
+    label = strings.label,
+    labelComplete = strings.complete,
+    labelCurrent = strings.current,
+    labelUpcoming = strings.upcoming,
+    labelError = strings.error,
+    labelStep = (index: number, total: number) => strings.step(index + 1, total),
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const total = steps.length;
   const interactive = typeof onStepSelect === 'function';
 
@@ -162,7 +162,7 @@ export const Steps = forwardRef<HTMLElement, StepsProps>(function Steps(
                * reading, and the ordinal and status are exactly the parts the
                * visual marker conveys and a screen reader cannot see. */}
               <span className="stratum-visually-hidden">
-                {`${labelStep(index, total)}. ${statusLabel[status]}.`}
+                {strings.announcement(labelStep(index, total), statusLabel[status])}
               </span>
               {marker}
               <span className="stratum-steps__text">

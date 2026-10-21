@@ -13,6 +13,7 @@ import { useFieldControl } from '../../components/Field/Field';
 import { Select } from '../../components/Select/Select';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { UNOBSERVED, formatBytes, formatCount } from '../format';
 import {
   ValidityMark,
@@ -193,8 +194,9 @@ const DEFAULT_FORMAT_RESOLVED = (bytes: number | null, base: 'binary' | 'decimal
  * second — the readout shows the unresolved label rather than `0 B`.
  */
 export const ByteSizeInput = forwardRef<HTMLInputElement, ByteSizeInputProps>(
-  function ByteSizeInput(
-    {
+  function ByteSizeInput(props, ref) {
+    const strings = useStratumStrings().byteSizeInput;
+    const {
       value,
       defaultValue = null,
       onChange,
@@ -218,21 +220,21 @@ export const ByteSizeInput = forwardRef<HTMLInputElement, ByteSizeInputProps>(
       showMessage = true,
       validateOnBlurOnly = true,
 
-      unitLabel = 'Unit',
+      unitLabel = strings.unit,
       unitLabels,
       formatResolved = DEFAULT_FORMAT_RESOLVED,
-      unresolvedLabel = 'not set',
+      unresolvedLabel = strings.unresolved,
 
-      messageRequired = 'Enter a size.',
-      messageNotANumber = 'Enter a number.',
-      messageNegative = 'A size cannot be negative.',
+      messageRequired = strings.required,
+      messageNotANumber = strings.notANumber,
+      messageNegative = strings.negative,
       messageMin,
       messageMax,
-      messageInteger = 'Must resolve to a whole number of bytes.',
+      messageInteger = strings.integer,
 
       hint,
-      labelValid = 'valid',
-      labelInvalid = 'invalid',
+      labelValid = strings.valid,
+      labelInvalid = strings.invalid,
       invalid: invalidProp = false,
       fullWidth = true,
       wrapperClassName,
@@ -244,9 +246,8 @@ export const ByteSizeInput = forwardRef<HTMLInputElement, ByteSizeInputProps>(
       onFocus,
       id: idProp,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
+
     /* Wiring published by an enclosing `<Field>`. Outside one this is an inert
      * object, so the standalone case needs no branch. The Field's `<label for>`
      * already points at `field.id`, so adopting it is not optional. */
@@ -368,7 +369,7 @@ export const ByteSizeInput = forwardRef<HTMLInputElement, ByteSizeInputProps>(
           valid: false,
           bytes: resolved,
           unit: unitState,
-          message: messageMin?.(min) ?? `Must be at least ${formatBytes(min, { base })}.`,
+          message: messageMin?.(min) ?? strings.min(formatBytes(min, { base })),
         };
       }
       if (max !== undefined && resolved > max) {
@@ -377,7 +378,7 @@ export const ByteSizeInput = forwardRef<HTMLInputElement, ByteSizeInputProps>(
           valid: false,
           bytes: resolved,
           unit: unitState,
-          message: messageMax?.(max) ?? `Must be at most ${formatBytes(max, { base })}.`,
+          message: messageMax?.(max) ?? strings.max(formatBytes(max, { base })),
         };
       }
       return { empty: false, valid: true, bytes: resolved, unit: unitState, message: null };
@@ -396,6 +397,7 @@ export const ByteSizeInput = forwardRef<HTMLInputElement, ByteSizeInputProps>(
       messageInteger,
       messageMin,
       messageMax,
+      strings,
     ]);
 
     const emitValid = useEventCallback(onValidChange);

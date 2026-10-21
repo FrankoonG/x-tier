@@ -15,6 +15,7 @@ import { useFieldControl } from '../../components/Field/Field';
 import { Select, type SelectOption } from '../../components/Select/Select';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { AddressInput, type AddressKind } from '../AddressInput/AddressInput';
 import { PortRangeInput } from '../PortRangeInput/PortRangeInput';
 import { CredentialField } from '../CredentialField/CredentialField';
@@ -188,9 +189,6 @@ export interface ProtocolPickerProps
   wrapperClassName?: string;
 }
 
-const DEFAULT_FIELDS_LABEL = (protocolLabel: string) => `${protocolLabel} settings`;
-const DEFAULT_REQUIRED_MESSAGE = (fieldLabel: string) => `${fieldLabel} is required.`;
-
 function isEmptyValue(value: FieldValue): boolean {
   return value === null || value === undefined || value === '';
 }
@@ -234,8 +232,9 @@ function defaultsFor(protocol: ProtocolDescriptor | undefined): FieldValues {
  * carrying values over is opt-in (`keepSharedValues`) rather than automatic.
  */
 export const ProtocolPicker = forwardRef<HTMLDivElement, ProtocolPickerProps>(
-  function ProtocolPicker(
-    {
+  function ProtocolPicker(props, ref) {
+    const strings = useStratumStrings().protocolPicker;
+    const {
       protocols,
       value,
       defaultValue = null,
@@ -254,12 +253,12 @@ export const ProtocolPicker = forwardRef<HTMLDivElement, ProtocolPickerProps>(
       showDescription = true,
       showRequiredErrors = false,
 
-      protocolLabel = 'Protocol',
-      placeholderLabel = 'Select a protocol…',
-      fieldsLabel = DEFAULT_FIELDS_LABEL,
-      requiredLabel = '(required)',
-      requiredMessage = DEFAULT_REQUIRED_MESSAGE,
-      protocolRequiredMessage = 'Select a protocol.',
+      protocolLabel = strings.protocol,
+      placeholderLabel = strings.placeholder,
+      fieldsLabel = strings.fields,
+      requiredLabel = strings.required,
+      requiredMessage = strings.requiredMessage,
+      protocolRequiredMessage = strings.protocolRequired,
 
       className,
       wrapperClassName,
@@ -270,9 +269,8 @@ export const ProtocolPicker = forwardRef<HTMLDivElement, ProtocolPickerProps>(
       'aria-labelledby': ariaLabelledBy,
       'aria-describedby': ariaDescribedBy,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
+
     /* Wiring published by an enclosing `<Field>`. Named `fieldControl` rather
      * than `field`, because inside `renderField` below `field` is the registry's
      * FieldSpec — two entirely different things, and shadowing one with the

@@ -2,6 +2,7 @@ import { forwardRef, useRef, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { Input, setNativeInputValue, useMergedRefs, type InputProps } from '../Input/Input';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './PasswordInput.css';
 
 /**
@@ -198,17 +199,18 @@ export interface PasswordInputProps
  *   explicit user action.
  */
 export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
-  function PasswordInput(
-    {
+  function PasswordInput(props, ref) {
+    const strings = useStratumStrings().passwordInput;
+    const {
       revealed: revealedProp,
       defaultRevealed = false,
       onRevealedChange,
       hideRevealToggle = false,
-      revealLabel = 'Show password',
+      revealLabel = strings.reveal,
       // Deprecated and deliberately unread: destructured only so it never
       // reaches the DOM through `...rest`.
       hideLabel: _hideLabel,
-      generateLabel = 'Generate password',
+      generateLabel = strings.generate,
       onGenerate,
       generate = false,
       generateValue,
@@ -222,9 +224,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
       className,
       autoComplete,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
     const innerRef = useRef<HTMLInputElement | null>(null);
     const mergedRef = useMergedRefs<HTMLInputElement>(innerRef, ref);
 

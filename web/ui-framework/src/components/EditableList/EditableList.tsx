@@ -19,6 +19,7 @@ import { useControllableState } from '../../hooks/useControllableState';
 import { VisuallyHidden } from '../../primitives/VisuallyHidden';
 import { InlineMessage } from '../InlineMessage/InlineMessage';
 import { useIsomorphicLayoutEffect } from '../Popover/overlayFocus';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import {
   applyShift,
   clearShift,
@@ -391,7 +392,11 @@ const PlusIcon = () => (
  * the dragging state lives on the row as `data-dragging` and dies with it.
  */
 function EditableListInner<T>(
-  {
+  props: EditableListProps<T>,
+  ref: ForwardedRef<HTMLDivElement>,
+): ReactElement {
+  const strings = useStratumStrings().editableList;
+  const {
     items: itemsProp,
     defaultItems,
     onItemsChange,
@@ -412,32 +417,30 @@ function EditableListInner<T>(
     disabled = false,
     emptyState,
     errorSummary,
-    itemLabel = 'Row',
+    itemLabel = strings.item,
     addLabel,
     labelRow,
-    labelBlankRow = 'New row',
-    labelBlankRowNoRemove = 'This row is empty.',
+    labelBlankRow = strings.blankRow,
+    labelBlankRowNoRemove = strings.blankRowNoRemove,
     labelRemove,
     labelDuplicate,
     labelReorder,
     labelMoveUp,
     labelMoveDown,
-    labelDropDone = 'Drop here',
-    labelReorderHint = 'Press Enter to lift, then Arrow Up or Arrow Down to move, Enter to drop, Escape to cancel.',
+    labelDropDone = strings.dropDone,
+    labelReorderHint = strings.reorderHint,
     labelAdded,
     labelRemoved,
     labelDuplicated,
     labelMoved,
-    labelAtStart = 'Already first.',
-    labelAtEnd = 'Already last.',
+    labelAtStart = strings.atStart,
+    labelAtEnd = strings.atEnd,
     labelMinReached,
     labelMaxReached,
     labelErrorSummary,
     className,
     ...rest
-  }: EditableListProps<T>,
-  ref: ForwardedRef<HTMLDivElement>,
-): ReactElement {
+  } = props;
   const uid = useId();
   const hintId = `${uid}hint`;
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -605,8 +608,8 @@ function EditableListInner<T>(
         ? labelBlankRow
         : labelRow
           ? labelRow(index, reportedCount)
-          : `${itemLabel} ${index + 1} of ${reportedCount}`,
-    [ghostIndex, labelBlankRow, labelRow, itemLabel, reportedCount],
+          : strings.row(itemLabel, index + 1, reportedCount),
+    [ghostIndex, labelBlankRow, labelRow, itemLabel, reportedCount, strings],
   );
 
   const insertAt = useCallback(
@@ -614,7 +617,7 @@ function EditableListInner<T>(
       if (disabled || !createItem) return;
       if (maxRows !== undefined && items.length >= maxRows) {
         setAnnouncement(
-          labelMaxReached ? labelMaxReached(maxRows) : `Cannot add more than ${maxRows} ${itemLabel.toLowerCase()}s.`,
+          labelMaxReached ? labelMaxReached(maxRows) : strings.maxReached(itemLabel.toLowerCase(), maxRows),
         );
         return;
       }
@@ -628,7 +631,7 @@ function EditableListInner<T>(
       setAnnouncement(
         labelAdded
           ? labelAdded(at, nextItems.length)
-          : `${itemLabel} ${at + 1} added. ${nextItems.length} total.`,
+          : strings.added(itemLabel, at + 1, nextItems.length),
       );
     },
     [
@@ -642,6 +645,7 @@ function EditableListInner<T>(
       labelMaxReached,
       maxRows,
       requestRowFocus,
+      strings,
     ],
   );
 
@@ -652,7 +656,7 @@ function EditableListInner<T>(
         setAnnouncement(
           labelMinReached
             ? labelMinReached(minRows)
-            : `At least ${minRows} ${itemLabel.toLowerCase()}${minRows === 1 ? '' : 's'} required.`,
+            : strings.minReached(itemLabel.toLowerCase(), minRows),
         );
         return;
       }
@@ -678,7 +682,7 @@ function EditableListInner<T>(
       setAnnouncement(
         labelRemoved
           ? labelRemoved(index, nextItems.length)
-          : `${itemLabel} ${index + 1} removed. ${nextItems.length} remaining.`,
+          : strings.removed(itemLabel, index + 1, nextItems.length),
       );
     },
     [
@@ -693,6 +697,7 @@ function EditableListInner<T>(
       removable,
       requestAddFocus,
       requestRowFocus,
+      strings,
     ],
   );
 
@@ -703,7 +708,7 @@ function EditableListInner<T>(
       if (source === undefined) return;
       if (maxRows !== undefined && items.length >= maxRows) {
         setAnnouncement(
-          labelMaxReached ? labelMaxReached(maxRows) : `Cannot add more than ${maxRows} ${itemLabel.toLowerCase()}s.`,
+          labelMaxReached ? labelMaxReached(maxRows) : strings.maxReached(itemLabel.toLowerCase(), maxRows),
         );
         return;
       }
@@ -716,7 +721,7 @@ function EditableListInner<T>(
       setAnnouncement(
         labelDuplicated
           ? labelDuplicated(index, nextItems.length)
-          : `${itemLabel} ${index + 1} duplicated. ${nextItems.length} total.`,
+          : strings.duplicated(itemLabel, index + 1, nextItems.length),
       );
     },
     [
@@ -730,6 +735,7 @@ function EditableListInner<T>(
       labelMaxReached,
       maxRows,
       requestRowFocus,
+      strings,
     ],
   );
 
@@ -764,7 +770,7 @@ function EditableListInner<T>(
       setAnnouncement(
         labelMoved
           ? labelMoved(from, target, nextItems.length)
-          : `${itemLabel} moved to position ${target + 1} of ${nextItems.length}.`,
+          : strings.moved(itemLabel, target + 1, nextItems.length),
       );
     },
     [
@@ -778,6 +784,7 @@ function EditableListInner<T>(
       labelMoved,
       reorderable,
       requestRowFocus,
+      strings,
     ],
   );
 
@@ -1035,9 +1042,7 @@ function EditableListInner<T>(
               <InlineMessage variant="danger" size="xs" role="status">
                 {labelErrorSummary
                   ? labelErrorSummary(invalidCount, reportedCount)
-                  : `${invalidCount} of ${reportedCount} ${itemLabel.toLowerCase()}${
-                      reportedCount === 1 ? '' : 's'
-                    } need attention.`}
+                  : strings.errorSummary(itemLabel.toLowerCase(), invalidCount, reportedCount)}
               </InlineMessage>
             )
           : null;
@@ -1137,7 +1142,7 @@ function EditableListInner<T>(
                         aria-label={
                           labelReorder
                             ? labelReorder(index, reportedCount)
-                            : `Reorder ${itemLabel.toLowerCase()} ${index + 1}`
+                            : strings.reorder(itemLabel.toLowerCase(), index + 1)
                         }
                         aria-pressed={lifted}
                         aria-describedby={hintId}
@@ -1178,7 +1183,7 @@ function EditableListInner<T>(
                         aria-label={
                           labelMoveUp
                             ? labelMoveUp(index, reportedCount)
-                            : `Move ${itemLabel.toLowerCase()} ${index + 1} up`
+                            : strings.moveUp(itemLabel.toLowerCase(), index + 1)
                         }
                         aria-disabled={isFirst || undefined}
                         onClick={() => {
@@ -1198,7 +1203,7 @@ function EditableListInner<T>(
                         aria-label={
                           labelMoveDown
                             ? labelMoveDown(index, reportedCount)
-                            : `Move ${itemLabel.toLowerCase()} ${index + 1} down`
+                            : strings.moveDown(itemLabel.toLowerCase(), index + 1)
                         }
                         aria-disabled={isLast || undefined}
                         onClick={() => {
@@ -1231,7 +1236,7 @@ function EditableListInner<T>(
                       aria-label={
                         labelDuplicate
                           ? labelDuplicate(index, reportedCount)
-                          : `Duplicate ${itemLabel.toLowerCase()} ${index + 1}`
+                          : strings.duplicate(itemLabel.toLowerCase(), index + 1)
                       }
                       aria-disabled={!canAddMore || disabled || undefined}
                       onClick={() => duplicateAt(index)}
@@ -1248,7 +1253,7 @@ function EditableListInner<T>(
                       aria-label={
                         labelRemove
                           ? labelRemove(index, reportedCount)
-                          : `Remove ${itemLabel.toLowerCase()} ${index + 1}`
+                          : strings.remove(itemLabel.toLowerCase(), index + 1)
                       }
                       // `aria-disabled`, never `disabled`: a control that drops
                       // out of the tab order the moment you hit the floor moves
@@ -1283,7 +1288,7 @@ function EditableListInner<T>(
           onClick={() => insertAt(items.length)}
         >
           <PlusIcon />
-          <span>{addLabel ?? `Add ${itemLabel.toLowerCase()}`}</span>
+          <span>{addLabel ?? strings.add(itemLabel.toLowerCase())}</span>
         </button>
       )}
 

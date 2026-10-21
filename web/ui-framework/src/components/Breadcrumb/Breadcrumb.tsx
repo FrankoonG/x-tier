@@ -25,6 +25,7 @@ import {
   useRole,
 } from '@floating-ui/react';
 import { usePresence } from '../../hooks/usePresence';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Breadcrumb.css';
 
 export type BreadcrumbSize = 'sm' | 'md';
@@ -293,7 +294,11 @@ function OverflowMenu({ items, offsets, label, onItemClick }: OverflowMenuProps)
  * "list, 7 items" for a four-level trail.
  */
 export const Breadcrumb = forwardRef<HTMLElement, BreadcrumbProps>(function Breadcrumb(
-  {
+  props,
+  ref,
+) {
+  const strings = useStratumStrings().breadcrumb;
+  const {
     items,
     maxItems,
     itemsBeforeCollapse = 1,
@@ -301,13 +306,11 @@ export const Breadcrumb = forwardRef<HTMLElement, BreadcrumbProps>(function Brea
     separator,
     size = 'md',
     onItemClick,
-    label = 'Breadcrumb',
-    labelExpand = 'Show hidden breadcrumbs',
+    label = strings.label,
+    labelExpand = strings.expand,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const total = items.length;
   const sep = separator ?? <ChevronSeparator />;
 

@@ -1,5 +1,6 @@
 import { forwardRef, useMemo, type HTMLAttributes } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './DegradationLadder.css';
 
 /**
@@ -95,8 +96,9 @@ export interface DegradationLadderProps extends Omit<HTMLAttributes<HTMLDivEleme
  * distinction an operator needs to debug it.
  */
 export const DegradationLadder = forwardRef<HTMLDivElement, DegradationLadderProps>(
-  function DegradationLadder(
-    {
+  function DegradationLadder(props, ref) {
+    const strings = useStratumStrings().degradationLadder;
+    const {
       rungs,
       active,
       explicit = false,
@@ -104,18 +106,16 @@ export const DegradationLadder = forwardRef<HTMLDivElement, DegradationLadderPro
       size = 'md',
       label,
       showRank = true,
-      labelActive = 'in use',
-      labelRejected = 'tried, rejected',
-      labelUnattempted = 'not attempted',
-      labelUnavailable = 'unavailable',
-      labelPreferred = 'preferred',
-      labelExplicit = 'chosen explicitly',
-      labelNoneActive = 'no strategy in use',
+      labelActive = strings.active,
+      labelRejected = strings.rejected,
+      labelUnattempted = strings.unattempted,
+      labelUnavailable = strings.unavailable,
+      labelPreferred = strings.preferred,
+      labelExplicit = strings.explicit,
+      labelNoneActive = strings.noneActive,
       className,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
     const activeIndex = useMemo(() => {
       // `null` is a positive statement that nothing is running, so it must not
       // fall through to outcome-sniffing.

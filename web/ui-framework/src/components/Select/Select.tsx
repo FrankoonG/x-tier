@@ -33,6 +33,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { usePresence } from '../../hooks/usePresence';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Select.css';
 
 /* Positioning geometry — see the note in Menu.tsx. */
@@ -160,17 +161,18 @@ function buildSections(options: readonly SelectOption[]): {
  * like a native `<select>`), `Enter`/`Space` commit, `Tab` commits and leaves,
  * `Escape` closes and leaves the value untouched.
  */
-export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select(
-  {
+export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select(props, forwardedRef) {
+  const strings = useStratumStrings().select;
+  const {
     options,
     value: valueProp,
     defaultValue = null,
     onChange,
-    placeholder = 'Select an option',
+    placeholder = strings.placeholder,
     size: sizeProp = 'md',
     invalid = false,
     fullWidth = false,
-    emptyLabel = 'No options',
+    emptyLabel = strings.empty,
     open: openProp,
     defaultOpen = false,
     onOpenChange,
@@ -180,9 +182,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
     disabled = false,
     className,
     ...rest
-  },
-  forwardedRef,
-) {
+  } = props;
   const [value, setValue] = useControllableState<string | null>({
     value: valueProp,
     defaultValue,

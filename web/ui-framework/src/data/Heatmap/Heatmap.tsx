@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { UNOBSERVED, formatCount, latencyStatus } from '../../network/format';
 import { ChartTable, clamp, type ChartTableRow } from '../chart';
 import './Heatmap.css';
@@ -112,8 +113,9 @@ const STATUS_ORDER: readonly HeatmapStatus[] = ['ok', 'degraded', 'failed'];
  * the ends of a row, `Escape` releases it, and every move is announced through
  * a polite live region. The full grid is also available as a table.
  */
-export const Heatmap = forwardRef<HTMLDivElement, HeatmapProps>(function Heatmap(
-  {
+export const Heatmap = forwardRef<HTMLDivElement, HeatmapProps>(function Heatmap(props, ref) {
+  const strings = useStratumStrings().heatmap;
+  const {
     rows,
     columns,
     value,
@@ -130,23 +132,26 @@ export const Heatmap = forwardRef<HTMLDivElement, HeatmapProps>(function Heatmap
     formatValue = (v) => (v == null || !Number.isFinite(v) ? UNOBSERVED : formatCount(v)),
     showLegend = true,
     label,
-    legendLabel = 'Value scale',
-    lowLabel = 'Low',
-    highLabel = 'High',
-    statusLabels = { ok: 'OK', degraded: 'Degraded', failed: 'Failed' },
-    noDataLabel = 'not observed',
-    emptyLabel = 'No data',
-    scrubLabel = 'Grid cursor',
-    scrubHint = 'Use the arrow keys to move between cells.',
-    tableCaption = 'Grid data',
-    rowAxisLabel = 'Row',
+    legendLabel = strings.legend,
+    lowLabel = strings.low,
+    highLabel = strings.high,
+    statusLabels = {
+      ok: strings.statusOk,
+      degraded: strings.statusDegraded,
+      failed: strings.statusFailed,
+    },
+    noDataLabel = strings.noData,
+    emptyLabel = strings.empty,
+    scrubLabel = strings.scrub,
+    scrubHint = strings.scrubHint,
+    tableCaption = strings.tableCaption,
+    rowAxisLabel = strings.rowAxis,
     accessibleTable = true,
     onCellClick,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   const uid = useId();
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState<{ r: number; c: number } | null>(null);
@@ -307,28 +312,32 @@ export const Heatmap = forwardRef<HTMLDivElement, HeatmapProps>(function Heatmap
   }, [cursor, rows, columns, grid.cells, rowHeaderWidth, columnLabelHeight, step]);
 
   const readout = active
-    ? `${active.row.label ?? active.row.id}, ${active.col.label ?? active.col.id}: ${
-        active.cell.value == null ? noDataLabel : formatValue(active.cell.value)
-      }`
+    ? strings.readout(
+        active.row.label ?? active.row.id,
+        active.col.label ?? active.col.id,
+        active.cell.value == null ? noDataLabel : formatValue(active.cell.value),
+      )
     : '';
 
   /* -- Text alternative ---------------------------------------------------- */
 
   const summary = useMemo(() => {
-    const head = label ? `${label}. ` : '';
-    if (!hasData) return `${head}${emptyLabel}`;
+    const titled = (text: string) => (label ? strings.titled(label, text) : text);
+    if (!hasData) return titled(emptyLabel);
     const total = rows.length * columns.length;
     const missing = total - grid.observed;
     const range =
       scale === 'sequential'
-        ? `, values ${formatValue(grid.domainLo)} to ${formatValue(grid.domainHi)}`
+        ? strings.summaryRange(formatValue(grid.domainLo), formatValue(grid.domainHi))
         : '';
-    return (
-      `${head}Heat map, ${rows.length} rows by ${columns.length} columns${range}` +
-      (missing > 0 ? `, ${missing} cells ${noDataLabel}` : '') +
-      '.'
+    return titled(
+      strings.summary(
+        rows.length,
+        columns.length,
+        range + (missing > 0 ? strings.summaryMissing(missing, noDataLabel) : ''),
+      ),
     );
-  }, [label, hasData, emptyLabel, rows.length, columns.length, grid.observed, grid.domainLo, grid.domainHi, scale, formatValue, noDataLabel]);
+  }, [label, hasData, emptyLabel, rows.length, columns.length, grid.observed, grid.domainLo, grid.domainHi, scale, formatValue, noDataLabel, strings]);
 
   const tableRows = useMemo<ChartTableRow[]>(() => {
     if (!accessibleTable || !hasData) return [];

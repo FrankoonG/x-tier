@@ -11,6 +11,7 @@ import clsx from 'clsx';
 import { useFieldControl } from '../../components/Field/Field';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { formatCount } from '../format';
 import {
   formatPortRanges,
@@ -109,9 +110,6 @@ export interface PortRangeInputProps extends NativeInputProps, PortListOptions {
   wrapperClassName?: string;
 }
 
-const DEFAULT_COUNT_LABEL = (total: number) =>
-  total === 1 ? '1 port' : `${formatCount(total)} ports`;
-
 const EMPTY_VALIDATION: PortRangeValidation = {
   empty: true,
   valid: false,
@@ -149,8 +147,11 @@ const EMPTY_VALIDATION: PortRangeValidation = {
  * is reported as an error instead.
  */
 export const PortRangeInput = forwardRef<HTMLInputElement, PortRangeInputProps>(
-  function PortRangeInput(
-    {
+  function PortRangeInput(props, ref) {
+    const allStrings = useStratumStrings();
+    const strings = allStrings.portRangeInput;
+    const listStrings = allStrings.portList;
+    const {
       value,
       defaultValue = '',
       onChange,
@@ -165,11 +166,11 @@ export const PortRangeInput = forwardRef<HTMLInputElement, PortRangeInputProps>(
       showMessage = true,
       validateOnBlurOnly = true,
       messages,
-      countLabel = DEFAULT_COUNT_LABEL,
-      requiredMessage = 'Enter at least one port.',
+      countLabel = (total: number) => strings.ports(total, formatCount(total)),
+      requiredMessage = strings.required,
       hint,
-      labelValid = 'valid',
-      labelInvalid = 'invalid',
+      labelValid = strings.valid,
+      labelInvalid = strings.invalid,
       fullWidth = true,
       wrapperClassName,
       className,
@@ -184,9 +185,8 @@ export const PortRangeInput = forwardRef<HTMLInputElement, PortRangeInputProps>(
       onFocus,
       id: idProp,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
+
     /* Wiring published by an enclosing `<Field>`. Outside one this is an inert
      * object, so the standalone case needs no branch. The Field's `<label for>`
      * already points at `field.id`, so adopting it is not optional. */
@@ -227,7 +227,7 @@ export const PortRangeInput = forwardRef<HTMLInputElement, PortRangeInputProps>(
           ? { ...EMPTY_VALIDATION, issues: [{ code: 'required', severity: 'error', message: requiredMessage }] }
           : EMPTY_VALIDATION;
       }
-      const result = parsePortList(text, parseOptions);
+      const result = parsePortList(text, parseOptions, listStrings);
       return {
         empty: false,
         valid: result.ok,
@@ -239,7 +239,7 @@ export const PortRangeInput = forwardRef<HTMLInputElement, PortRangeInputProps>(
         ),
         normalized: result.merged.length > 0 ? formatPortRanges(result.merged, separator) : null,
       };
-    }, [text, required, requiredMessage, parseOptions, messages, separator]);
+    }, [text, required, requiredMessage, parseOptions, messages, separator, listStrings]);
 
     const emitValid = useEventCallback(onValidChange);
     const emitRanges = useEventCallback(onRangesChange);
@@ -374,7 +374,7 @@ export const PortRangeInput = forwardRef<HTMLInputElement, PortRangeInputProps>(
               {activeMessage}
               {errors.length + warnings.length > 1 && (
                 <span className="stratum-port-range__more">
-                  {` (+${errors.length + warnings.length - 1} more)`}
+                  {` ${strings.more(errors.length + warnings.length - 1)}`}
                 </span>
               )}
             </span>

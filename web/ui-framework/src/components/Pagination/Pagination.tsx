@@ -2,6 +2,7 @@ import { forwardRef, useId, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { Select } from '../Select/Select';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Pagination.css';
 
 export type PaginationSize = 'sm' | 'md';
@@ -172,8 +173,9 @@ const IconLast = () => <StepIcon d="M4.5 4 8 8l-3.5 4M11.5 4v8" />;
  * `aria-labelledby` as well — `for` is kept only so clicking the words still
  * opens the picker.
  */
-export const Pagination = forwardRef<HTMLElement, PaginationProps>(function Pagination(
-  {
+export const Pagination = forwardRef<HTMLElement, PaginationProps>(function Pagination(props, ref) {
+  const strings = useStratumStrings().pagination;
+  const {
     pageCount,
     page: pageProp,
     defaultPage = 1,
@@ -189,24 +191,22 @@ export const Pagination = forwardRef<HTMLElement, PaginationProps>(function Pagi
     size = 'md',
     disabled = false,
     hideOnSinglePage = false,
-    label = 'Pagination',
-    labelPrevious = 'Previous page',
-    labelNext = 'Next page',
-    labelFirst = 'First page',
-    labelLast = 'Last page',
-    labelPage = (value: number) => `Page ${value}`,
-    labelCurrentPage = (value: number) => `Page ${value}, current page`,
-    labelEllipsis = 'More pages',
-    labelPageSize = 'Rows per page',
+    label = strings.label,
+    labelPrevious = strings.previous,
+    labelNext = strings.next,
+    labelFirst = strings.first,
+    labelLast = strings.last,
+    labelPage = strings.page,
+    labelCurrentPage = strings.currentPage,
+    labelEllipsis = strings.ellipsis,
+    labelPageSize = strings.pageSize,
     iconPrevious,
     iconNext,
     iconFirst,
     iconLast,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const instanceId = useId();
   const selectId = `stratum-pagination-size-${instanceId}`;
   const selectLabelId = `${selectId}-label`;

@@ -10,6 +10,7 @@ import type {
   RefAttributes,
 } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { isInteractiveDescendant } from '../selection';
 import { closestRow, rowIndexOf, useRowNavigation } from '../rowNavigation';
@@ -167,7 +168,11 @@ export interface TreeTableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>
  * an operator acts on rows they never saw.
  */
 const TreeTableRoot = forwardRef(function TreeTable<T>(
-  {
+  props: TreeTableProps<T>,
+  ref: ForwardedRef<HTMLTableElement>,
+) {
+  const strings = useStratumStrings().treeTable;
+  const {
     data,
     columns,
     rowKey,
@@ -180,10 +185,10 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
     guideGlyphs,
     indentSize = 20,
     rowClassName,
-    emptyState = 'No rows',
+    emptyState = strings.empty,
     loading = false,
     loadingRows = 5,
-    loadingLabel = 'Loading rows',
+    loadingLabel = strings.loading,
     density = 'default',
     layout = 'auto',
     stickyHeader = false,
@@ -191,17 +196,16 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
     bordered = false,
     onRowClick,
     selection,
-    labelSelectAll = 'Select all rows',
-    labelSelectRow = () => 'Select row',
-    labelExpand = 'Expand',
-    labelCollapse = 'Collapse',
+    labelSelectAll = strings.selectAll,
+    labelSelectRow = () => strings.selectRow,
+    labelExpand = strings.expand,
+    labelCollapse = strings.collapse,
     caption,
     className,
     style,
     ...rest
-  }: TreeTableProps<T>,
-  ref: ForwardedRef<HTMLTableElement>,
-) {
+  } = props;
+
   const bodyRef = useRef<HTMLTableSectionElement>(null);
   const hasSelection = Boolean(selection);
 

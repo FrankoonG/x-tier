@@ -18,6 +18,7 @@ import { InlineMessage } from '../InlineMessage/InlineMessage';
 import { Input } from '../Input/Input';
 import { SegmentedControl } from '../SegmentedControl/SegmentedControl';
 import { Textarea } from '../Textarea/Textarea';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './KeyValueEditor.css';
 
 /* -------------------------------------------------------------------------- */
@@ -241,8 +242,9 @@ export function parseKeyValueText(
  * moment of the switch back.
  */
 export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
-  function KeyValueEditor(
-    {
+  function KeyValueEditor(props, ref) {
+    const strings = useStratumStrings().keyValueEditor;
+    const {
       pairs: pairsProp,
       defaultPairs,
       onPairsChange,
@@ -263,31 +265,29 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
       textRows = 8,
       emptyState,
       onIssuesChange,
-      itemLabel = 'Entry',
+      itemLabel = strings.item,
       addLabel,
-      keyLabel = 'Key',
-      valueLabel = 'Value',
-      enabledLabel = 'Enabled',
-      keyPlaceholder = 'key',
-      valuePlaceholder = 'value',
+      keyLabel = strings.key,
+      valueLabel = strings.value,
+      enabledLabel = strings.enabled,
+      keyPlaceholder = strings.keyPlaceholder,
+      valuePlaceholder = strings.valuePlaceholder,
       textPlaceholder,
-      modeLabel = 'Editing mode',
-      formModeLabel = 'Rows',
-      textModeLabel = 'Text',
+      modeLabel = strings.mode,
+      formModeLabel = strings.formMode,
+      textModeLabel = strings.textMode,
       textHint,
-      labelKeyRequired = 'A key is required.',
+      labelKeyRequired = strings.keyRequired,
       labelKeyHasSeparator,
-      labelKeyHasNewline = 'A key cannot contain a line break.',
-      labelValueHasNewline = 'A value cannot contain a line break.',
+      labelKeyHasNewline = strings.keyHasNewline,
+      labelValueHasNewline = strings.valueHasNewline,
       labelDuplicateKey,
       labelMissingSeparator,
       labelLineIssue,
       labelIssueSummary,
       className,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
     const uid = useId();
     const issuesId = `${uid}issues`;
     const hintId = `${uid}hint`;
@@ -311,8 +311,8 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
 
     const missingSeparator = useCallback(
       (sep: string) =>
-        labelMissingSeparator ? labelMissingSeparator(sep) : `Expected "${sep}" on this line.`,
-      [labelMissingSeparator],
+        labelMissingSeparator ? labelMissingSeparator(sep) : strings.missingSeparator(sep),
+      [labelMissingSeparator, strings],
     );
 
     const parseCopy = useMemo(
@@ -370,7 +370,7 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
             field: 'key',
             message: labelKeyHasSeparator
               ? labelKeyHasSeparator(separator)
-              : `A key cannot contain "${separator}".`,
+              : strings.keyHasSeparator(separator),
           };
         }
         if (/[\r\n]/.test(pair.key)) return { field: 'key', message: labelKeyHasNewline };
@@ -382,7 +382,7 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
               field: 'key',
               message: labelDuplicateKey
                 ? labelDuplicateKey(pair.key)
-                : `"${pair.key}" is already defined above.`,
+                : strings.duplicateKey(pair.key),
             };
           }
         }
@@ -396,6 +396,7 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
         labelKeyRequired,
         labelValueHasNewline,
         separator,
+        strings,
       ],
     );
 
@@ -414,7 +415,7 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
     );
 
     const resolvedTextHint =
-      textHint ?? `One entry per line, as key${separator}value.`;
+      textHint ?? strings.textHint(separator);
 
     return (
       <div
@@ -465,7 +466,7 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
                       checked={pair.enabled !== false}
                       onCheckedChange={(checked) => api.update({ ...pair, enabled: checked })}
                       disabled={disabled}
-                      aria-label={`${enabledLabel}, ${api.rowLabel}`}
+                      aria-label={strings.rowField(enabledLabel, api.rowLabel)}
                     />
                   )}
                   <Input
@@ -475,7 +476,7 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
                     onValueChange={(next) => api.update({ ...pair, key: next })}
                     placeholder={keyPlaceholder}
                     disabled={disabled}
-                    aria-label={`${keyLabel}, ${api.rowLabel}`}
+                    aria-label={strings.rowField(keyLabel, api.rowLabel)}
                     {...api.fieldProps}
                     aria-invalid={issue?.field === 'key' || undefined}
                   />
@@ -486,7 +487,7 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
                     onValueChange={(next) => api.update({ ...pair, value: next })}
                     placeholder={valuePlaceholder}
                     disabled={disabled}
-                    aria-label={`${valueLabel}, ${api.rowLabel}`}
+                    aria-label={strings.rowField(valueLabel, api.rowLabel)}
                     {...api.fieldProps}
                     aria-invalid={issue?.field === 'value' || undefined}
                   />
@@ -517,14 +518,14 @@ export const KeyValueEditor = forwardRef<HTMLDivElement, KeyValueEditorProps>(
                 <InlineMessage variant="danger" size="xs" role="status">
                   {labelIssueSummary
                     ? labelIssueSummary(lineIssues.length)
-                    : `${lineIssues.length} line${lineIssues.length === 1 ? '' : 's'} need attention.`}
+                    : strings.issueSummary(lineIssues.length)}
                 </InlineMessage>
                 <ul className="stratum-key-value-editor__issue-list">
                   {lineIssues.map((issue) => (
                     <li key={`${issue.line}-${issue.message}`}>
                       {labelLineIssue
                         ? labelLineIssue(issue.line, issue.message)
-                        : `Line ${issue.line}: ${issue.message}`}
+                        : strings.lineIssue(issue.line, issue.message)}
                     </li>
                   ))}
                 </ul>

@@ -1,6 +1,7 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { formatRelativeTime } from '../format';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './CapabilityGrid.css';
 
 /**
@@ -186,33 +187,32 @@ function normalise(value: CapabilityValue | undefined): CapabilityCell {
  * the accessibility tree, so nothing is carried by the glyph alone.
  */
 export const CapabilityGrid = forwardRef<HTMLDivElement, CapabilityGridProps>(
-  function CapabilityGrid(
-    {
+  function CapabilityGrid(props, ref) {
+    const strings = useStratumStrings().capabilityGrid;
+    const {
       columns,
       subjects,
       layout = 'compact',
       size = 'md',
       label,
-      scrollRegionLabel = 'Capability matrix',
-      subjectHeader = 'Subject',
+      scrollRegionLabel = strings.scrollRegion,
+      subjectHeader = strings.subjectHeader,
       stickySubjects = false,
       showLegend = true,
-      legendLabel = 'Key',
-      labelConfirmed = 'confirmed',
-      labelUnconfirmed = 'not confirmed',
-      labelUnsupported = 'not supported',
-      labelNotApplicable = 'not applicable',
-      descriptionConfirmed = 'Observed working.',
-      descriptionUnconfirmed = 'No observation. May be unavailable, unprobed, irrelevant, or simply not reported.',
-      descriptionUnsupported = 'Reported as not supported.',
-      descriptionNotApplicable = 'Does not apply to this subject.',
-      observedAtLabel = 'observed',
+      legendLabel = strings.legend,
+      labelConfirmed = strings.confirmed,
+      labelUnconfirmed = strings.unconfirmed,
+      labelUnsupported = strings.unsupported,
+      labelNotApplicable = strings.notApplicable,
+      descriptionConfirmed = strings.confirmedDescription,
+      descriptionUnconfirmed = strings.unconfirmedDescription,
+      descriptionUnsupported = strings.unsupportedDescription,
+      descriptionNotApplicable = strings.notApplicableDescription,
+      observedAtLabel = strings.observed,
       locale,
       className,
       ...rest
-    },
-    ref,
-  ) {
+    } = props;
     const stateLabel: Record<CapabilityState, string> = {
       confirmed: labelConfirmed,
       unconfirmed: labelUnconfirmed,

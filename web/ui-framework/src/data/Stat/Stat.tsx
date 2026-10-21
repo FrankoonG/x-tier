@@ -1,5 +1,6 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Stat.css';
 
 /**
@@ -34,14 +35,15 @@ export interface StatProps extends Omit<HTMLAttributes<HTMLDListElement>, 'child
 /**
  * Spoken form of the tone, so hue is never the only carrier (WCAG 1.4.1).
  * The marker shape is the second channel; this is the third, and the only one
- * that survives both forced colours and a screen reader.
+ * that survives both forced colours and a screen reader. Maps each tone to its
+ * entry in the `stat` strings.
  */
-const TONE_TEXT: Record<Exclude<StatTone, 'neutral'>, string> = {
-  ok: 'ok',
-  warn: 'warning',
-  danger: 'danger',
-  info: 'info',
-};
+const TONE_TEXT = {
+  ok: 'toneOk',
+  warn: 'toneWarn',
+  danger: 'toneDanger',
+  info: 'toneInfo',
+} as const satisfies Record<Exclude<StatTone, 'neutral'>, string>;
 
 /**
  * An element that will paint its own unobserved dash while the stat around it
@@ -101,20 +103,20 @@ function rendersUnobserved(value: unknown): boolean {
  * stat marks itself observed while the metric inside prints its own dash.
  * There is a DEV-only guard for it below.
  */
-export const Stat = forwardRef<HTMLDListElement, StatProps>(function Stat(
-  {
+export const Stat = forwardRef<HTMLDListElement, StatProps>(function Stat(props, ref) {
+  const strings = useStratumStrings().stat;
+  const {
     label,
     value,
     hint,
     icon,
     tone = 'neutral',
     size = 'md',
-    unobservedLabel = 'not observed',
+    unobservedLabel = strings.unobserved,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = props;
+
   // `''` counts as unobserved alongside nullish, matching StateMatrix: an empty
   // string is what a formatter returns when it had nothing to format.
   const observed = value !== null && value !== undefined && value !== '';
@@ -160,7 +162,7 @@ export const Stat = forwardRef<HTMLDListElement, StatProps>(function Stat(
           {observed ? value : unobservedLabel}
         </span>
         {effectiveTone !== 'neutral' && (
-          <span className="stratum-visually-hidden">, {TONE_TEXT[effectiveTone]}</span>
+          <span className="stratum-visually-hidden">, {strings[TONE_TEXT[effectiveTone]]}</span>
         )}
       </dd>
       {/* A second `<dd>`: the hint describes the same axis, so it belongs to
