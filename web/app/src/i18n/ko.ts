@@ -14,7 +14,7 @@ export const ko: Dictionary = {
   'nav.rules': '규칙',
   'nav.dns': 'DNS',
   'nav.peers': '피어',
-  'nav.paths': '패스',
+  'nav.paths': '패스 점검',
   'nav.profiles': '전송 프로필',
   'nav.identity': '신원',
   'nav.settings': '설정',

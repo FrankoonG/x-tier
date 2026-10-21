@@ -14,7 +14,7 @@ export const en = {
   'nav.rules': 'Rules',
   'nav.dns': 'DNS',
   'nav.peers': 'Peers',
-  'nav.paths': 'Paths',
+  'nav.paths': 'Path check',
   'nav.profiles': 'Profiles',
   'nav.identity': 'Identity',
   'nav.settings': 'Settings',

@@ -14,7 +14,7 @@ export const zh: Dictionary = {
   'nav.rules': '规则',
   'nav.dns': 'DNS',
   'nav.peers': '对等节点',
-  'nav.paths': '路径',
+  'nav.paths': '路径检查',
   'nav.profiles': '传输配置',
   'nav.identity': '身份',
   'nav.settings': '设置',

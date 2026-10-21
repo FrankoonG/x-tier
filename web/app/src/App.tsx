@@ -385,8 +385,8 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
     { key: 'top', items: [nav('overview')] },
     { key: 'access', title: t('nav.group.access'), items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
     { key: 'routing', title: t('nav.group.routing'), items: [nav('routes')] },
-    { key: 'mesh', title: t('nav.group.mesh'), items: [nav('peers', peerCount), nav('paths'), nav('profiles')] },
-    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('diagnostics')] },
+    { key: 'mesh', title: t('nav.group.mesh'), items: [nav('peers', peerCount), nav('profiles')] },
+    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('diagnostics'), nav('paths')] },
   ];
 
   // The overlay is always full width, so the compact brand belongs to the
