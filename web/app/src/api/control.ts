@@ -852,8 +852,44 @@ export function registerRuntimeActionPath(path: string): void {
   RUNTIME_ACTION_PATHS.add(path);
 }
 
+/**
+ * Books mutations carry the books inventory revision (`revision_scope:
+ * "books"`), not the configuration revision. A committed change advances it
+ * by one; a repeated cancel or revoke reports `changed:false` and leaves it.
+ */
+const BOOKS_MUTATION_PATHS = new Set<string>();
+
+export function registerBooksMutationPath(path: string): void {
+  BOOKS_MUTATION_PATHS.add(path);
+}
+
+function safeRevision(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`mutation response ${field} is invalid`);
+  }
+  return value;
+}
+
+function validateBooksMutationSuccess(value: Record<string, unknown>, call: DomainCall): void {
+  const requested = call.body?.revision;
+  if (typeof requested !== 'number' || !Number.isSafeInteger(requested) || requested < 0) {
+    throw new Error('mutation request revision is invalid');
+  }
+  if (value.dry_run !== call.dryRun) throw new Error('mutation response dry_run does not match the request');
+  if (typeof value.changed !== 'boolean') throw new Error('mutation response is missing changed');
+  if (value.revision_scope !== 'books') throw new Error('books mutation response revision_scope is not books');
+  const before = safeRevision(value.before_revision, 'before_revision');
+  const after = safeRevision(value.after_revision, 'after_revision');
+  if (before !== requested) throw new Error('mutation response revision does not match the request');
+  if (after !== before + (value.changed ? 1 : 0)) throw new Error('mutation response revision transition is invalid');
+}
+
 function validateMutationSuccess(value: Record<string, unknown>, call: DomainCall): void {
   if (!call.mutating) return;
+  if (BOOKS_MUTATION_PATHS.has(call.path)) {
+    validateBooksMutationSuccess(value, call);
+    return;
+  }
   if (RUNTIME_ACTION_PATHS.has(call.path)) {
     if (value.dry_run !== call.dryRun) throw new Error('mutation response dry_run does not match the request');
     if (typeof value.changed !== 'boolean') throw new Error('mutation response is missing changed');
