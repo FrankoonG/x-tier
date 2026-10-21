@@ -230,12 +230,15 @@ func TestUserTrafficResetUsesConfigurationGenerationAndCannotBeSmuggled(t *testi
 }
 
 func TestManagedMarkerRejectsIdentityGapsAndMixedAccountSources(t *testing.T) {
-	for _, variant := range []string{"socks-udp", "raw-accounts", "raw-users", "raw-clients", "unknown-template", "transparent", "wireguard", "tun", "tunnel", "dokodemo-door", "ss2022-chacha"} {
+	for _, variant := range []string{"socks-udp-non-boolean", "raw-accounts", "raw-users", "raw-clients", "unknown-template", "transparent", "wireguard", "tun", "tunnel", "dokodemo-door", "ss2022-chacha"} {
 		t.Run(variant, func(t *testing.T) {
 			in := managedUsersFixture().NodeInbound[0]
 			switch variant {
-			case "socks-udp":
-				in.Native.Settings = json.RawMessage(`{"udp":true}`)
+			case "socks-udp-non-boolean":
+				// Managed SOCKS UDP is a supported mode (one authenticated
+				// association per TCP ASSOCIATE); only a malformed switch is
+				// rejected.
+				in.Native.Settings = json.RawMessage(`{"udp":"true"}`)
 			case "raw-accounts":
 				in.Native.Settings = json.RawMessage(`{"accounts":[]}`)
 			case "raw-users":
@@ -259,6 +262,11 @@ func TestManagedMarkerRejectsIdentityGapsAndMixedAccountSources(t *testing.T) {
 		})
 	}
 	in := managedUsersFixture().NodeInbound[0]
+	in.Native.Settings = json.RawMessage(`{"auth":"password","udp":true}`)
+	if err := ValidateManagedInbound(in); err != nil {
+		t.Fatal("managed SOCKS UDP association was rejected", err)
+	}
+	in = managedUsersFixture().NodeInbound[0]
 	in.ManagedUsers = false
 	in.Native.Settings = json.RawMessage(`{"auth":"password","accounts":[{"user":"raw","pass":"raw-secret"}],"udp":true}`)
 	if ValidateManagedInbound(in) != nil {

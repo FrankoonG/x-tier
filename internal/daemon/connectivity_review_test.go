@@ -55,6 +55,12 @@ func connectivityReviewFixture(t *testing.T) (*Daemon, configstore.Config, conne
 	if err := store.CreateConfigExclusive(raw); err != nil {
 		t.Fatal(err)
 	}
+	// A current-schema config is only loadable with its companion peer
+	// credential ledger (fail-closed since the ledger recovery work), which
+	// SaveStore would publish but whose full validation this fixture skips.
+	if err := store.CreateExclusive(statestore.PeerCredentialQuarantineLedger, []byte(`{"version":1,"quarantines":[]}`)); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err = configstore.LoadStoreExisting(store)
 	if err != nil {
 		t.Fatal(err)

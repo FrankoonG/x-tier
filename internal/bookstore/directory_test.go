@@ -3,7 +3,9 @@ package bookstore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -88,7 +90,7 @@ func directoryEntryForTest(t *testing.T, f *directoryFixture) bookEntry {
 	return entry
 }
 
-func directorySignedForTest(t *testing.T, f *directoryFixture, kind addressbook.Kind, seq uint64, previous addressbook.Digest, value any, mutate func(*addressbook.Header)) PublicRecordExport {
+func directoryRecordInputsForTest(t *testing.T, f *directoryFixture, kind addressbook.Kind, seq uint64, previous addressbook.Digest, value any, mutate func(*addressbook.Header)) (addressbook.Header, json.RawMessage, addressbook.RecordSigner) {
 	t.Helper()
 	key, _ := f.keys.Key(nodekeys.PurposeRecordSigning)
 	stream, _ := addressbook.StreamID(addressbook.BookID(f.book), kind, f.foreign.NodeID().String(), "")
@@ -108,11 +110,48 @@ func directorySignedForTest(t *testing.T, f *directoryFixture, kind addressbook.
 	if err != nil {
 		t.Fatal(err)
 	}
+	return h, raw, signer
+}
+
+func directorySignedForTest(t *testing.T, f *directoryFixture, kind addressbook.Kind, seq uint64, previous addressbook.Digest, value any, mutate func(*addressbook.Header)) PublicRecordExport {
+	t.Helper()
+	h, raw, signer := directoryRecordInputsForTest(t, f, kind, seq, previous, value, mutate)
 	record, err := addressbook.Sign(h, raw, signer, directoryLimits(directoryEntryForTest(t, f)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return PublicRecordExport{Kind: kind, Digest: record.Digest(), WireBase64URL: base64.RawURLEncoding.EncodeToString(record.Bytes())}
+}
+
+// directoryForgedForTest signs the v1 envelope directly with the foreign
+// node's real operational key. addressbook.Sign refuses schema-invalid headers,
+// so a hostile peer, not the honest signing API, is the only source of such a
+// record; ingest must reject it on schema even though the signature is valid.
+func directoryForgedForTest(t *testing.T, f *directoryFixture, kind addressbook.Kind, seq uint64, previous addressbook.Digest, value any, mutate func(*addressbook.Header)) PublicRecordExport {
+	t.Helper()
+	h, raw, signer := directoryRecordInputsForTest(t, f, kind, seq, previous, value, mutate)
+	body, err := canonicalPublic(struct {
+		addressbook.Header
+		Payload json.RawMessage `json:"canonical_payload"`
+	}{h, raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := append([]byte("xtier/addressbook/signed-envelope/v1\x00"), body...)
+	signature, err := signer.SignRecord(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := canonicalPublic(struct {
+		addressbook.Header
+		Payload   json.RawMessage `json:"canonical_payload"`
+		Signature string          `json:"signature"`
+	}{h, raw, base64.RawURLEncoding.EncodeToString(signature)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(frame)
+	return PublicRecordExport{Kind: kind, Digest: addressbook.Digest(hex.EncodeToString(digest[:])), WireBase64URL: base64.RawURLEncoding.EncodeToString(wire)}
 }
 
 func directoryBundleForTest(f *directoryFixture, records ...PublicRecordExport) DirectoryBundle {
@@ -353,6 +392,9 @@ func TestDirectoryRequiresAcceptedCurrentKeysAndReadyMembership(t *testing.T) {
 	f := newDirectoryFixture(t)
 	ctx := context.Background()
 	presence := fixturePresence(f.foreign.NodeID())
+	if directoryForgedForTest(t, f, addressbook.NodePresence, 1, "", presence, nil) != directorySignedForTest(t, f, addressbook.NodePresence, 1, "", presence, nil) {
+		t.Fatal("direct envelope signer diverged from addressbook.Sign")
+	}
 	for name, mutate := range map[string]func(*addressbook.Header){
 		"unaccepted-epoch": func(h *addressbook.Header) { h.KeyEpoch++ },
 		"wrong-key-purpose": func(h *addressbook.Header) {
@@ -365,7 +407,11 @@ func TestDirectoryRequiresAcceptedCurrentKeysAndReadyMembership(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			record := directorySignedForTest(t, f, addressbook.NodePresence, 1, "", presence, mutate)
+			sign := directorySignedForTest
+			if name == "wrong-owner" {
+				sign = directoryForgedForTest
+			}
+			record := sign(t, f, addressbook.NodePresence, 1, "", presence, mutate)
 			result, err := f.m.ApplyDirectory(ctx, f.revision, f.book, directoryBundleForTest(f, record), f.now, false)
 			if name == "wrong-owner" {
 				if !errors.Is(err, addressbook.ErrSchema) {

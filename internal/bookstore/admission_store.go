@@ -167,9 +167,11 @@ func (manager *Manager) validateBookOrigin(book bookEntry) error {
 	}
 	// The exact admitted checkpoint must remain in the protected history. A
 	// later local key rotation can add a new head, but cannot roll this anchor back.
-	wire, ok := state.Record(v.post.checkpoint)
+	// Once a newer checkpoint is accepted the admitted one is no longer a
+	// current fact, so look in the retained accepted history and require the
+	// current head to descend from it through accepted predecessor digests.
 	expected, has := v.post.state.Record(v.post.checkpoint)
-	if !ok || !has || !bytes.Equal(wire, expected) {
+	if !has || !state.HasAcceptedRecord(expected) || !state.CoversCheckpoint(v.post.checkpoint.Digest, v.post.checkpoint.Sequence) {
 		return ErrIntegrity
 	}
 	head, ok := state.Head(addressbook.BookCheckpoint, string(v.BookID()), "")

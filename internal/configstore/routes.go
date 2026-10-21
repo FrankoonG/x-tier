@@ -223,6 +223,18 @@ func cloneRouteConfig(source Config) (Config, error) {
 	if json.Unmarshal(raw, &cloned) != nil {
 		return Config{}, configErrorf("config.route_config_invalid")
 	}
+	// omitempty drops empty maps in the round trip. DefaultConfig and
+	// normalize guarantee these maps are non-nil, and callers mutate them in
+	// place, so a clone must not hand back a nil map the source did not have.
+	if source.XrayProfiles != nil && cloned.XrayProfiles == nil {
+		cloned.XrayProfiles = map[string]XrayProfile{}
+	}
+	if source.PeerTrust != nil && cloned.PeerTrust == nil {
+		cloned.PeerTrust = map[string]PeerTrustGrant{}
+	}
+	if source.NodeEgressGrants != nil && cloned.NodeEgressGrants == nil {
+		cloned.NodeEgressGrants = map[string]NodeEgressGrant{}
+	}
 	return cloned, nil
 }
 func routeCandidate(candidate Config) (Config, error) {

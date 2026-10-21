@@ -193,12 +193,24 @@ func (s *Session) sendControl(raw []byte, remote netip.AddrPort) error {
 	}
 	_ = s.socket.SetWriteDeadline(minTime(s.request.Ticket.ExpiresAt, time.Now().Add(time.Second)))
 	n, err := s.socket.WriteToUDPAddrPort(raw, remote)
+	if err != nil && !errors.Is(err, net.ErrClosed) && s.ctx.Err() == nil {
+		// A local datagram drop is ordinary UDP loss. On Linux, conntrack
+		// drops one side of a simultaneous bidirectional first exchange (an
+		// insert clash) and sendto reports EPERM; that is exactly how
+		// connectivity checks start. The transaction stays pending and is
+		// retransmitted within the check budget, and a peer that is never
+		// reachable still ends as udp_checks_exhausted.
+		s.drop()
+		return errControlDropped
+	}
 	if err != nil || n != len(raw) {
 		s.fail("udp_send_failed", ErrNoPair)
 		return ErrNoPair
 	}
 	return nil
 }
+
+var errControlDropped = errors.New("traversal: control datagram dropped locally")
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
@@ -311,7 +323,7 @@ func (s *Session) advance(now time.Time) error {
 	s.mu.Unlock()
 	if raw != nil {
 		err := s.sendControl(raw, remote)
-		if errors.Is(err, ErrCapacity) {
+		if errors.Is(err, ErrCapacity) || errors.Is(err, errControlDropped) {
 			return nil
 		}
 		return err

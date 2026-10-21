@@ -172,8 +172,12 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 		status.Configuration.LastKnownGoodError != "" {
 		t.Fatalf("unexpected configuration status: %+v", status.Configuration)
 	}
-	if status.Rendr.State != controlapi.RuntimeStateRunning || status.Rendr.InstanceID != "" ||
-		status.Rendr.InstanceIDSource == "" || status.Rendr.StreamFactory != "xray-stream" ||
+	// The pinned Rendr runtime now exposes its own InstanceID. It must be the
+	// live runtime's value, never the configured placeholder.
+	runtimeID, idErr := hex.DecodeString(status.Rendr.InstanceID)
+	if status.Rendr.State != controlapi.RuntimeStateRunning || idErr != nil || len(runtimeID) != 16 ||
+		bytes.Equal(runtimeID, make([]byte, 16)) || status.Rendr.InstanceID == cfg.Node.RendrInstanceID ||
+		status.Rendr.InstanceIDSource != "rendr_runtime" || status.Rendr.StreamFactory != "xray-stream" ||
 		status.Rendr.StreamCarrier != "unknown" || status.Rendr.MobilityMode != "redial_attach" ||
 		status.Rendr.EndpointOwned {
 		t.Fatalf("rendr status fabricated an instance: %+v", status.Rendr)
@@ -1622,10 +1626,24 @@ func TestDaemonFinishWaitsForDirectReloadBeforeReleasingOwnedResources(t *testin
 	_ = second.Close()
 }
 
+// testDaemonStore gives a hand-built Daemon the private state store that every
+// production daemon owns through its instance lease. Reload and reconcile
+// consult the protected connectivity journal before Apply and fail closed
+// without a store, so fixtures must publish their config through it.
+func testDaemonStore(t *testing.T) (*statestore.Store, string) {
+	t.Helper()
+	store, err := statestore.Open(filepath.Join(t.TempDir(), "xtier.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store, store.ConfigPath()
+}
+
 func TestReconcilerRetriesAsynchronousXrayGenerationCleanup(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
+	store, configPath := testDaemonStore(t)
 	cfg := configstore.DefaultConfig()
-	if err := configstore.Save(configPath, cfg); err != nil {
+	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
 	}
 	digest, err := configstore.ContentDigest(cfg)
@@ -1644,7 +1662,7 @@ func TestReconcilerRetriesAsynchronousXrayGenerationCleanup(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		ctx: ctx, cancel: cancel, runtimeConfigPath: configPath, plane: plane,
+		ctx: ctx, cancel: cancel, runtimeConfigPath: configPath, stateStore: store, plane: plane,
 		reconcileDone: make(chan struct{}), state: controlapi.DaemonStateDegraded,
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion: configstore.CurrentSchemaVersion, LastKnownGoodRevision: cfg.Revision,
@@ -1667,9 +1685,9 @@ func TestReconcilerRetriesAsynchronousXrayGenerationCleanup(t *testing.T) {
 }
 
 func TestReconcilerRepairsFailedRendrAtSameRevision(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
+	store, configPath := testDaemonStore(t)
 	cfg := configstore.DefaultConfig()
-	if err := configstore.Save(configPath, cfg); err != nil {
+	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
 	}
 	digest, err := configstore.ContentDigest(cfg)
@@ -1686,7 +1704,7 @@ func TestReconcilerRepairsFailedRendrAtSameRevision(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		ctx: ctx, cancel: cancel, runtimeConfigPath: configPath, plane: plane,
+		ctx: ctx, cancel: cancel, runtimeConfigPath: configPath, stateStore: store, plane: plane,
 		reconcileDone: make(chan struct{}), state: controlapi.DaemonStateDegraded,
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion: configstore.CurrentSchemaVersion, LastKnownGoodRevision: cfg.Revision,
@@ -2918,15 +2936,15 @@ func TestReloadDoesNotCheckpointSuccessfulButUnhealthyApply(t *testing.T) {
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			configPath := filepath.Join(t.TempDir(), "xtier.json")
+			store, configPath := testDaemonStore(t)
 			checkpoint := configstore.DefaultConfig()
 			candidate := checkpoint
 			candidate.Revision++
 			candidate.Node.DisplayName = testCase.name
-			if err := configstore.Save(configPath, candidate); err != nil {
+			if err := configstore.SaveStore(store, candidate); err != nil {
 				t.Fatal(err)
 			}
-			if err := configstore.SaveLastKnownGood(configPath, checkpoint); err != nil {
+			if err := configstore.SaveStoreLastKnownGood(store, checkpoint); err != nil {
 				t.Fatal(err)
 			}
 			digest, err := configstore.ContentDigest(candidate)
@@ -2935,7 +2953,7 @@ func TestReloadDoesNotCheckpointSuccessfulButUnhealthyApply(t *testing.T) {
 			}
 			plane := &statusCountingPlane{status: testCase.status(candidate, digest)}
 			d := &Daemon{
-				ctx: context.Background(), runtimeConfigPath: configPath, plane: plane,
+				ctx: context.Background(), runtimeConfigPath: configPath, stateStore: store, plane: plane,
 				state: controlapi.DaemonStateDegraded,
 				configuration: controlapi.ConfigurationStatus{
 					SchemaVersion: configstore.CurrentSchemaVersion, LastKnownGoodRevision: checkpoint.Revision,
@@ -2949,7 +2967,7 @@ func TestReloadDoesNotCheckpointSuccessfulButUnhealthyApply(t *testing.T) {
 			if status.ConfigurationPublished != testCase.configurationPublished {
 				t.Fatalf("configuration_published=%v, want %v; status=%+v", status.ConfigurationPublished, testCase.configurationPublished, status)
 			}
-			stored, loadErr := configstore.LoadLastKnownGood(configPath)
+			stored, loadErr := configstore.LoadStoreLastKnownGood(store)
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
@@ -3098,10 +3116,10 @@ func (p *rejectingRollbackPlane) attemptCount() int {
 }
 
 func TestReconcileBacksOffRejectedRevisionRollback(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
+	store, configPath := testDaemonStore(t)
 	cfg := configstore.DefaultConfig()
 	cfg.Revision = 1
-	if err := configstore.Save(configPath, cfg); err != nil {
+	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -3116,7 +3134,7 @@ func TestReconcileBacksOffRejectedRevisionRollback(t *testing.T) {
 	d := &Daemon{
 		ctx:               ctx,
 		cancel:            cancel,
-		runtimeConfigPath: configPath,
+		runtimeConfigPath: configPath, stateStore: store,
 		plane:             plane,
 		reconcileDone:     make(chan struct{}),
 		configuration: controlapi.ConfigurationStatus{
@@ -3340,9 +3358,9 @@ func (p *blockingApplyPlane) Apply(ctx context.Context, cfg configstore.Config) 
 }
 
 func TestDaemonStatusReturnsWhileApplyIsBlocked(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
+	store, configPath := testDaemonStore(t)
 	cfg := configstore.DefaultConfig()
-	if err := configstore.Save(configPath, cfg); err != nil {
+	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
 	}
 	plane := &blockingApplyPlane{
@@ -3350,7 +3368,7 @@ func TestDaemonStatusReturnsWhileApplyIsBlocked(t *testing.T) {
 		entered: make(chan struct{}), release: make(chan struct{}),
 	}
 	d := &Daemon{
-		configPath: configPath, runtimeConfigPath: configPath, plane: plane,
+		ctx: context.Background(), configPath: configPath, runtimeConfigPath: configPath, stateStore: store, plane: plane,
 		state: controlapi.DaemonStateDegraded,
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion: configstore.CurrentSchemaVersion, LastKnownGoodRevision: -1,
@@ -3390,9 +3408,9 @@ func TestDaemonStatusReturnsWhileApplyIsBlocked(t *testing.T) {
 }
 
 func TestReloadApplyIsCanceledWithDaemonLifetime(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
+	store, configPath := testDaemonStore(t)
 	cfg := configstore.DefaultConfig()
-	if err := configstore.Save(configPath, cfg); err != nil {
+	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
 	}
 	daemonCtx, cancelDaemon := context.WithCancel(context.Background())
@@ -3401,7 +3419,7 @@ func TestReloadApplyIsCanceledWithDaemonLifetime(t *testing.T) {
 		entered: make(chan struct{}), release: make(chan struct{}),
 	}
 	d := &Daemon{
-		ctx: daemonCtx, cancel: cancelDaemon, runtimeConfigPath: configPath, plane: plane,
+		ctx: daemonCtx, cancel: cancelDaemon, runtimeConfigPath: configPath, stateStore: store, plane: plane,
 		state: controlapi.DaemonStateDegraded,
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion: configstore.CurrentSchemaVersion, LastKnownGoodRevision: -1,
@@ -3458,10 +3476,10 @@ func (p *driftRuntimePlane) Apply(_ context.Context, cfg configstore.Config) err
 }
 
 func TestReconcileRepairsRevisionDriftWithoutRuntimeError(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
+	store, configPath := testDaemonStore(t)
 	cfg := configstore.DefaultConfig()
 	cfg.Revision = 2
-	if err := configstore.Save(configPath, cfg); err != nil {
+	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -3476,7 +3494,7 @@ func TestReconcileRepairsRevisionDriftWithoutRuntimeError(t *testing.T) {
 	d := &Daemon{
 		ctx:               ctx,
 		cancel:            cancel,
-		runtimeConfigPath: configPath,
+		runtimeConfigPath: configPath, stateStore: store,
 		plane:             plane,
 		reconcileDone:     make(chan struct{}),
 		state:             controlapi.DaemonStateDegraded,
