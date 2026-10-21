@@ -151,12 +151,12 @@ export function Forwarding() {
 
       <Card variant="outlined" padding="none">
         <CardHeader title={t('forwarding.intents')} headingLevel={2} padding="sm" description={<Observed at={status.data?.observed_at} fallback={t('forwarding.leasesFallback')} />}
-          actions={<Row gap="var(--stratum-space-6)" wrap={false}>
+          actions={<Row gap="var(--stratum-space-4)">
             <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('forwarding.liveWhat')} />
             <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading || status.loading}
               onClick={() => { void read.reload(); void status.reload(); void refresh(); }}>{t('shell.refresh')}</Button>
           </Row>} />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={intents ?? []} columns={columns} rowKey={(intent) => intent.spec.id} density="default" stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('forwarding.caption')}
             emptyState={<EmptyState headingLevel={3} title={t(intents === null ? 'forwarding.notReadTitle' : 'forwarding.emptyTitle')}

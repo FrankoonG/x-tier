@@ -187,7 +187,7 @@ export function VPN() {
       return <Row gap="var(--stratum-space-3)" wrap={false}>
         <StateBadge state={status.failure ? 'failed' : status.state} note={status.failure ? `${status.state} · ${status.failure}` : undefined} />
         {status.failure ? <Small>{status.failure.replaceAll('_', ' ')}</Small>
-          : count !== undefined && <Small>{t(status.sessions ? 'vpn.sessionCount' : 'vpn.flowCount', { count })}</Small>}
+          : count !== undefined && status.state !== 'disabled' && <Small>{t(status.sessions ? 'vpn.sessionCount' : 'vpn.flowCount', { count })}</Small>}
       </Row>;
     } },
     { key: 'enabled', header: t('net.enabled'), width: 90, cell: (service) => <Switch checked={service.enabled} aria-label={t('net.enableAria', { name: service.id })}
@@ -225,7 +225,7 @@ export function VPN() {
         {daemonError && services?.length ? <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
           <InlineMessage variant="warning">{t('vpn.runtimeUnanswered')}</InlineMessage>
         </div> : null}
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={services ?? []} columns={columns} rowKey={(service) => service.id} density="default" stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('vpn.caption')}
             emptyState={<EmptyState headingLevel={3}
@@ -362,11 +362,11 @@ function VPNStatusPanel({ service, daemonAvailable, users }: { service: VPNServi
       <Card variant="outlined" padding="none">
         <CardHeader title={t(flows ? 'vpn.flows' : 'vpn.sessions')} headingLevel={3} padding="sm"
           description={<Observed at={status.data?.observed_at} />}
-          actions={<Row gap="var(--stratum-space-6)" wrap={false}>
+          actions={<Row gap="var(--stratum-space-4)">
             <LiveSwitch live={live} onChange={setLive} disabled={!daemonAvailable} what={t('vpn.liveWhat')} />
             <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={status.loading} onClick={() => void status.reload()}>{t('shell.refresh')}</Button>
           </Row>} />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           {flows ? (
             <Table data={flows} rowKey={(flow) => flow.id} density="compact" captionHidden caption={t('vpn.flows')}
               columns={[

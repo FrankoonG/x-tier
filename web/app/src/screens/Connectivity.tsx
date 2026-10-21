@@ -218,13 +218,17 @@ export function Connectivity() {
   return (
     <Screen header={<PageHeader title={t('nav.connectivity')} description={t('connectivity.description')}
       meta={profiles ? <Badge size="sm">{total === 1 ? t('connectivity.countOne') : t('connectivity.count', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current || !interfaces.data} onClick={() => openEditor(null)}>{t('connectivity.addProfile')}</Button>} />}>
+      actions={<Row gap="var(--stratum-space-4)">
+        <Button variant="default" size="sm" icon={<IconPlus />} disabled={!current || !runtimeObserved || !profileOptions.some((option) => !option.disabled)}
+          onClick={() => openAdd()}>{t('connectivity.addMapping')}</Button>
+        <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current || !interfaces.data} onClick={() => openEditor(null)}>{t('connectivity.addProfile')}</Button>
+      </Row>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
 
       <Card variant="outlined" padding="none">
         <CardHeader title={t('connectivity.profiles')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
           loading={read.loading || interfaces.loading} onClick={() => { void read.reload(); void interfaces.reload(); void refresh(); }}>{t('shell.refresh')}</Button>} />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={profiles ?? []} columns={columns} rowKey={(row) => row.id} density="default" stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('connectivity.caption')}
             emptyState={<EmptyState headingLevel={3} title={t(profiles === null ? 'connectivity.notReadTitle' : 'connectivity.emptyTitle')}
@@ -235,13 +239,11 @@ export function Connectivity() {
 
       <Card variant="outlined" padding="none">
         <CardHeader title={t('connectivity.mappings')} headingLevel={2} padding="sm" description={<Observed at={mappings.data?.observed_at} fallback={t('connectivity.mappingsFallback')} />}
-          actions={<Row gap="var(--stratum-space-6)" wrap={false}>
+          actions={<Row gap="var(--stratum-space-4)">
             <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('connectivity.liveWhat')} />
             <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={mappings.loading} onClick={() => void mappings.reload()}>{t('shell.refresh')}</Button>
-            <Button variant="default" size="sm" icon={<IconPlus />} disabled={!current || !runtimeObserved || !profileOptions.some((option) => !option.disabled)}
-              onClick={() => openAdd()}>{t('connectivity.addMapping')}</Button>
           </Row>} />
-        <CardBody padding="none" scrollOrientation="both">
+        <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={leases ?? []} columns={leaseColumns} rowKey={(lease) => lease.handle.id} density="compact" stickyHeader
             loading={mappings.pristine && mappings.loading} captionHidden caption={t('connectivity.leasesCaption')}
             emptyState={<EmptyState headingLevel={3} size="sm" title={t(leases === null ? 'connectivity.mappingsNotObserved' : 'connectivity.noMappings')}
