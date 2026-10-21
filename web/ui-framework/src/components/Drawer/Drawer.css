@@ -239,6 +239,14 @@
   }
 
   /* -- Footer --------------------------------------------------------------- */
+  /* FormActions is a size container, so it has no content width of its own; as
+   * a shrinkable flex item it collapsed to zero and stacked its buttons. Give
+   * it, and any wrapper holding it, the full row. */
+  .stratum-drawer__footer > .stratum-form-actions,
+  .stratum-drawer__footer > div {
+    flex: 1 1 100%;
+  }
+
   .stratum-drawer__footer {
     display: flex;
     flex-wrap: wrap;
