@@ -100,4 +100,7 @@ var expectedDomainRoutes = []string{
 	"GET /v1/domain/dns",
 	"PUT /v1/domain/dns",
 	"POST /v1/domain/dns/resolve",
+	// Geodata
+	"GET /v1/domain/geodata",
+	"DELETE /v1/domain/geodata",
 }
