@@ -55,6 +55,7 @@ import { mutations } from '../api/control';
 import { useControl } from '../state/store';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { useT } from '../i18n';
+import { Word } from '../components/Word';
 
 /**
  * Presentation for a runtime state, keeping the three negatives apart.
@@ -77,9 +78,10 @@ const RUNTIME_BADGE: Record<RuntimeState | DaemonState, { variant: BadgeVariant;
 /** Daemon and component runtime states share one explicit display map. */
 function RuntimeBadge({ state }: { state: RuntimeState | DaemonState }) {
   const { variant, icon } = RUNTIME_BADGE[state];
+  const { stateWord } = useT();
   return (
     <Badge variant={variant} size="sm" icon={icon}>
-      {state}
+      {stateWord(state)}
     </Badge>
   );
 }
@@ -87,7 +89,7 @@ function RuntimeBadge({ state }: { state: RuntimeState | DaemonState }) {
 export function Runtime() {
   const { daemon, daemonError, local, refresh, loading } = useControl();
   const mutation = useMutationDialog();
-  const { t, tx } = useT();
+  const { t, tx, stateWord } = useT();
 
   const activeConfigInvalid = isConfigContentInvalid(daemon?.reconcile);
 
@@ -182,7 +184,7 @@ export function Runtime() {
                     {
                       key: 'state',
                       label: t('daemon.f.state'),
-                      value: daemon.state,
+                      value: <Word>{stateWord(daemon.state)}</Word>,
                       status: runtimeStatus(daemon.state),
                     },
                     {
@@ -243,7 +245,7 @@ export function Runtime() {
                     {
                       key: 'state',
                       label: t('daemon.f.state'),
-                      value: daemon.reconcile.state,
+                      value: <Word>{stateWord(daemon.reconcile.state)}</Word>,
                       status: daemon.reconcile.state === 'applied' ? 'ok' : daemon.reconcile.state === 'failed' ? 'failed' : 'degraded',
                     },
                     { key: 'applied', label: t('daemon.f.applied'), value: t('daemon.revisionN', { n: daemon.reconcile.applied_revision }) },
@@ -286,7 +288,7 @@ export function Runtime() {
                   {
                     key: 'state',
                     label: t('daemon.f.state'),
-                    value: daemon.xray.state,
+                    value: <Word>{stateWord(daemon.xray.state)}</Word>,
                     status: runtimeStatus(daemon.xray.state),
                     note: xrayPresent
                       ? undefined
@@ -507,7 +509,7 @@ export function Runtime() {
                     {
                       id: 'xray',
                       label: 'xray',
-                      detail: t('daemon.wiring.reports', { state: daemon.xray.state }),
+                      detail: t('daemon.wiring.reports', { state: stateWord(daemon.xray.state) }),
                       capabilities: {
                         wired: {
                           state: xrayPresent ? 'confirmed' : 'unconfirmed',
@@ -520,7 +522,7 @@ export function Runtime() {
                     {
                       id: 'rendr',
                       label: 'rendr',
-                      detail: t('daemon.wiring.reports', { state: daemon.rendr.state }),
+                      detail: t('daemon.wiring.reports', { state: stateWord(daemon.rendr.state) }),
                       capabilities: {
                         wired: {
                           state:

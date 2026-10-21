@@ -22,6 +22,7 @@ import { FailureNotice } from '../components/FailureNotice';
 import { NodeId } from '../components/NodeId';
 import { isExpired } from './users/userDraft';
 import { useT } from '../i18n';
+import { Word } from '../components/Word';
 
 function identityStatus(state: IdentityState | undefined) {
   if (!state) return undefined;
@@ -29,10 +30,6 @@ function identityStatus(state: IdentityState | undefined) {
   if (state === 'uninitialized' || state === 'recoverable') return 'degraded' as const;
   return 'failed' as const;
 }
-
-/* State words are prose once translated; the matrix's mono face is for
- * tokens and IDs and spaces Chinese and Korean words apart. */
-const Word = ({ children }: { children: string }) => <span style={{ fontFamily: 'var(--stratum-font-sans)' }}>{children}</span>;
 
 const adviseFailure = (code: string) => ({ ...adviseCode(code), code, detail: '', applied: false });
 

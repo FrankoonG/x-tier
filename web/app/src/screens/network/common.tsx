@@ -75,20 +75,12 @@ export function stateVariant(state: string | undefined): BadgeVariant {
 }
 
 export function StateBadge({ state, note }: { state: string; note?: string }) {
-  const { t } = useT();
-  const key = `state.${state}` as MessageKey;
-  const label = (STATE_KEYS as readonly string[]).includes(key) ? t(key) : state.replaceAll('_', ' ');
+  const { stateWord } = useT();
+  const word = stateWord(state);
+  const label = word === state ? state.replaceAll('_', ' ') : word;
   const badge = <Badge size="sm" variant={stateVariant(state)} tabIndex={note ? 0 : undefined}>{label}</Badge>;
   return note ? <Tooltip trigger={badge}>{note}</Tooltip> : badge;
 }
-
-/** Daemon state words with a translation; anything else is shown as the daemon wrote it. */
-const STATE_KEYS = [
-  'state.running', 'state.active', 'state.failed', 'state.disabled', 'state.unavailable', 'state.uncertain', 'state.preparing',
-  'state.recovery_required', 'state.expired', 'state.removed', 'state.pending', 'state.completed', 'state.canceled',
-  'state.consumed', 'state.revoked', 'state.ready', 'state.paused', 'state.closed', 'state.applied', 'state.stopped',
-  'state.pending-invitation', 'state.bound',
-] as const;
 
 export function Muted({ children }: { children: ReactNode }) {
   return <span style={{ color: 'var(--stratum-text-muted)' }}>{children}</span>;

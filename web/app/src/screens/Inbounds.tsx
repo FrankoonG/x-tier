@@ -27,7 +27,7 @@ interface Editing {
 
 export function Inbounds() {
   const { revision, revisionRead, epoch, refresh, daemon, daemonError } = useControl();
-  const { t } = useT();
+  const { t, stateWord } = useT();
   const read = useDomainRead<InboundsResponse>('inbounds', getInbounds, [revision, epoch]);
   const catalog = useDomainRead<InboundProtocolsResponse>('inbound-protocols', getInboundProtocols);
   const peers = useDomainRead<PeersResponse>('peers', getPeers, [revision, epoch]);
@@ -133,7 +133,7 @@ export function Inbounds() {
       const observed = tag ? daemon.xray.inbounds.find((item) => item.tag === tag) : null;
       if (!observed) return <Badge size="sm" variant="unknown">{t('inbounds.notReported')}</Badge>;
       return <Badge size="sm" variant={observed.state === 'bound' ? 'success' : observed.state === 'missing' ? 'danger' : 'warning'}>
-        {observed.state}
+        {stateWord(observed.state)}
       </Badge>;
     } },
     { key: 'enabled', header: t('inbounds.col.enabled'), width: 90, cell: (row) => <Switch checked={row.enabled}
