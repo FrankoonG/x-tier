@@ -1247,6 +1247,7 @@ function unknownAdvice(code: string): ErrorAdvice {
    * there was no usable code and lets the message speak for itself.
    */
   const looksLikeCode = CODE_SHAPED.test(code);
+  if (looksLikeCode) return codedAdvice(code);
   return {
     title: looksLikeCode ? 'The command failed' : 'The daemon reported a raw error',
     guidance: looksLikeCode
@@ -1262,6 +1263,26 @@ function unknownAdvice(code: string): ErrorAdvice {
     severity: 'danger',
     blocked: true,
   };
+}
+
+/*
+ * A typed domain code the catalogue does not list. The domain API only emits
+ * well-formed public codes, so the code itself names the problem: say it in
+ * words, and add the one hint its suffix makes certain. Still `blocked`: the
+ * panel does not know whether retrying could clear it.
+ */
+function codedAdvice(code: string): ErrorAdvice {
+  const subject = code.slice(code.indexOf('.') + 1).replaceAll('.', ' ').replaceAll('_', ' ');
+  const title = subject.charAt(0).toUpperCase() + subject.slice(1);
+  const hint = code.endsWith('_unknown') ? 'It no longer exists. Refresh and check again.'
+    : code.endsWith('_in_use') ? 'Something still uses it. Remove that use first.'
+      : code.endsWith('_duplicate') || code.endsWith('_exists') ? 'One with the same ID already exists.'
+        : code.includes('.runtime_') ? 'This needs the running daemon.'
+          : code.endsWith('_conflict') ? 'It conflicts with existing configuration.'
+            : code.endsWith('_limit') || code.endsWith('_limit_exceeded') ? 'A limit was reached.'
+              : code.endsWith('_invalid') || code.endsWith('_required') ? 'Check the value and try again.'
+                : 'The daemon refused this.';
+  return { title, guidance: hint, severity: 'danger', blocked: true };
 }
 
 export function adviseCode(code: string): ErrorAdvice {

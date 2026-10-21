@@ -153,3 +153,12 @@ test('web session outcomes all have operator guidance', () => {
     assert.notEqual(adviseCode(code).title, 'The command failed', code);
   }
 });
+
+test('uncatalogued domain codes are named in words with a suffix hint', () => {
+  const unknown = adviseCode('config.rule_route_unknown');
+  assert.equal(unknown.title, 'Rule route unknown');
+  assert.match(unknown.guidance, /no longer exists/);
+  assert.match(adviseCode('config.geodata_in_use').guidance, /still uses it/);
+  assert.match(adviseCode('flow.runtime_required').guidance, /running daemon/);
+  assert.equal(adviseCode('config.rule_target_invalid').blocked, true);
+});
