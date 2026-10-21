@@ -3388,6 +3388,8 @@ export const en = {
   'stratum.topologyLegend.linksHeading': 'Links',
   'stratum.topologyLegend.trafficHeading': 'Traffic',
   'stratum.topologyLegend.label': 'Topology legend',
+  'shell.layout.toClassic': 'Switch to the classic layout',
+  'shell.layout.toConsole': 'Switch to the console layout',
 } as const;
 
 export type MessageKey = keyof typeof en;

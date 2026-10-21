@@ -3388,4 +3388,6 @@ export const ko: Dictionary = {
   'stratum.topologyLegend.linksHeading': '링크',
   'stratum.topologyLegend.trafficHeading': '트래픽',
   'stratum.topologyLegend.label': '토폴로지 범례',
+  'shell.layout.toClassic': '클래식 레이아웃으로 전환',
+  'shell.layout.toConsole': '콘솔 레이아웃으로 전환',
 };

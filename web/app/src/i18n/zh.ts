@@ -3388,4 +3388,6 @@ export const zh: Dictionary = {
   'stratum.topologyLegend.linksHeading': '链路',
   'stratum.topologyLegend.trafficHeading': '流量',
   'stratum.topologyLegend.label': '拓扑图例',
+  'shell.layout.toClassic': '切换到经典布局',
+  'shell.layout.toConsole': '切换到控制台布局',
 };

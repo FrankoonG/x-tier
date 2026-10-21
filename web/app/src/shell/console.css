@@ -1,0 +1,199 @@
+/* Console layout (see ConsoleShell.tsx). Three columns on one surface: the
+ * rail and the context panel are chrome, the screen sits on the page colour. */
+.xtier-console {
+  --_rail: 3.5rem;
+  --_panel: 14.5rem;
+
+  display: grid;
+  grid-template-columns: var(--_rail) 1fr;
+  block-size: 100dvh;
+  overflow: hidden;
+  background: var(--stratum-bg);
+  color: var(--stratum-text);
+}
+.xtier-console[data-panel] {
+  grid-template-columns: var(--_rail) var(--_panel) 1fr;
+}
+
+/* -- Rail ----------------------------------------------------------------- */
+.xtier-console__rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--stratum-space-4);
+  min-block-size: 0;
+  padding-block: var(--stratum-space-6);
+  background: var(--stratum-surface);
+  border-inline-end: 1px solid var(--stratum-border);
+}
+.xtier-console__brand {
+  display: grid;
+  place-items: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  margin-block-end: var(--stratum-space-4);
+  border: 0;
+  border-radius: var(--stratum-radius-lg);
+  background: none;
+  cursor: pointer;
+}
+.xtier-console__groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--stratum-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xtier-console__group {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  border: 0;
+  border-radius: var(--stratum-radius-lg);
+  background: none;
+  color: var(--stratum-text-muted);
+  cursor: pointer;
+  transition: background-color var(--stratum-duration-sm) var(--stratum-ease-standard),
+    color var(--stratum-duration-sm) var(--stratum-ease-standard);
+}
+.xtier-console__group svg {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+}
+.xtier-console__group:hover {
+  background: var(--stratum-surface-hover);
+  color: var(--stratum-text);
+}
+.xtier-console__group[data-active] {
+  background: var(--stratum-accent-subtle);
+  color: var(--stratum-accent-fg);
+}
+/* The active marker sits on the rail's edge, the way the console apps mark it. */
+.xtier-console__group[data-active]::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: calc(-1 * (var(--_rail) - 2.5rem) / 2);
+  inset-block: 0.5rem;
+  inline-size: 3px;
+  border-radius: 0 var(--stratum-radius-full) var(--stratum-radius-full) 0;
+  background: var(--stratum-accent);
+}
+.xtier-console__rail-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--stratum-space-4);
+  margin-block-start: auto;
+}
+
+/* -- Context panel -------------------------------------------------------- */
+.xtier-console__panel {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: hidden auto;
+  background: var(--stratum-surface);
+  border-inline-end: 1px solid var(--stratum-border);
+}
+.xtier-console__panel-title {
+  margin: 0;
+  padding: var(--stratum-space-10) var(--stratum-space-10) var(--stratum-space-6);
+  font-size: var(--stratum-text-lg);
+  font-weight: var(--stratum-weight-semibold);
+  line-height: var(--stratum-leading-tight);
+}
+.xtier-console__pages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--stratum-space-1);
+  margin: 0;
+  padding: 0 var(--stratum-space-4);
+  list-style: none;
+}
+.xtier-console__page {
+  display: flex;
+  align-items: center;
+  gap: var(--stratum-space-5);
+  inline-size: 100%;
+  min-block-size: 2.25rem;
+  padding: 0 var(--stratum-space-6);
+  border: 0;
+  border-radius: var(--stratum-radius-md);
+  background: none;
+  color: var(--stratum-text-secondary);
+  font: inherit;
+  font-size: var(--stratum-text-sm);
+  line-height: var(--stratum-leading-tight);
+  text-align: start;
+  cursor: pointer;
+}
+.xtier-console__page:hover {
+  background: var(--stratum-surface-hover);
+  color: var(--stratum-text);
+}
+.xtier-console__page[data-active] {
+  background: var(--stratum-selected-bg);
+  color: var(--stratum-text);
+  font-weight: var(--stratum-weight-medium);
+}
+.xtier-console__page-icon {
+  display: inline-flex;
+  color: var(--stratum-text-muted);
+}
+.xtier-console__page[data-active] .xtier-console__page-icon {
+  color: var(--stratum-accent-fg);
+}
+.xtier-console__page-icon svg {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+.xtier-console__page-label {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xtier-console__panel-foot {
+  margin-block-start: auto;
+  padding: var(--stratum-space-6) var(--stratum-space-10);
+  font-size: var(--stratum-text-2xs);
+  color: var(--stratum-text-subtle);
+}
+
+/* -- Main ----------------------------------------------------------------- */
+.xtier-console__main {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.xtier-console__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--stratum-space-8);
+  min-block-size: 3rem;
+  padding-inline: var(--stratum-space-10);
+  border-block-end: 1px solid var(--stratum-border-subtle);
+}
+.xtier-console__bar-start,
+.xtier-console__bar-end {
+  display: flex;
+  align-items: center;
+  gap: var(--stratum-space-6);
+  min-inline-size: 0;
+}
+.xtier-console__content {
+  position: relative;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: auto;
+}
+.xtier-console button:focus-visible {
+  outline: 2px solid var(--stratum-focus-ring, var(--stratum-accent));
+  outline-offset: 2px;
+}

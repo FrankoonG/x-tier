@@ -533,6 +533,11 @@
    * its centred message sat mid-table and off a phone screen. Pin it to the
    * visible scrollport instead; ScrollArea names that container. */
   @container stratum-scrollport (min-width: 0) {
+    /* The inner box is exactly the scrollport wide; cell padding on top of it
+     * would overflow by that padding and raise a scrollbar on an empty table. */
+    .stratum-table__empty {
+      padding-inline: 0;
+    }
     .stratum-table__empty-inner {
       position: sticky;
       inset-inline-start: 0;

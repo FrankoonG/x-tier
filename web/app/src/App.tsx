@@ -84,6 +84,7 @@ import { Connectivity } from './screens/Connectivity';
 import { NodeSecurity } from './screens/NodeSecurity';
 import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
+import { ConsoleShell, type ConsoleGroup } from './shell/ConsoleShell';
 import { LanguageSwitcher, useT, type MessageKey } from './i18n';
 
 const SCREENS = {
@@ -339,6 +340,16 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const isNarrow = useMediaQuery('(max-width: 767px)');
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Console (rail + context panel) or the classic sidebar; kept while both are
+  // compared. Phones always get the classic drawer.
+  const [layout, setLayout] = useState<'console' | 'classic'>(() => {
+    try { return localStorage.getItem('xtier.layout') === 'classic' ? 'classic' : 'console'; } catch { return 'console'; }
+  });
+  const switchLayout = () => setLayout((current) => {
+    const next = current === 'console' ? 'classic' : 'console';
+    try { localStorage.setItem('xtier.layout', next); } catch { /* storage unavailable */ }
+    return next;
+  });
 
   const navToggle = isNarrow
     ? {
@@ -432,6 +443,65 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
     </Row>
   );
 
+  const GROUP_ICONS: Record<string, ReactNode> = {
+    top: <IconOverview />, access: <IconUsers />, routing: <IconRelay />, mesh: <IconPeers />, network: <IconGlobe />, system: <IconSettings />,
+  };
+  const layoutToggle = (
+    <Tooltip placement="right" trigger={
+      <Button size="sm" variant="ghost" iconOnly icon={<IconMenu />}
+        aria-label={layout === 'console' ? t('shell.layout.toClassic') : t('shell.layout.toConsole')} onClick={switchLayout} />
+    }>
+      {layout === 'console' ? t('shell.layout.toClassic') : t('shell.layout.toConsole')}
+    </Tooltip>
+  );
+  const screenBody = (
+    <div key={`${screen}/${sub ?? ''}`} className="xtier-screen" style={{ '--_dy': direction } as React.CSSProperties}>
+      {(sub && SUB_RENDER[`${screen}/${sub}`]?.(route, navigate)) ?? SCREENS[screen].render()}
+    </div>
+  );
+
+  if (layout === 'console' && !isNarrow) {
+    const groups: ConsoleGroup[] = sections.map((section) => ({
+      key: section.key,
+      title: section.title ?? t('nav.overview'),
+      icon: GROUP_ICONS[section.key],
+      pages: section.items.map((item) => ({ key: item.key, label: String(item.label), icon: item.icon, badge: item.badge })),
+    }));
+    return (
+      <ConsoleShell
+        brand={<Mark size={22} />}
+        groups={groups}
+        activePage={screen}
+        onNavigate={(key) => navigate(key as ScreenKey)}
+        railLabel="Panel sections"
+        contentLabel="Panel content"
+        railFooter={
+          <>
+            {layoutToggle}
+            <StatusDot
+              status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
+              label={t('shell.daemonLabel', { state: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread') })}
+              size="sm"
+            />
+          </>
+        }
+        panelFooter={daemon ? t('shell.apiVersion', { version: daemon.api_version }) : t('shell.apiVersionUnread')}
+        barStart={<strong style={{ fontSize: 'var(--stratum-text-sm)' }}>{local?.display_name || t('shell.thisNode')}</strong>}
+        barEnd={
+          <>
+            <ControlIndicator />
+            <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
+            <LanguageSwitcher compact />
+            <ThemeControl />
+            <SignOutControl onSignOut={onSignOut} />
+          </>
+        }
+      >
+        {screenBody}
+      </ConsoleShell>
+    );
+  }
+
   return (
     <AppShell
       contentLabel="Panel content"
@@ -509,6 +579,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
               <ControlIndicator compact={isNarrow} />
               <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
               <LanguageSwitcher compact={isNarrow} />
+              {!isNarrow && layoutToggle}
               <ThemeControl />
               <SignOutControl onSignOut={onSignOut} />
             </Row>
