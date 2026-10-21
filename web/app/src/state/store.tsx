@@ -143,6 +143,14 @@ export function ControlProvider({ children }: { children: ReactNode }) {
    */
   const revisionRef = useRef(0);
 
+  /*
+   * Screens re-read when `epoch` moves. Only an explicit refresh (the operator's
+   * Refresh, or the re-read after a write) moves it; the background status poll
+   * does not, or every open screen would re-read all of its data every five
+   * seconds (A-003, A-017). A changed revision still re-reads by itself.
+   */
+  const explicitRef = useRef(false);
+
   const performRefresh = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
 
@@ -178,13 +186,17 @@ export function ControlProvider({ children }: { children: ReactNode }) {
       loading: false,
       fetchedAt: new Date(),
     });
-    setEpoch((e) => e + 1);
+    if (explicitRef.current) {
+      explicitRef.current = false;
+      setEpoch((e) => e + 1);
+    }
   }, []);
 
   const coordinatorRef = useRef<ReturnType<typeof createRefreshCoordinator> | null>(null);
   coordinatorRef.current ??= createRefreshCoordinator(performRefresh);
-  const refresh = useCallback(() => coordinatorRef.current!.refresh(), []);
-  const refreshFresh = useCallback(() => coordinatorRef.current!.refreshFresh(), []);
+  const refresh = useCallback(() => { explicitRef.current = true; return coordinatorRef.current!.refresh(); }, []);
+  const refreshFresh = useCallback(() => { explicitRef.current = true; return coordinatorRef.current!.refreshFresh(); }, []);
+  const poll = useCallback(() => coordinatorRef.current!.refresh(), []);
 
   useEffect(() => {
     let timer: number | null = null;
@@ -199,7 +211,7 @@ export function ControlProvider({ children }: { children: ReactNode }) {
       if (!active || timer !== null || document.visibilityState !== 'visible') return;
       timer = window.setTimeout(() => {
         timer = null;
-        void refresh().then(schedule, schedule);
+        void poll().then(schedule, schedule);
       }, 5_000);
     };
     const onVisibilityChange = () => {
@@ -220,7 +232,7 @@ export function ControlProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       stop();
     };
-  }, [refresh]);
+  }, [refresh, poll]);
 
   const revision = state.local?.revision ?? state.daemon?.revision ?? 0;
   // Either plane carries the revision, so one answer is enough to make the
