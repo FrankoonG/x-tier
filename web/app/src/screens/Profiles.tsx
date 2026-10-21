@@ -513,7 +513,7 @@ export function Profiles() {
             stickyHeader
             zebra
             loading={read.pristine && read.loading}
-            caption="Xray transport profiles stored in the configuration"
+            captionHidden caption="Xray transport profiles stored in the configuration"
             emptyState={
               <EmptyState
                 title={read.data ? 'No profiles configured' : 'Profiles not read'}

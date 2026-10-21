@@ -107,6 +107,11 @@ export interface TableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>, 'c
   /** Accessible name for a row checkbox. */
   labelSelectRow?: (row: T, index: number) => string;
   caption?: ReactNode;
+  /**
+   * Keep the caption for assistive technology but do not paint it. Use when a
+   * visible heading (a card title) already names the table.
+   */
+  captionHidden?: boolean;
 }
 
 /**
@@ -156,6 +161,7 @@ const TableRoot = forwardRef(function Table<T>(
     labelSelectAll = 'Select all rows',
     labelSelectRow = () => 'Select row',
     caption,
+    captionHidden = false,
     className,
     style,
     ...rest
@@ -277,7 +283,7 @@ const TableRoot = forwardRef(function Table<T>(
       style={rootStyle}
     >
       {(caption || loading) && (
-        <caption className="stratum-table__caption">
+        <caption className={clsx('stratum-table__caption', captionHidden && 'stratum-visually-hidden')}>
           {caption}
           {loading && <span className="stratum-visually-hidden">{loadingLabel}</span>}
         </caption>

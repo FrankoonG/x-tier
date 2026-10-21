@@ -262,7 +262,7 @@ export function Certificates() {
         <CardHeader padding="sm" title="Stored certificates" headingLevel={2} />
         <CardBody padding="none" scrollOrientation="both">
           <Table data={inventory?.certificates ?? []} columns={columns} rowKey={(cert) => cert.id}
-            density="default" stickyHeader loading={!inventory && loading} caption="Public certificate metadata"
+            density="default" stickyHeader loading={!inventory && loading} captionHidden caption="Public certificate metadata"
             emptyState={<EmptyState title={inventory ? 'No certificates' : 'Certificates not read'}
               description={inventory ? 'Generate a certificate or import an existing one.' : 'Certificate contents are unknown.'} />} />
         </CardBody>

@@ -630,7 +630,7 @@ export function Identity() {
               density="default"
               stickyHeader
               zebra
-              caption="Identity states, and what resolves each one"
+              captionHidden caption="Identity states, and what resolves each one"
             />
           </ScrollArea>
       </Disclosure>

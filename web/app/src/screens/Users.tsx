@@ -208,7 +208,7 @@ export function Users() {
         </div>}
         <CardBody padding="none" scrollOrientation="both">
           <Table data={visible} columns={columns} rowKey={(user) => user.id} density="default" stickyHeader zebra
-            loading={read.pristine && read.loading} caption="Managed users"
+            loading={read.pristine && read.loading} captionHidden caption="Managed users"
             emptyState={<EmptyState headingLevel={3}
               title={users === null ? 'Users not read' : users.length ? 'No matching users' : 'No users yet'}
               description={users === null ? 'The account list is unknown.' : users.length ? 'Try another name or filter.'
@@ -228,7 +228,7 @@ export function Users() {
           </Row>} />
         <CardBody padding="none" scrollOrientation="both">
           <Table data={sessions ?? []} columns={sessionColumns} rowKey={(session) => session.id} density="compact" stickyHeader
-            loading={runtime.pristine && runtime.loading} caption="Active user sessions"
+            loading={runtime.pristine && runtime.loading} captionHidden caption="Active user sessions"
             emptyState={<EmptyState headingLevel={3} size="sm"
               title={sessions === null ? 'Sessions not observed' : 'No active sessions'}
               description={sessions === null ? (runtime.failure?.title ?? 'The daemon has not reported its sessions.') : 'Nobody is connected right now.'} />} />
@@ -237,8 +237,11 @@ export function Users() {
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? `Edit ${label(editing.existing)}` : 'Add user'}
-        footer={<FormActions><Button type="button" variant="subtle" onClick={closeEditor}>Cancel</Button>
-          <Button type="submit" form="user-editor" variant="primary" disabled={!editorCurrent}>Review change</Button></FormActions>}>
+        footer={<div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
+          {formError && <InlineMessage variant="danger" role="alert">{formError}</InlineMessage>}
+          <FormActions><Button type="button" variant="subtle" onClick={closeEditor}>Cancel</Button>
+          <Button type="submit" form="user-editor" variant="primary" disabled={!editorCurrent}>Review change</Button></FormActions>
+        </div>}>
         {editing && read.data && <form id="user-editor" onSubmit={submit} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
           {!editorCurrent && <InlineMessage variant="warning">
             The user list changed. Reopen the editor to start from the latest settings.
@@ -246,7 +249,6 @@ export function Users() {
           </InlineMessage>}
           <UserEditor existing={editing.existing} draft={editing.draft} catalog={read.data}
             onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }} />
-          {formError && <InlineMessage variant="danger">{formError}</InlineMessage>}
         </form>}
       </Drawer>
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {

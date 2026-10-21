@@ -698,7 +698,7 @@ export function Paths() {
                           layout="auto"
                           density="default"
                           zebra
-                          caption="Per-hop permissions. Written config, not a dial result."
+                          captionHidden caption="Per-hop permissions. Written config, not a dial result."
                           emptyState={
                             <EmptyState
                               title="No edges returned"

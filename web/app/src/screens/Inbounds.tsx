@@ -153,7 +153,7 @@ export function Inbounds() {
         </div>
         <CardBody padding="none" scrollOrientation="both">
           <Table data={visible} columns={columns} rowKey={inboundID} density="default" stickyHeader zebra
-            loading={read.pristine && read.loading} caption="Configured inbound instances"
+            loading={read.pristine && read.loading} captionHidden caption="Configured inbound instances"
             emptyState={<EmptyState headingLevel={3} title={rows === null ? 'Inbounds not read' : rows.length ? 'No matching inbounds' : 'No inbounds configured'}
               description={rows === null ? 'Listener contents are unknown.' : rows.length ? 'Try another name, ID or protocol.' : 'Add a listener for client traffic or node connections.'}
               actions={rows !== null && !rows.length ? <Button variant="primary" disabled={!current || !protocolReady} onClick={() => openEditor(null)}>Add inbound</Button> : undefined} />} />

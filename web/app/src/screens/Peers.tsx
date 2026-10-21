@@ -748,7 +748,7 @@ export function Peers() {
             zebra
             loading={read.pristine && read.loading}
             onRowClick={(p) => setDetail(p)}
-            caption="Each row is a written permission, not an observation"
+            captionHidden caption="Each row is a written permission, not an observation"
             emptyState={
               !known ? (
                 <EmptyState
