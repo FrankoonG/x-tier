@@ -2735,4 +2735,6 @@ export const ko: Dictionary = {
   'auth.account.signsOut': '저장하면 이 세션을 포함한 모든 브라우저 세션이 로그아웃됩니다.',
   'auth.account.cancel': '취소',
   'auth.account.save': '계정 저장',
+  'err.vpn.platform_unsupported.title': '이 호스트에서는 이 VPN을 실행할 수 없습니다',
+  'err.vpn.platform_unsupported.guidance': 'L2TP와 IKEv2에는 Linux IPsec과 PPP가 필요합니다. 여기서는 서비스를 비활성 상태로 두거나 Linux 노드에서 실행하세요.',
 };

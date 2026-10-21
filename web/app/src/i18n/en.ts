@@ -2735,6 +2735,8 @@ export const en = {
   'auth.account.signsOut': 'Saving signs out every browser session, including this one.',
   'auth.account.cancel': 'Cancel',
   'auth.account.save': 'Save account',
+  'err.vpn.platform_unsupported.title': 'This host cannot run that VPN',
+  'err.vpn.platform_unsupported.guidance': 'L2TP and IKEv2 need Linux IPsec and PPP. Keep the service disabled here, or run it on a Linux node.',
 } as const;
 
 export type MessageKey = keyof typeof en;

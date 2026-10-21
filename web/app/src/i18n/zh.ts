@@ -2735,4 +2735,6 @@ export const zh: Dictionary = {
   'auth.account.signsOut': '保存后会退出所有浏览器会话，包括当前会话。',
   'auth.account.cancel': '取消',
   'auth.account.save': '保存账户',
+  'err.vpn.platform_unsupported.title': '此主机无法运行该 VPN',
+  'err.vpn.platform_unsupported.guidance': 'L2TP 和 IKEv2 需要 Linux 的 IPsec 和 PPP。请在此保持该服务停用，或在 Linux 节点上运行。',
 };

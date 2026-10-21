@@ -174,6 +174,7 @@ const CATALOGUE: Record<string, Rule> = {
   'config.peer_identity_required': { severity: 'warning', blocked: true },
   'service.reload_applied_unhealthy': { severity: 'danger', blocked: true, needsRefresh: true },
   'service.reload_failed': { severity: 'danger', blocked: true, needsRefresh: true },
+  'vpn.platform_unsupported': { severity: 'warning', blocked: true },
   'service.reload_not_applied': { severity: 'danger', blocked: true, needsRefresh: true },
   'service.reload_result_invalid': { severity: 'danger', blocked: true, needsRefresh: true },
   'service.reload_canceled': { severity: 'warning', blocked: true, needsRefresh: true },
