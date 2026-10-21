@@ -71,9 +71,48 @@ func carrierRelease(binding *CarrierBinding) func() {
 // laneGate retires every factory of one logical flow at once: after the flow
 // was released (or its authority ended) no lane may dial a new carrier, so a
 // late redial can neither outlive the pinned generation nor extend authority.
+//
+// While the session is still opening, the gate also fails the dial fast once
+// every lane has failed, as Rendr v1 did: Rendr v2 would otherwise keep
+// redialling until NoPathGrace. After the session opened, lane failures are
+// ordinary carrier losses that Rendr recovers from within the session.
 type laneGate struct {
 	authority context.Context
 	retired   atomic.Bool
+
+	mu       sync.Mutex
+	opening  bool
+	lanes    int
+	failed   map[int]bool
+	failOpen func(error)
+}
+
+func (g *laneGate) laneFailed(index int, err error) {
+	g.mu.Lock()
+	if !g.opening || g.failOpen == nil {
+		g.mu.Unlock()
+		return
+	}
+	g.failed[index] = true
+	all := len(g.failed) >= g.lanes
+	failOpen := g.failOpen
+	g.mu.Unlock()
+	if all {
+		failOpen(err)
+	}
+}
+
+func (g *laneGate) laneOpened(index int) {
+	g.mu.Lock()
+	delete(g.failed, index)
+	g.mu.Unlock()
+}
+
+// opened ends the opening phase: later lane failures never fail the session.
+func (g *laneGate) opened() {
+	g.mu.Lock()
+	g.opening = false
+	g.mu.Unlock()
 }
 
 func (g *laneGate) open() bool {
@@ -88,7 +127,7 @@ func (g *laneGate) retire() {
 
 // laneCarrier turns one frozen leaf into a Rendr stream carrier factory. The
 // factory's attempt context is additionally bounded by the flow authority.
-func (r *Runtime) laneCarrier(name string, dial func(context.Context) (net.Conn, error), gate *laneGate) rendr.StreamCarrier {
+func (r *Runtime) laneCarrier(index int, name string, dial func(context.Context) (net.Conn, error), gate *laneGate) rendr.StreamCarrier {
 	return rendr.StreamCarrier{
 		Name: name,
 		// Each X-Tier session owns its carriers: no rendr mux between flows.
@@ -109,15 +148,18 @@ func (r *Runtime) laneCarrier(name string, dial func(context.Context) (net.Conn,
 				if conn != nil {
 					_ = conn.Close()
 				}
+				gate.laneFailed(index, err)
 				return nil, err
 			}
 			if conn == nil {
+				gate.laneFailed(index, errCarrierNil)
 				return nil, errCarrierNil
 			}
 			if !gate.open() || r.closing.Load() {
 				_ = conn.Close()
 				return nil, net.ErrClosed
 			}
+			gate.laneOpened(index)
 			return conn, nil
 		},
 	}

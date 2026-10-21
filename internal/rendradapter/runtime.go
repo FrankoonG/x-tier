@@ -470,6 +470,8 @@ type dialedSession interface {
 type flowDial struct {
 	dialCtx           context.Context
 	cancelDial        func()
+	openCtx           context.Context
+	cancelOpen        context.CancelCauseFunc
 	authority         context.Context
 	cancelAuthority   func()
 	stopRuntimeCancel func() bool
@@ -480,6 +482,7 @@ type flowDial struct {
 
 func (f *flowDial) abandon() {
 	f.stopRuntimeCancel()
+	f.cancelOpen(nil)
 	f.cancelDial()
 	f.cancelAuthority()
 	if f.gate != nil {
@@ -492,13 +495,30 @@ func (r *Runtime) prepareFlow(ctx context.Context, peerTag string, binding *Carr
 	f.dialCtx, f.cancelDial = carrierAuthority(ctx, binding)
 	f.authority, f.cancelAuthority = carrierAuthority(r.ctx, binding)
 	f.stopRuntimeCancel = context.AfterFunc(r.ctx, f.cancelDial)
+	f.openCtx, f.cancelOpen = context.WithCancelCause(f.dialCtx)
 	cfg, mode, gate, err := r.peerConfig(peerTag, binding, f.authority)
 	if err != nil {
 		f.abandon()
 		return nil, err
 	}
+	gate.failOpen = func(err error) { f.cancelOpen(fmt.Errorf("%w: %w", errEveryLaneFailed, err)) }
 	f.cfg, f.mode, f.gate = cfg, mode, gate
 	return f, nil
+}
+
+// errEveryLaneFailed ends an opening dial whose every lane failed.
+var errEveryLaneFailed = errors.New("rendradapter: every carrier lane failed")
+
+// opened ends the flow's opening phase after Rendr's Dial returned. The
+// opening context bounds only that Dial.
+func (f *flowDial) opened(dialErr error) error {
+	f.gate.opened()
+	cause := context.Cause(f.openCtx)
+	f.cancelOpen(nil)
+	if dialErr != nil && errors.Is(cause, errEveryLaneFailed) && f.dialCtx.Err() == nil {
+		return cause
+	}
+	return dialErr
 }
 
 // openPeer creates the flow's own Peer. Callers close it as soon as Dial
@@ -559,8 +579,9 @@ func (r *Runtime) DialWithCarrier(ctx context.Context, peerTag string, target De
 		r.recordError(runtimeErrorInternal)
 		return nil, err
 	}
-	conn, err := peer.Dial(flow.dialCtx, rendr.DialOptions{Mode: flow.mode, Metadata: []byte(streamSessionMetadata)})
+	conn, err := peer.Dial(flow.openCtx, rendr.DialOptions{Mode: flow.mode, Metadata: []byte(streamSessionMetadata)})
 	_ = peer.Close()
+	err = flow.opened(err)
 	if err != nil {
 		r.recordError(classifyRendrDialError(err))
 		return nil, err

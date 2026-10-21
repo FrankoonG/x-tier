@@ -160,11 +160,11 @@ func groupMode(binding *CarrierBinding) rendr.Mode {
 // is gated by the flow's authority; retiring the returned gate stops all
 // further lane dials of the flow.
 func (r *Runtime) peerConfig(peerTag string, binding *CarrierBinding, authority context.Context) (rendr.PeerConfig, rendr.Mode, *laneGate, error) {
-	gate := &laneGate{authority: authority}
 	leaves := []*CarrierBinding{binding}
 	if binding != nil && len(binding.Children) != 0 {
 		leaves = binding.Children
 	}
+	gate := &laneGate{authority: authority, opening: true, lanes: len(leaves), failed: map[int]bool{}}
 	carriers := make([]rendr.Carrier, 0, len(leaves))
 	for index, leaf := range leaves {
 		var dial func(context.Context) (net.Conn, error)
@@ -184,7 +184,7 @@ func (r *Runtime) peerConfig(peerTag string, binding *CarrierBinding, authority 
 		if len(leaves) > 1 && (leaf == nil || leaf.Name == "") {
 			name = fmt.Sprintf("%s-%d", peerTag, index)
 		}
-		carriers = append(carriers, r.laneCarrier(name, dial, gate))
+		carriers = append(carriers, r.laneCarrier(index, name, dial, gate))
 	}
 	return rendr.PeerConfig{Carriers: carriers}, groupMode(binding), gate, nil
 }

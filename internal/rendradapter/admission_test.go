@@ -411,3 +411,32 @@ func TestTerminalAnswersDuplicatePacketOpenWithoutSecondEgress(t *testing.T) {
 		t.Fatal("packet pump did not stop")
 	}
 }
+
+// An opening dial fails as soon as every lane failed, as with Rendr v1,
+// instead of redialling until NoPathGrace; the lane error is preserved.
+func TestOpeningDialFailsFastWhenEveryLaneFails(t *testing.T) {
+	runtime := newTestRuntime(t)
+	laneErr := errors.New("lane refused")
+	expected := [16]byte{7}
+	var dials atomic.Int32
+	dial := func(context.Context) (net.Conn, error) { dials.Add(1); return nil, laneErr }
+	group := &CarrierBinding{Strategy: "bond", Children: []*CarrierBinding{
+		{Name: "a", ExpectedRuntime: expected, Dial: dial}, {Name: "b", ExpectedRuntime: expected, Dial: dial},
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := time.Now()
+	_, err := runtime.DialWithCarrier(ctx, "failing", Destination{Host: "failing.test", Port: 443}, group)
+	if !errors.Is(err, errEveryLaneFailed) || !errors.Is(err, laneErr) {
+		t.Fatalf("Dial error = %v, want every-lane failure wrapping the lane error", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("failing dial took %s; it waited for NoPathGrace", elapsed)
+	}
+	if dials.Load() < 2 {
+		t.Fatalf("not every lane was attempted: %d dials", dials.Load())
+	}
+	if status := runtime.Status(); status.LastError != RuntimeStatusErrorCarrier || status.ActiveClient != 0 {
+		t.Fatalf("failed dial status = %+v", status)
+	}
+}

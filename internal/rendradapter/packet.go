@@ -106,8 +106,9 @@ func (r *Runtime) DialPacketWithCarrier(ctx context.Context, peerTag string, tar
 		r.recordError(runtimeErrorInternal)
 		return nil, err
 	}
-	packet, err := peer.DialPacket(flow.dialCtx, rendr.DialOptions{Mode: flow.mode, Metadata: []byte(packetSessionMetadata)})
+	packet, err := peer.DialPacket(flow.openCtx, rendr.DialOptions{Mode: flow.mode, Metadata: []byte(packetSessionMetadata)})
 	_ = peer.Close()
+	err = flow.opened(err)
 	if err != nil {
 		r.recordError(classifyRendrDialError(err))
 		return nil, err
