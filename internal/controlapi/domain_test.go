@@ -90,4 +90,10 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/users/reset-traffic",
 	"POST /v1/domain/users/runtime",
 	"POST /v1/domain/users/kick",
+	// Routing rules
+	"GET /v1/domain/rules",
+	"PUT /v1/domain/rules",
+	"DELETE /v1/domain/rules",
+	"PATCH /v1/domain/rules/state",
+	"POST /v1/domain/rules/preview",
 }
