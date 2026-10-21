@@ -21,6 +21,7 @@ import { useDomainRead } from '../state/useDomainRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { NodeId } from '../components/NodeId';
 import { isExpired } from './users/userDraft';
+import { useT } from '../i18n';
 
 function identityStatus(state: IdentityState | undefined) {
   if (!state) return undefined;
@@ -53,6 +54,7 @@ export function Overview() {
   const routes = useDomainRead<RoutesResponse>('overview-routes', getRoutes, [revision, epoch]);
   const runtime = useDomainRead<UserRuntimeResponse>('overview-runtime', () => getUserRuntime(''), [revision, epoch]);
 
+  const { t, tx } = useT();
   const identity = local?.identity;
   const inbounds = local ? local.inbounds ?? [] : null;
   const peerCount = local?.peer_counts ? local.peer_counts.inbound + local.peer_counts.outbound + local.peer_counts.bidirectional : null;
@@ -62,54 +64,54 @@ export function Overview() {
 
   const attention: Attention[] = [];
   if (identity && identity.state !== 'backed') {
-    attention.push({ key: 'identity', severity: identity.state === 'uninitialized' ? 'warning' : 'danger', screen: 'identity', action: 'Open identity',
-      text: identity.state === 'uninitialized' ? 'This node has no identity yet; peers and routes need one.' : `Identity is ${identity.state.replaceAll('_', ' ')}.` });
+    attention.push({ key: 'identity', severity: identity.state === 'uninitialized' ? 'warning' : 'danger', screen: 'identity', action: t('overview.open', { screen: t('nav.identity') }),
+      text: identity.state === 'uninitialized' ? t('overview.att.noIdentity') : t('overview.att.identityState', { state: identity.state.replaceAll('_', ' ') }) });
   }
   if (daemon && daemon.reconcile.state === 'failed') {
-    attention.push({ key: 'reconcile', severity: 'danger', screen: 'runtime', action: 'Open daemon',
-      text: <>Revision {daemon.reconcile.attempted_revision} could not be applied{daemon.reconcile.last_error_code ? <> (<code>{daemon.reconcile.last_error_code}</code>)</> : null}.</> });
+    attention.push({ key: 'reconcile', severity: 'danger', screen: 'runtime', action: t('overview.open', { screen: t('nav.daemon') }),
+      text: tx('overview.att.applyFailed', { revision: daemon.reconcile.attempted_revision, code: daemon.reconcile.last_error_code ? <code>({daemon.reconcile.last_error_code})</code> : '' }) });
   }
   for (const inbound of inbounds ?? []) {
     const name = inbound.name || inbound.id || inbound.kind || 'inbound';
     if (!inbound.enabled && inbound.disabled_cause) {
-      attention.push({ key: `in-${name}`, severity: 'warning', screen: 'inbounds', action: 'Open inbounds', text: <><strong>{name}</strong> is disabled{/^disabled\b/i.test(inbound.disabled_cause) ? ' ' + inbound.disabled_cause.replace(/^disabled\s*/i, '') : `: ${inbound.disabled_cause}`}.</> });
+      attention.push({ key: `in-${name}`, severity: 'warning', screen: 'inbounds', action: t('overview.open', { screen: t('nav.inbounds') }), text: tx('overview.att.inboundDisabled', { name: <strong>{name}</strong>, cause: inbound.disabled_cause.replace(/^disabled\s*/i, '') }) });
     }
     const observed = inbound.enabled && daemon && inbound.runtime_tag ? daemon.xray.inbounds.find((item) => item.tag === inbound.runtime_tag) : null;
     if (observed && observed.state !== 'bound') {
-      attention.push({ key: `bind-${name}`, severity: 'danger', screen: 'inbounds', action: 'Open inbounds', text: <><strong>{name}</strong> is enabled but its listener is {observed.state}.</> });
+      attention.push({ key: `bind-${name}`, severity: 'danger', screen: 'inbounds', action: t('overview.open', { screen: t('nav.inbounds') }), text: tx('overview.att.listener', { name: <strong>{name}</strong>, state: observed.state }) });
     }
   }
   for (const route of routeList ?? []) {
     if (!route.enabled && route.bound_inbounds.length) {
-      attention.push({ key: `route-${route.id}`, severity: 'warning', screen: 'routes', action: 'Open routes', text: <>Route <strong>{route.name}</strong> is disabled; {route.bound_inbounds.join(', ')} cannot send traffic.</> });
+      attention.push({ key: `route-${route.id}`, severity: 'warning', screen: 'routes', action: t('overview.open', { screen: t('nav.routes') }), text: tx('overview.att.routeDisabled', { name: <strong>{route.name}</strong>, inbounds: route.bound_inbounds.join(', ') }) });
     }
   }
   const expired = (userList ?? []).filter((user) => user.enabled && isExpired(user));
   if (expired.length) {
-    attention.push({ key: 'expired', severity: 'warning', screen: 'users', action: 'Open users',
-      text: <>{expired.length} enabled {expired.length === 1 ? 'user has' : 'users have'} expired: {expired.slice(0, 4).map((user) => user.username).join(', ')}{expired.length > 4 ? '…' : ''}.</> });
+    attention.push({ key: 'expired', severity: 'warning', screen: 'users', action: t('overview.open', { screen: t('nav.users') }),
+      text: t('overview.att.expired', { users: expired.slice(0, 4).map((user) => user.username).join(', ') + (expired.length > 4 ? '…' : '') }) });
   }
   const everythingRead = local && userList && routeList && (daemon || daemonError);
 
   return (
-    <Screen header={<PageHeader title="Overview" description="What is configured, whether it runs, and what needs attention." />}>
+    <Screen header={<PageHeader title={t('nav.overview')} description={t('overview.description')} />}>
       <Card variant="outlined">
         <CardBody>
-          <StatGroup label="Configured and active" separators>
-            <Stat label="Users" value={userList ? userList.filter((user) => user.enabled).length : null}
-              hint={userList ? `${userList.length} configured` : 'not read'} />
-            <Stat label="Sessions" value={sessions} hint={sessions === null ? 'daemon not observed' : 'connected now'} />
-            <Stat label="Inbounds" value={inbounds ? inbounds.filter((inbound) => inbound.enabled).length : null}
-              hint={inbounds ? `${inbounds.length} configured` : 'not read'} />
-            <Stat label="Routes" value={routeList ? routeList.filter((route) => route.enabled).length : null}
-              hint={routeList ? `${routeList.length} configured` : 'not read'} />
-            <Stat label="Peers" value={peerCount} hint={peerCount === null ? 'not read' : 'in the local address book'} />
+          <StatGroup label={t('overview.stats')} separators>
+            <Stat label={t('nav.users')} value={userList ? userList.filter((user) => user.enabled).length : null}
+              hint={userList ? t('overview.configured', { count: userList.length }) : t('overview.notRead')} />
+            <Stat label={t('overview.sessions')} value={sessions} hint={sessions === null ? t('overview.daemonNotObserved') : t('overview.connectedNow')} />
+            <Stat label={t('nav.inbounds')} value={inbounds ? inbounds.filter((inbound) => inbound.enabled).length : null}
+              hint={inbounds ? t('overview.configured', { count: inbounds.length }) : t('overview.notRead')} />
+            <Stat label={t('nav.routes')} value={routeList ? routeList.filter((route) => route.enabled).length : null}
+              hint={routeList ? t('overview.configured', { count: routeList.length }) : t('overview.notRead')} />
+            <Stat label={t('nav.peers')} value={peerCount} hint={peerCount === null ? t('overview.notRead') : t('overview.inAddressBook')} />
           </StatGroup>
         </CardBody>
       </Card>
 
       <Card variant="outlined">
-        <CardHeader headingLevel={2} title={<Titled icon={attention.length ? <IconAlert /> : <IconCheck />}>Needs attention</Titled>}
+        <CardHeader headingLevel={2} title={<Titled icon={attention.length ? <IconAlert /> : <IconCheck />}>{t('overview.attention')}</Titled>}
           actions={attention.length ? <Badge size="sm" variant="warning">{attention.length}</Badge> : undefined} />
         <CardBody padding="none">
           {attention.length ? (
@@ -117,7 +119,7 @@ export function Overview() {
               {attention.map((item, index) => (
                 <li key={item.key} style={{ display: 'flex', alignItems: 'center', gap: 'var(--stratum-space-6)', padding: 'var(--stratum-space-5) var(--stratum-space-8)',
                   borderBlockStart: index ? '1px solid var(--stratum-border-subtle)' : undefined }}>
-                  <Badge size="xs" variant={item.severity}>{item.severity === 'danger' ? 'Problem' : 'Check'}</Badge>
+                  <Badge size="xs" variant={item.severity}>{item.severity === 'danger' ? t('overview.problem') : t('overview.check')}</Badge>
                   <span style={{ flex: 1, minInlineSize: 0 }}>{item.text}</span>
                   <Button size="xs" variant="ghost" onClick={() => goTo(item.screen)}>{item.action}</Button>
                 </li>
@@ -125,7 +127,7 @@ export function Overview() {
             </ul>
           ) : (
             <p style={{ margin: 0, padding: 'var(--stratum-space-6) var(--stratum-space-8)', color: 'var(--stratum-text-muted)' }}>
-              {everythingRead ? 'Nothing needs attention.' : 'Some readings are missing, so this list may be incomplete.'}
+              {everythingRead ? t('overview.attention.none') : t('overview.attention.incomplete')}
             </p>
           )}
         </CardBody>
@@ -133,26 +135,26 @@ export function Overview() {
 
       <Columns>
         <Card variant="outlined">
-          <CardHeader headingLevel={2} title={<Titled icon={<IconIdentity />}>Node</Titled>} />
+          <CardHeader headingLevel={2} title={<Titled icon={<IconIdentity />}>{t('overview.node')}</Titled>} />
           <CardBody>
             {localError ? <FailureNotice failure={adviseFailure(localError)} variant="inline" /> : (
-              <StateMatrix label="Node" layout="stack" dimensions={[
-                { key: 'name', label: 'Name', value: local?.display_name || null },
-                { key: 'identity', label: 'Identity', value: identity?.state ?? null, status: identityStatus(identity?.state) },
-                { key: 'node', label: 'Node ID', value: identity?.node_id ? <NodeId value={identity.node_id} /> : null },
-                { key: 'revision', label: 'Revision', value: local ? String(local.revision) : null },
+              <StateMatrix label={t('overview.node')} layout="stack" dimensions={[
+                { key: 'name', label: t('overview.name'), value: local?.display_name || null },
+                { key: 'identity', label: t('overview.identity'), value: identity?.state ?? null, status: identityStatus(identity?.state) },
+                { key: 'node', label: t('overview.nodeId'), value: identity?.node_id ? <NodeId value={identity.node_id} /> : null },
+                { key: 'revision', label: t('overview.revision'), value: local ? String(local.revision) : null },
               ]} />
             )}
           </CardBody>
         </Card>
         <Card variant="outlined">
-          <CardHeader headingLevel={2} title={<Titled icon={<IconDaemon />}>Runtime</Titled>} />
+          <CardHeader headingLevel={2} title={<Titled icon={<IconDaemon />}>{t('overview.runtime')}</Titled>} />
           <CardBody>
             {daemonError ? <FailureNotice failure={adviseFailure(daemonError)} variant="inline" /> : (
-              <StateMatrix label="Runtime" layout="stack" dimensions={[
-                { key: 'daemon', label: 'Daemon', value: daemon?.state ?? null, status: daemon ? (daemon.state === 'running' ? 'ok' : 'inactive') : 'unknown' },
-                { key: 'started', label: 'Started', value: daemon ? <Timestamp value={daemon.started_at} display="relative" /> : null },
-                { key: 'applied', label: 'Applied', value: daemon ? `revision ${daemon.reconcile.applied_revision}` : null,
+              <StateMatrix label={t('overview.runtime')} layout="stack" dimensions={[
+                { key: 'daemon', label: t('overview.daemon'), value: daemon?.state ?? null, status: daemon ? (daemon.state === 'running' ? 'ok' : 'inactive') : 'unknown' },
+                { key: 'started', label: t('overview.started'), value: daemon ? <Timestamp value={daemon.started_at} display="relative" /> : null },
+                { key: 'applied', label: t('overview.applied'), value: daemon ? t('overview.revisionN', { n: daemon.reconcile.applied_revision }) : null,
                   status: daemon ? (daemon.reconcile.state === 'applied' ? 'ok' : daemon.reconcile.state === 'failed' ? 'failed' : 'degraded') : undefined },
                 { key: 'xray', label: 'Xray', value: daemon?.xray.state ?? null, status: runtimeStatus(daemon?.xray.state) },
                 { key: 'rendr', label: 'Rendr', value: daemon?.rendr.state ?? null, status: runtimeStatus(daemon?.rendr.state) },

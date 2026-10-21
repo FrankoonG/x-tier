@@ -1,6 +1,6 @@
 /* Minimal i18n: typed flat dictionaries, `{name}` interpolation, the choice
  * kept in localStorage. Missing translations fall back to English. */
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Select } from '@stratum/ui';
 import type { MessageKey } from './en.ts';
 import { initialLocale, translate, type Locale } from './core.ts';
@@ -17,9 +17,22 @@ interface I18n {
   locale: Locale;
   setLocale: (locale: Locale) => void;
   t: (key: MessageKey, vars?: Record<string, string | number>) => string;
+  /** Like `t`, but placeholders may be React nodes (emphasis, links). */
+  tx: (key: MessageKey, vars: Record<string, ReactNode>) => ReactNode;
 }
 
-const Context = createContext<I18n>({ locale: 'en', setLocale: () => {}, t: (key, vars) => translate('en', key, vars) });
+function interpolateNodes(text: string, vars: Record<string, ReactNode>): ReactNode {
+  const parts = text.split(/(\{\w+\})/g);
+  return parts.map((part, index) => {
+    const name = /^\{(\w+)\}$/.exec(part)?.[1];
+    return name && name in vars ? <Fragment key={index}>{vars[name]}</Fragment> : part;
+  });
+}
+
+const Context = createContext<I18n>({
+  locale: 'en', setLocale: () => {}, t: (key, vars) => translate('en', key, vars),
+  tx: (key, vars) => interpolateNodes(translate('en', key), vars),
+});
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(() => {
@@ -32,7 +45,11 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     try { localStorage.setItem(STORAGE_KEY, next); } catch { /* storage unavailable */ }
     document.documentElement.lang = next === 'zh' ? 'zh-CN' : next;
   }, []);
-  const value = useMemo<I18n>(() => ({ locale, setLocale, t: (key, vars) => translate(locale, key, vars) }), [locale, setLocale]);
+  const value = useMemo<I18n>(() => ({
+    locale, setLocale,
+    t: (key, vars) => translate(locale, key, vars),
+    tx: (key, vars) => interpolateNodes(translate(locale, key), vars),
+  }), [locale, setLocale]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
