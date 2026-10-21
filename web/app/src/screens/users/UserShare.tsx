@@ -3,6 +3,7 @@ import { Button, Code, CopyButton, Field, FormActions, FormGrid, InlineMessage, 
 import { getUserShare, type ManagedInbound, type PublicUser } from '../../api/users';
 import { describeFailure } from '../../api/errors';
 import { QrCode } from '../../components/QrCode';
+import { useT } from '../../i18n';
 
 /** Port of a `host:port` / `[v6]:port` listen address, or null. */
 function listenPort(listen: string | undefined): number | null {
@@ -11,6 +12,7 @@ function listenPort(listen: string | undefined): number | null {
 }
 
 export function UserShare({ user, inbounds }: { user: PublicUser; inbounds: ManagedInbound[] }) {
+  const { t } = useT();
   const own = inbounds.filter((inbound) => user.inbound_ids.includes(inbound.id));
   const [inboundId, setInboundId] = useState(own[0]?.id ?? '');
   const inbound = own.find((item) => item.id === inboundId);
@@ -26,9 +28,9 @@ export function UserShare({ user, inbounds }: { user: PublicUser; inbounds: Mana
     setError(null);
     setShare(null);
     const portNumber = Number(port);
-    if (!inbound) return setError('Choose an inbound.');
-    if (!host.trim()) return setError('Enter the address clients connect to.');
-    if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return setError('Enter a port from 1 to 65535.');
+    if (!inbound) return setError(t('users.share.err.inbound'));
+    if (!host.trim()) return setError(t('users.share.err.host'));
+    if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return setError(t('users.share.err.port'));
     setLoading(true);
     try {
       const read = await getUserShare({ id: user.id, inbound_id: inbound.id, host: host.trim(), port: portNumber, format, name: user.username });
@@ -40,35 +42,35 @@ export function UserShare({ user, inbounds }: { user: PublicUser; inbounds: Mana
     }
   };
 
-  if (!own.length) return <InlineMessage variant="info">This user is not bound to an inbound that accepts accounts.</InlineMessage>;
+  if (!own.length) return <InlineMessage variant="info">{t('users.share.noInbound')}</InlineMessage>;
   return (
     <form onSubmit={reveal} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
-      <Field label="Inbound">
-        <Select aria-label="Inbound to share" fullWidth value={inboundId} options={own.map((item) => ({ value: item.id, label: item.name || item.id, description: item.protocol }))}
+      <Field label={t('users.share.inbound')}>
+        <Select aria-label={t('users.share.inboundLabel')} fullWidth value={inboundId} options={own.map((item) => ({ value: item.id, label: item.name || item.id, description: item.protocol }))}
           onChange={(value) => { setInboundId(value ?? ''); setPort(String(listenPort(own.find((item) => item.id === value)?.listen) ?? '')); setShare(null); }} />
       </Field>
       <FormGrid columns={2}>
-        <Field label="Server address" description="What clients connect to.">
+        <Field label={t('users.share.host')} description={t('users.share.hostHelp')}>
           <Input value={host} fullWidth spellCheck={false} onChange={(event) => { setHost(event.currentTarget.value); setShare(null); }} />
         </Field>
-        <Field label="Port">
+        <Field label={t('users.share.port')}>
           <Input value={port} fullWidth inputMode="numeric" onChange={(event) => { setPort(event.currentTarget.value); setShare(null); }} />
         </Field>
       </FormGrid>
-      <SegmentedControl label="Share format" value={format} onValueChange={(value) => { setFormat(value as typeof format); setShare(null); }}
-        items={[{ value: 'url', children: 'Link' }, { value: 'client-json', children: 'Client config' }]} />
+      <SegmentedControl label={t('users.share.format')} value={format} onValueChange={(value) => { setFormat(value as typeof format); setShare(null); }}
+        items={[{ value: 'url', children: t('users.share.link') }, { value: 'client-json', children: t('users.share.config') }]} />
       <FormActions>
-        <Button type="submit" variant="primary" loading={loading}>Show {format === 'url' ? 'link' : 'config'}</Button>
+        <Button type="submit" variant="primary" loading={loading}>{format === 'url' ? t('users.share.showLink') : t('users.share.showConfig')}</Button>
       </FormActions>
       {error && <InlineMessage variant="danger" role="alert">{error}</InlineMessage>}
       {share && <>
-        <InlineMessage variant="warning">Contains the password. Share it only with this user.</InlineMessage>
+        <InlineMessage variant="warning">{t('users.share.secret')}</InlineMessage>
         <div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--stratum-space-4)' }}>
             <Code variant="subtle" style={{ display: "block", padding: "var(--stratum-space-4)", flex: 1, minInlineSize: 0, wordBreak: 'break-all', whiteSpace: 'pre-wrap', maxBlockSize: '16rem', overflow: 'auto' }}>{share}</Code>
-            <CopyButton value={share} size="sm" variant="ghost" aria-label="Copy" />
+            <CopyButton value={share} size="sm" variant="ghost" aria-label={t('users.share.copy')} />
           </div>
-          {format === 'url' && <QrCode value={share} label={`QR code for ${user.username}`} />}
+          {format === 'url' && <QrCode value={share} label={t('users.share.qr', { name: user.username })} />}
         </div>
       </>}
     </form>

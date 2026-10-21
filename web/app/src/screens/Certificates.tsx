@@ -11,6 +11,7 @@ import {
 } from '../api/certificates.ts';
 import { isHTTPS } from '../auth/secureTransport.ts';
 import { SecureConnectionRequired } from '../auth/SecureConnectionRequired.tsx';
+import { useT } from '../i18n';
 
 type Review = {
   title: string;
@@ -24,6 +25,11 @@ type Review = {
 const MAX_PEM_FILE = 128 * 1024;
 
 export function Certificates() {
+  const { t } = useT();
+  // Read through a ref so `reload` stays stable: its effect's cleanup wipes the
+  // draft, and a language switch must not do that.
+  const translate = useRef(t);
+  translate.current = t;
   const [inventory, setInventory] = useState<CertificateInventory | null>(null);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -60,7 +66,7 @@ export function Certificates() {
       setInventory(next);
       setPanelID(next.bindings.panel ?? '');
     } catch (error) {
-      if (live.current && ticket === readTicket.current) setFailure(error instanceof CertificateFailure ? error.message : 'Certificates could not be read.');
+      if (live.current && ticket === readTicket.current) setFailure(error instanceof CertificateFailure ? error.message : translate.current('certificates.readFailed'));
     } finally {
       if (live.current && ticket === readTicket.current) setLoading(false);
     }
@@ -119,7 +125,7 @@ export function Certificates() {
     } catch (error) {
       if (live.current && ticket === reviewTicket.current) setReview({
         ...base, phase: 'refused',
-        message: error instanceof CertificateFailure ? error.message : 'The change could not be checked.',
+        message: error instanceof CertificateFailure ? error.message : t('certificates.checkFailed'),
       });
     } finally { window.clearTimeout(timeout); }
   }
@@ -140,13 +146,13 @@ export function Certificates() {
       operation.current = null;
       clearDraft();
       setReview(null);
-      toast.success(next.action === 'bind' ? 'Panel certificate updated. New connections use this certificate.' : 'Certificate change saved.');
+      toast.success(next.action === 'bind' ? t('certificates.toast.bound') : t('certificates.toast.saved'));
       void reload();
     } catch (error) {
       if (!live.current || ticket !== reviewTicket.current) return;
       const unknown = !(error instanceof CertificateFailure) || error.outcome === 'unknown';
       setReview({ ...base, phase: unknown ? 'unknown' : 'refused',
-        message: error instanceof CertificateFailure ? error.message : 'The result is unknown. Refresh the certificate list.' });
+        message: error instanceof CertificateFailure ? error.message : t('certificates.resultUnknown') });
       if (unknown) {
         operation.current = null;
         clearDraft();
@@ -160,22 +166,22 @@ export function Certificates() {
     if (!isHTTPS() || !editing || filesLoading) return;
     const allDomains = [...new Set([...domains, ...domainInput.split(/[\s,;]+/).filter(Boolean)])];
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id) || !name.trim() || name.trim().length > 128) {
-      setFormError('Enter a name and an ID of 1–64 letters, numbers, _, . or -, starting with a letter or number.');
+      setFormError(t('certificates.err.idName'));
       return;
     }
     if (editing === 'generate') {
       if (!allDomains.length || allDomains.length > 32 || days === null || !Number.isInteger(days) || days < 1 || days > 825) {
-        setFormError('Add 1–32 domain names or IP addresses and choose 1–825 days.');
+        setFormError(t('certificates.err.domainsDays'));
         return;
       }
       setDomains(allDomains); setDomainInput('');
       void beginReview({ action: 'generate', id, name: name.trim(), domains: allDomains, valid_days: days },
-        'Generate certificate', 'Create ' + name.trim() + ' (' + id + ') for ' + allDomains.join(', ') + '.');
+        t('certificates.generate.title'), t('certificates.generate.description', { name: name.trim(), id, domains: allDomains.join(', ') }));
     } else {
-      if (!certificatePEM.trim()) { setFormError('Paste a certificate or choose a PEM file.'); return; }
+      if (!certificatePEM.trim()) { setFormError(t('certificates.err.pem')); return; }
       void beginReview({ action: 'import', id, name: name.trim(), certificate_pem: certificatePEM,
         ...(privateKey.current ? { private_key_pem: privateKey.current } : {}) },
-      'Import certificate', 'Save ' + name.trim() + (privateKey.current ? ' with its matching private key.' : ' as a public trust certificate.'));
+      t('certificates.import.title'), t(privateKey.current ? 'certificates.import.withKey' : 'certificates.import.trust', { name: name.trim() }));
     }
   }
 
@@ -183,7 +189,7 @@ export function Certificates() {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
     if (!isHTTPS() || !file) return;
-    if (file.size > MAX_PEM_FILE) { setFormError('Choose a PEM file smaller than 128 KiB.'); return; }
+    if (file.size > MAX_PEM_FILE) { setFormError(t('certificates.err.fileSize')); return; }
     const ticket = draftTicket.current;
     ++fileReads.current; setFilesLoading(true);
     try {
@@ -195,7 +201,7 @@ export function Certificates() {
       } else setCertificatePEM(text);
       setFormError(null);
     } catch {
-      if (live.current && ticket === draftTicket.current) setFormError('The selected file could not be read.');
+      if (live.current && ticket === draftTicket.current) setFormError(t('certificates.err.fileRead'));
     } finally {
       if (live.current && ticket === draftTicket.current) {
         --fileReads.current; setFilesLoading(fileReads.current > 0);
@@ -213,102 +219,102 @@ export function Certificates() {
 
   const ready = inventory !== null && !loading && failure === null;
   const columns: TableColumn<CertificateInfo>[] = [
-    { key: 'name', header: 'Name', cell: (cert) => <div><strong>{cert.name}</strong><div><Code variant="plain">{cert.id}</Code></div></div> },
-    { key: 'domains', header: 'Domains / IPs', cell: (cert) => <Row gap="var(--stratum-space-2)">{cert.domains.map((domain) => <Tag key={domain} size="sm">{domain}</Tag>)}</Row> },
-    { key: 'issuer', header: 'Issuer', cell: (cert) => <>{cert.issuer}{cert.self_signed && <div><Badge variant="warning" size="sm">Self-signed</Badge></div>}</> },
-    { key: 'expiry', header: 'Expires', width: 150, cell: (cert) => {
+    { key: 'name', header: t('certificates.col.name'), cell: (cert) => <div><strong>{cert.name}</strong><div><Code variant="plain">{cert.id}</Code></div></div> },
+    { key: 'domains', header: t('certificates.col.domains'), cell: (cert) => <Row gap="var(--stratum-space-2)">{cert.domains.map((domain) => <Tag key={domain} size="sm">{domain}</Tag>)}</Row> },
+    { key: 'issuer', header: t('certificates.col.issuer'), cell: (cert) => <>{cert.issuer}{cert.self_signed && <div><Badge variant="warning" size="sm">{t('certificates.selfSigned')}</Badge></div>}</> },
+    { key: 'expiry', header: t('certificates.col.expires'), width: 150, cell: (cert) => {
       const at = Date.parse(cert.not_after);
-      return Number.isFinite(at) ? <div>{new Date(at).toLocaleDateString()}{at <= Date.now() && <div><Badge variant="danger" size="sm">Expired</Badge></div>}</div> : 'Unknown';
+      return Number.isFinite(at) ? <div>{new Date(at).toLocaleDateString()}{at <= Date.now() && <div><Badge variant="danger" size="sm">{t('certificates.expired')}</Badge></div>}</div> : t('certificates.unknown');
     } },
-    { key: 'usage', header: 'Used by', cell: (cert) => cert.in_use_by.length ? <div style={{ display: 'grid', gap: 'var(--stratum-space-2)' }}>{cert.in_use_by.map((usage) => (
-      <span key={usage}>{usage.startsWith('inbound:') ? <a href="#/inbounds">Inbound: {usage.slice(8)}</a>
-        : usage.startsWith('profile:') ? <a href="#/profiles">Profile: {usage.slice(8).replace(/:trust$/, '')}</a>
-          : usage.startsWith('last-known-good:') ? 'Recovery configuration' : usage === 'panel' ? 'Panel HTTPS' : usage}</span>
-    ))}</div> : <span style={{ color: 'var(--stratum-text-muted)' }}>{cert.has_private_key ? 'Unused' : 'Trust certificate'}</span> },
-    { key: 'actions', header: '', headerLabel: 'Certificate actions', width: 60, cell: (cert) => (
-      <Menu trigger={<Button variant="ghost" size="sm" iconOnly icon={<IconMore />} aria-label={'Actions for ' + cert.name} />}>
-        <MenuItem onSelect={() => download(cert)}>Download certificate</MenuItem>
+    { key: 'usage', header: t('certificates.col.usedBy'), cell: (cert) => cert.in_use_by.length ? <div style={{ display: 'grid', gap: 'var(--stratum-space-2)' }}>{cert.in_use_by.map((usage) => (
+      <span key={usage}>{usage.startsWith('inbound:') ? <a href="#/inbounds">{t('certificates.usage.inbound', { id: usage.slice(8) })}</a>
+        : usage.startsWith('profile:') ? <a href="#/profiles">{t('certificates.usage.profile', { id: usage.slice(8).replace(/:trust$/, '') })}</a>
+          : usage.startsWith('last-known-good:') ? t('certificates.usage.recovery') : usage === 'panel' ? t('certificates.panelHttps') : usage}</span>
+    ))}</div> : <span style={{ color: 'var(--stratum-text-muted)' }}>{cert.has_private_key ? t('certificates.unused') : t('certificates.trustCert')}</span> },
+    { key: 'actions', header: '', headerLabel: t('certificates.col.actions'), width: 60, cell: (cert) => (
+      <Menu trigger={<Button variant="ghost" size="sm" iconOnly icon={<IconMore />} aria-label={t('certificates.actionsFor', { name: cert.name })} />}>
+        <MenuItem onSelect={() => download(cert)}>{t('certificates.download')}</MenuItem>
         <MenuItem disabled={!ready || cert.in_use_by.length > 0} onSelect={() => void beginReview(
-          { action: 'delete', id: cert.id }, 'Delete ' + cert.name, 'Permanently delete this unused certificate. This cannot be undone.',
-        )}>Delete certificate</MenuItem>
+          { action: 'delete', id: cert.id }, t('certificates.deleteNamed', { name: cert.name }), t('certificates.deleteHelp'),
+        )}>{t('certificates.delete')}</MenuItem>
       </Menu>
     ) },
   ];
 
   if (!isHTTPS()) return <SecureConnectionRequired />;
   return (
-    <Screen fill header={<PageHeader title="Certificates" description="Certificates for the panel and TLS connections."
-      meta={inventory ? <Badge size="sm">{inventory.certificates.length} {inventory.certificates.length === 1 ? 'certificate' : 'certificates'}</Badge> : <Badge variant="unknown" size="sm">Not read</Badge>}
-      actions={<Row><Button size="sm" variant="default" icon={<IconRefresh />} loading={loading} onClick={() => void reload()}>Refresh</Button>
-        <Button size="sm" variant="primary" icon={<IconPlus />} disabled={!ready} onClick={startDraft}>Add certificate</Button></Row>} />}>
+    <Screen fill header={<PageHeader title={t('nav.certificates')} description={t('certificates.description')}
+      meta={inventory ? <Badge size="sm">{inventory.certificates.length === 1 ? t('certificates.count.one') : t('certificates.count.other', { count: inventory.certificates.length })}</Badge> : <Badge variant="unknown" size="sm">{t('certificates.notRead')}</Badge>}
+      actions={<Row><Button size="sm" variant="default" icon={<IconRefresh />} loading={loading} onClick={() => void reload()}>{t('certificates.refresh')}</Button>
+        <Button size="sm" variant="primary" icon={<IconPlus />} disabled={!ready} onClick={startDraft}>{t('certificates.add')}</Button></Row>} />}>
       {failure && <InlineMessage variant="warning">{failure}</InlineMessage>}
       <Card variant="outlined">
-        <CardHeader title="Panel HTTPS" headingLevel={2} />
+        <CardHeader title={t('certificates.panelHttps')} headingLevel={2} />
         <CardBody>
           <Row align="flex-end">
-            <Field label="Panel certificate" description={'Must cover: ' + (inventory?.panel_hosts.join(', ') || 'hosts not read')} style={{ flex: 1 }}>
-              <Combobox fullWidth aria-label="Panel certificate" value={panelID} onChange={(value) => setPanelID(value ?? '')}
+            <Field label={t('certificates.panelCert')} description={t('certificates.mustCover', { hosts: inventory?.panel_hosts.join(', ') || t('certificates.hostsNotRead') })} style={{ flex: 1 }}>
+              <Combobox fullWidth aria-label={t('certificates.panelCert')} value={panelID} onChange={(value) => setPanelID(value ?? '')}
                 disabled={!ready} options={(inventory?.certificates ?? []).filter((cert) => cert.has_private_key).map((cert) => ({
                   value: cert.id, label: cert.name, description: cert.domains.join(', '),
-                }))} placeholder="Select a certificate" emptyLabel="Generate or import a certificate with a private key" />
+                }))} placeholder={t('certificates.select')} emptyLabel={t('certificates.selectEmpty')} />
             </Field>
             <Button variant="default" disabled={!ready || !panelID || panelID === inventory?.bindings.panel}
               onClick={() => void beginReview({ action: 'bind', usage: 'panel', certificate_id: panelID },
-                'Change panel certificate', 'New HTTPS connections will use ' + (inventory?.certificates.find((cert) => cert.id === panelID)?.name ?? panelID) + '. Devices must trust the new certificate.')}>Review change</Button>
+                t('certificates.bind.title'), t('certificates.bind.description', { name: inventory?.certificates.find((cert) => cert.id === panelID)?.name ?? panelID }))}>{t('certificates.review')}</Button>
           </Row>
         </CardBody>
       </Card>
       <Card variant="outlined" padding="none" fill style={{ flex: 1 }}>
-        <CardHeader padding="sm" title="Stored certificates" headingLevel={2} />
+        <CardHeader padding="sm" title={t('certificates.stored')} headingLevel={2} />
         <CardBody padding="none" scrollOrientation="both">
           <Table data={inventory?.certificates ?? []} columns={columns} rowKey={(cert) => cert.id}
-            density="default" stickyHeader loading={!inventory && loading} captionHidden caption="Public certificate metadata"
-            emptyState={<EmptyState title={inventory ? 'No certificates' : 'Certificates not read'}
-              description={inventory ? 'Generate a certificate or import an existing one.' : 'Certificate contents are unknown.'} />} />
+            density="default" stickyHeader loading={!inventory && loading} captionHidden caption={t('certificates.caption')}
+            emptyState={<EmptyState title={inventory ? t('certificates.empty.none') : t('certificates.empty.notRead')}
+              description={inventory ? t('certificates.empty.noneHelp') : t('certificates.empty.notReadHelp')} />} />
         </CardBody>
       </Card>
-      <Drawer open={editing !== null && review === null} onOpenChange={(open) => !open && clearDraft()} title="Add certificate" side="right" size="lg"
-        footer={<FormActions><Button variant="subtle" onClick={clearDraft}>Cancel</Button>
-          <Button type="submit" form="certificate-form" variant="primary" disabled={!ready || filesLoading}>Review change</Button></FormActions>}>
+      <Drawer open={editing !== null && review === null} onOpenChange={(open) => !open && clearDraft()} title={t('certificates.add')} side="right" size="lg"
+        footer={<FormActions><Button variant="subtle" onClick={clearDraft}>{t('certificates.cancel')}</Button>
+          <Button type="submit" form="certificate-form" variant="primary" disabled={!ready || filesLoading}>{t('certificates.review')}</Button></FormActions>}>
         {editing && <form id="certificate-form" noValidate onSubmit={submitDraft} style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
-          <SegmentedControl label="Certificate source" value={editing} fullWidth items={[{ value: 'generate', children: 'Generate' }, { value: 'import', children: 'Import PEM' }]}
+          <SegmentedControl label={t('certificates.source')} value={editing} fullWidth items={[{ value: 'generate', children: t('certificates.source.generate') }, { value: 'import', children: t('certificates.source.import') }]}
             onValueChange={(value) => { ++draftTicket.current; fileReads.current = 0; setFilesLoading(false); privateKey.current = ''; if (keyInput.current) keyInput.current.value = ''; setEditing(value as 'generate' | 'import'); setFormError(null); }} />
-          <Field label="Name" required><Input value={name} onValueChange={setName} maxLength={128} fullWidth placeholder="Panel certificate" /></Field>
-          <Field label="Certificate ID" required><Input value={id} onValueChange={setID} maxLength={64} fullWidth placeholder="panel-2026" /></Field>
+          <Field label={t('certificates.f.name')} required><Input value={name} onValueChange={setName} maxLength={128} fullWidth placeholder={t('certificates.f.namePlaceholder')} /></Field>
+          <Field label={t('certificates.f.id')} required><Input value={id} onValueChange={setID} maxLength={64} fullWidth placeholder="panel-2026" /></Field>
           {editing === 'generate' ? <>
-            <Field label="Domain names and IP addresses" required description="Press Enter or separate entries with commas.">
+            <Field label={t('certificates.f.domains')} required description={t('certificates.f.domainsHelp')}>
               <TagInput fullWidth value={domains} onChange={setDomains} inputValue={domainInput} onInputValueChange={setDomainInput}
                 normalize={(value) => value.trim().toLowerCase()} duplicates="merge" max={32} splitOnWhitespace commitOnBlur placeholder="node.example.com, 10.130.40.32" />
             </Field>
-            <Field label="Validity" required><NumberInput fullWidth value={days} onValueChange={setDays} min={1} max={825} step={1} suffix={<span>days</span>} /></Field>
-            <InlineMessage variant="info">Generated certificates are self-signed. Devices must trust them before connecting.</InlineMessage>
+            <Field label={t('certificates.f.validity')} required><NumberInput fullWidth value={days} onValueChange={setDays} min={1} max={825} step={1} suffix={<span>{t('certificates.f.days')}</span>} /></Field>
+            <InlineMessage variant="info">{t('certificates.selfSignedHelp')}</InlineMessage>
           </> : <>
-            <Field label="Certificate PEM" required><Textarea fullWidth monospace minRows={5} value={certificatePEM} onValueChange={setCertificatePEM} autoComplete="off" spellCheck={false} /></Field>
-            <Field label="Load certificate file"><Input type="file" accept=".pem,.crt,.cer" onChange={(event) => void loadFile(event, false)} fullWidth /></Field>
-            <Field label="Private key PEM" description="Optional for a trust certificate. Required for panel or inbound TLS.">
+            <Field label={t('certificates.f.certPem')} required><Textarea fullWidth monospace minRows={5} value={certificatePEM} onValueChange={setCertificatePEM} autoComplete="off" spellCheck={false} /></Field>
+            <Field label={t('certificates.f.certFile')}><Input type="file" accept=".pem,.crt,.cer" onChange={(event) => void loadFile(event, false)} fullWidth /></Field>
+            <Field label={t('certificates.f.keyPem')} description={t('certificates.f.keyPemHelp')}>
               <Textarea ref={(element) => { keyInput.current = element; if (element) element.value = privateKey.current; }}
                 onValueChange={(value) => { privateKey.current = value; }} fullWidth monospace minRows={4} autoComplete="off" spellCheck={false} />
             </Field>
-            <Field label="Load private key file"><Input type="file" accept=".pem,.key" onChange={(event) => void loadFile(event, true)} fullWidth /></Field>
+            <Field label={t('certificates.f.keyFile')}><Input type="file" accept=".pem,.key" onChange={(event) => void loadFile(event, true)} fullWidth /></Field>
           </>}
           {formError && <InlineMessage variant="warning">{formError}</InlineMessage>}
-          {filesLoading && <InlineMessage variant="info">Reading the selected file…</InlineMessage>}
+          {filesLoading && <InlineMessage variant="info">{t('certificates.readingFile')}</InlineMessage>}
         </form>}
       </Drawer>
-      <Dialog open={review !== null} onOpenChange={(open) => !open && closeReview()} title={review?.title ?? 'Review certificate change'}
+      <Dialog open={review !== null} onOpenChange={(open) => !open && closeReview()} title={review?.title ?? t('certificates.reviewTitle')}
         dismissible={review?.phase !== 'applying'} size="md"
         footer={<FormActions>
           <Button variant="subtle" disabled={review?.phase === 'applying'} onClick={closeReview}>
-            {review?.phase === 'unknown' ? 'Close' : editing ? 'Back to edit' : 'Cancel'}
+            {review?.phase === 'unknown' ? t('certificates.close') : editing ? t('certificates.backToEdit') : t('certificates.cancel')}
           </Button>
-          {review?.phase === 'refused' && <Button variant="default" onClick={() => { closeReview(); void reload(); }}>Refresh list</Button>}
+          {review?.phase === 'refused' && <Button variant="default" onClick={() => { closeReview(); void reload(); }}>{t('certificates.refreshList')}</Button>}
           {(review?.phase === 'ready' || review?.phase === 'applying') && <Button variant={review.action === 'delete' ? 'danger' : 'primary'}
-            loading={review.phase === 'applying'} onClick={() => void applyReview()}>{review.action === 'delete' ? 'Delete certificate' : 'Apply change'}</Button>}
+            loading={review.phase === 'applying'} onClick={() => void applyReview()}>{review.action === 'delete' ? t('certificates.delete') : t('certificates.apply')}</Button>}
         </FormActions>}>
         <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
           <p style={{ margin: 0 }}>{review?.description}</p>
-          {review?.phase === 'checking' && <InlineMessage variant="info">Checking the change…</InlineMessage>}
-          {review?.phase === 'ready' && <InlineMessage variant="success">The change is ready to apply.</InlineMessage>}
+          {review?.phase === 'checking' && <InlineMessage variant="info">{t('certificates.checking')}</InlineMessage>}
+          {review?.phase === 'ready' && <InlineMessage variant="success">{t('certificates.ready')}</InlineMessage>}
           {review?.message && <InlineMessage variant="warning">{review.message}</InlineMessage>}
         </div>
       </Dialog>

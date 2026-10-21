@@ -3,6 +3,12 @@
 // this module also runs under the Node test runner. They are re-exported by @stratum/ui.
 import { parseIPv4, parseIPv6 } from '../../../../ui-framework/src/network/AddressInput/address.ts';
 import type { RouteIntent, RouteIntentView, RouteNetwork, RouteNodeSecurity, RoutePeer, RouteStrategy, RoutesResponse } from '../../api/routes.ts';
+import { translate } from '../../i18n/core.ts';
+import type { MessageKey } from '../../i18n/en.ts';
+
+/** The screen's `t`; English when omitted, which is what the tests read. */
+export type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+const english: Translate = (key, vars) => translate('en', key, vars);
 
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const NODE_ID_PATTERN = /^xtier-v2-ed25519-[a-z2-7]{52}$/;
@@ -93,92 +99,94 @@ export function bindingForPeer(peer: RoutePeer | undefined, catalog: Pick<Routes
   return peer ? catalog.node_security.find((binding) => binding.peer_name === peer.name) : undefined;
 }
 
-function checkName(name: string) {
+function checkName(name: string, t: Translate) {
   if (!name || name.trim() !== name || [...name].length > 128 || /\p{Cc}/u.test(name)) {
-    throw new Error('Enter a name of at most 128 characters without leading or trailing spaces.');
+    throw new Error(t('routes.err.name'));
   }
 }
 
-function checkSource(sourceIp: string, family: Family, where: string): string | undefined {
+function checkSource(sourceIp: string, family: Family, where: string, t: Translate): string | undefined {
   if (!sourceIp.trim()) return undefined;
   const source = canonicalIP(sourceIp.trim());
-  if (!source) throw new Error(`${where}: the source address must be an IP address.`);
-  if (source.family !== family) throw new Error(`${where}: the source address must be the same IP family as the locator.`);
+  if (!source) throw new Error(t('routes.err.sourceIp', { where }));
+  if (source.family !== family) throw new Error(t('routes.err.sourceFamily', { where }));
   return source.text;
 }
 
 /** Builds the write request, or throws an operator-facing message. */
-export function buildRouteIntent(draft: RouteDraft, existing: RouteIntentView | null, catalog: RoutesResponse): RouteIntent {
+export function buildRouteIntent(draft: RouteDraft, existing: RouteIntentView | null, catalog: RoutesResponse, t: Translate = english): RouteIntent {
   const id = existing ? existing.id : draft.id.trim();
-  if (!ID_PATTERN.test(id)) throw new Error('The ID must start with a letter or digit and use letters, digits, ".", "_" or "-" (64 at most).');
+  if (!ID_PATTERN.test(id)) throw new Error(t('routes.err.id'));
   const name = draft.name;
-  checkName(name);
+  checkName(name, t);
   const networks: RouteNetwork[] = [...(draft.tcp ? ['tcp' as const] : []), ...(draft.udp ? ['udp' as const] : [])];
-  if (!networks.length) throw new Error('Choose TCP, UDP or both.');
+  if (!networks.length) throw new Error(t('routes.err.networks'));
 
   if (draft.mode === 'direct') {
     const peer = catalog.peers.find((item) => item.node_id === draft.terminalNodeId);
-    if (!peer) throw new Error('Choose the peer this route ends at.');
-    if (!peer.can_dial_outbound) throw new Error(`${peer.display_name || peer.name} does not allow this node to dial it.`);
-    if (catalog.peers.filter((item) => item.node_id === peer.node_id).length !== 1) throw new Error('That node appears under more than one peer.');
+    if (!peer) throw new Error(t('routes.err.choosePeer'));
+    if (!peer.can_dial_outbound) throw new Error(t('routes.err.cannotDial', { peer: peer.display_name || peer.name }));
+    if (catalog.peers.filter((item) => item.node_id === peer.node_id).length !== 1) throw new Error(t('routes.err.duplicateNode'));
     const locator = canonicalLocator(draft.locator);
-    if (!locator) throw new Error('The address must be an IP and port, for example 203.0.113.5:443.');
-    const source = checkSource(draft.sourceIp, locator.family, 'Route');
+    if (!locator) throw new Error(t('routes.err.locator'));
+    const source = checkSource(draft.sourceIp, locator.family, t('routes.err.whereRoute'), t);
     return {
       version: 1, id, name, enabled: draft.enabled, terminal_node_id: peer.node_id, locator: locator.text,
       ...(source ? { source_ip: source } : {}), networks, strategy: 'selector',
     };
   }
 
-  if (!draft.paths.length) throw new Error('Add at least one path.');
-  if (draft.paths.length > catalog.limits.max_paths) throw new Error(`At most ${catalog.limits.max_paths} paths.`);
-  if (!catalog.limits.v2_strategies.includes(draft.strategy)) throw new Error('Choose a strategy.');
+  if (!draft.paths.length) throw new Error(t('routes.err.noPaths'));
+  if (draft.paths.length > catalog.limits.max_paths) throw new Error(t('routes.err.tooManyPaths', { max: catalog.limits.max_paths }));
+  if (!catalog.limits.v2_strategies.includes(draft.strategy)) throw new Error(t('routes.err.strategy'));
   const pathIds = new Set<string>();
   let terminal = '';
   let runtime = '';
   let book = '';
   const paths = draft.paths.map((path, index) => {
-    const label = `Path ${path.id || index + 1}`;
-    if (!ID_PATTERN.test(path.id)) throw new Error(`${label}: give the path an ID.`);
-    if (pathIds.has(path.id)) throw new Error(`${label}: path IDs must be unique.`);
+    const label = t('routes.err.wherePath', { path: path.id || index + 1 });
+    if (!ID_PATTERN.test(path.id)) throw new Error(t('routes.err.pathId', { where: label }));
+    if (pathIds.has(path.id)) throw new Error(t('routes.err.pathIdUnique', { where: label }));
     pathIds.add(path.id);
-    if (!path.hops.length || path.hops.length > catalog.limits.max_hops) throw new Error(`${label}: use 1 to ${catalog.limits.max_hops} hops.`);
+    if (!path.hops.length || path.hops.length > catalog.limits.max_hops) throw new Error(t('routes.err.hopCount', { where: label, max: catalog.limits.max_hops }));
     const seen = new Set([catalog.local_node_id]);
     const hops = path.hops.map((hop, at) => {
-      const where = `${label}, hop ${at + 1}`;
+      const where = t('routes.err.whereHop', { path: path.id || index + 1, hop: at + 1 });
       const nodeId = hop.nodeId.trim();
-      if (!NODE_ID_PATTERN.test(nodeId)) throw new Error(`${where}: enter a node ID.`);
-      if (seen.has(nodeId)) throw new Error(`${where}: a path cannot visit a node twice or return to this node.`);
+      if (!NODE_ID_PATTERN.test(nodeId)) throw new Error(t('routes.err.nodeId', { where }));
+      if (seen.has(nodeId)) throw new Error(t('routes.err.loop', { where }));
       seen.add(nodeId);
-      if (!ID_PATTERN.test(hop.inboundId.trim())) throw new Error(`${where}: enter the inbound ID on that node.`);
+      if (!ID_PATTERN.test(hop.inboundId.trim())) throw new Error(t('routes.err.hopInbound', { where }));
       const locator = canonicalLocator(hop.locator);
-      if (!locator) throw new Error(`${where}: the address must be an IP and port.`);
-      const source = checkSource(hop.sourceIp, locator.family, where);
-      if (source && at > 0) throw new Error(`${where}: only the first hop can choose a source address.`);
+      if (!locator) throw new Error(t('routes.err.hopLocator', { where }));
+      const source = checkSource(hop.sourceIp, locator.family, where, t);
+      if (source && at > 0) throw new Error(t('routes.err.sourceFirstHop', { where }));
       return { node_id: nodeId, inbound_id: hop.inboundId.trim(), locator: locator.text, ...(source ? { source_ip: source } : {}) };
     });
     const last = hops[hops.length - 1]!.node_id;
     terminal ||= last;
-    if (last !== terminal) throw new Error(`${label}: every path must end at the same node.`);
+    if (last !== terminal) throw new Error(t('routes.err.sameTerminal', { where: label }));
     const expected = path.expectedRuntime.trim().toLowerCase();
-    if (!RUNTIME_PATTERN.test(expected) || /^0+$/.test(expected)) throw new Error(`${label}: enter the terminal runtime ID (32 hex characters).`);
+    if (!RUNTIME_PATTERN.test(expected) || /^0+$/.test(expected)) throw new Error(t('routes.err.runtime', { where: label }));
     runtime ||= expected;
-    if (expected !== runtime) throw new Error(`${label}: every path must expect the same terminal runtime.`);
+    if (expected !== runtime) throw new Error(t('routes.err.sameRuntime', { where: label }));
     const first = catalog.peers.find((peer) => peer.node_id === hops[0]!.node_id);
-    if (!first || !first.can_dial_outbound) throw new Error(`${label}: the first hop must be a peer this node may dial.`);
+    if (!first || !first.can_dial_outbound) throw new Error(t('routes.err.firstHopDial', { where: label }));
     const binding = bindingForPeer(first, catalog);
-    if (!binding) throw new Error(`${label}: ${first.display_name || first.name} has no node security binding.`);
+    if (!binding) throw new Error(t('routes.err.noBinding', { where: label, peer: first.display_name || first.name }));
     if (binding.remote_inbound_id !== hops[0]!.inbound_id) {
-      throw new Error(`${label}: the first hop must use ${binding.remote_inbound_id || 'the bound inbound'}, as its node security binding says.`);
+      throw new Error(binding.remote_inbound_id
+        ? t('routes.err.firstHopInbound', { where: label, inbound: binding.remote_inbound_id })
+        : t('routes.err.firstHopBoundInbound', { where: label }));
     }
     book ||= binding.book_id;
-    if (binding.book_id !== book) throw new Error(`${label}: all first hops must belong to the same address book.`);
+    if (binding.book_id !== book) throw new Error(t('routes.err.sameBook', { where: label }));
     if (hops.length === 1 && binding.expected_runtime_instance_id && binding.expected_runtime_instance_id !== expected) {
-      throw new Error(`${label}: a direct path must expect the runtime pinned by its node security binding.`);
+      throw new Error(t('routes.err.pinnedRuntime', { where: label }));
     }
     return { id: path.id, hops, expected_runtime_instance_id: expected };
   });
-  if (terminal === catalog.local_node_id) throw new Error('A route cannot end at this node.');
+  if (terminal === catalog.local_node_id) throw new Error(t('routes.err.endsHere'));
   const peaks = draft.strategy === 'peak' ? draft.peakTargets.filter((target) => pathIds.has(target)) : [];
   return {
     version: 2, id, name, enabled: draft.enabled, terminal_node_id: terminal, locator: '', networks,
@@ -186,16 +194,17 @@ export function buildRouteIntent(draft: RouteDraft, existing: RouteIntentView | 
   };
 }
 
-export const STRATEGY_LABEL: Record<RouteStrategy, string> = {
-  selector: 'Failover',
-  race: 'Race',
-  bond: 'Bond',
-  peak: 'Peak',
+/* Dictionary keys; screens call `t()` at render time. */
+export const STRATEGY_LABEL: Record<RouteStrategy, MessageKey> = {
+  selector: 'routes.strategy.selector',
+  race: 'routes.strategy.race',
+  bond: 'routes.strategy.bond',
+  peak: 'routes.strategy.peak',
 };
 
-export const STRATEGY_HINT: Record<RouteStrategy, string> = {
-  selector: 'Use one path; switch when it fails.',
-  race: 'Try paths together; keep the first that connects.',
-  bond: 'Spread traffic over all paths.',
-  peak: 'Use the chosen paths for bulk traffic.',
+export const STRATEGY_HINT: Record<RouteStrategy, MessageKey> = {
+  selector: 'routes.strategy.selectorHint',
+  race: 'routes.strategy.raceHint',
+  bond: 'routes.strategy.bondHint',
+  peak: 'routes.strategy.peakHint',
 };

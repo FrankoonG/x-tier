@@ -73,84 +73,73 @@ import { Absent } from '../components/Absent';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { NodeId } from '../components/NodeId';
+import { useT, type MessageKey } from '../i18n';
 
+/* Every text field holds a dictionary key; `t()` runs at render time. */
 interface StateInfo {
-  label: string;
-  summary: string;
+  label: MessageKey;
+  summary: MessageKey;
   /** What it means for the node right now. */
-  consequence: string;
+  consequence: MessageKey;
   /** Null where no in-panel action exists. Stated, not hidden. */
-  remedy: string | null;
+  remedy: MessageKey | null;
   /**
    * What resolves the state, named after the WORK rather than after a command.
    * An operator needs to know whether the fix is here or on the host; which
-   * argv carries it out is not the question this column answers.
+   * argv carries it out is not the question this column answers. Null for the
+   * healthy state, which has nothing to resolve.
    */
-  resolution: string;
+  resolution: MessageKey | null;
   severity: 'ok' | 'warning' | 'danger';
 }
 
 const STATES: Record<IdentityState, StateInfo> = {
   backed: {
-    label: 'Backed',
-    summary: 'The node ID in the configuration is derived from a seed file on disk.',
-    consequence: 'This node can prove its identity across restarts.',
+    label: 'identity.state.backed',
+    summary: 'identity.state.backed.summary',
+    consequence: 'identity.state.backed.consequence',
     remedy: null,
-    resolution: '',
+    resolution: null,
     severity: 'ok',
   },
   uninitialized: {
-    label: 'Uninitialized',
-    summary: 'No identity has been generated yet.',
-    consequence:
-      'The node has no ID to present. Nothing that depends on identity will work until one exists.',
-    remedy:
-      'Generate an identity. A seed is created on the host and the node ID is derived from it. '
-      + 'This is the one bad state the panel can resolve on its own.',
-    resolution: 'generating an identity',
+    label: 'identity.state.uninitialized',
+    summary: 'identity.state.uninitialized.summary',
+    consequence: 'identity.state.uninitialized.consequence',
+    remedy: 'identity.state.uninitialized.remedy',
+    resolution: 'identity.state.uninitialized.resolution',
     severity: 'warning',
   },
   recoverable: {
-    label: 'Recoverable',
-    summary:
-      'A seed file exists, but the configuration records no identity — a previous setup wrote the '
-      + 'seed and did not finish.',
-    consequence:
-      'The node has no ID to present yet. Nothing has been lost: the seed is intact and still '
-      + 'determines what the identity will be.',
-    remedy:
-      'Finish what the interrupted run started. The existing seed is reused rather than replaced, '
-      + 'so the identity this node ends up with is the one that seed already determines. No new '
-      + 'key material is created.',
-    resolution: 'completing the identity',
+    label: 'identity.state.recoverable',
+    summary: 'identity.state.recoverable.summary',
+    consequence: 'identity.state.recoverable.consequence',
+    remedy: 'identity.state.recoverable.remedy',
+    resolution: 'identity.state.recoverable.resolution',
     severity: 'warning',
   },
   legacy_unbacked: {
-    label: 'Legacy, unbacked',
-    summary:
-      'The configuration carries a v1 node ID that predates seed backing. There is no seed behind it.',
-    consequence:
-      'The node keeps working with the ID it has, but cannot prove ownership of it and cannot rotate it.',
+    label: 'identity.state.legacy_unbacked',
+    summary: 'identity.state.legacy_unbacked.summary',
+    consequence: 'identity.state.legacy_unbacked.consequence',
     remedy: null,
-    resolution: 'host-side migration',
+    resolution: 'identity.state.legacy_unbacked.resolution',
     severity: 'danger',
   },
   backing_missing: {
-    label: 'Backing missing',
-    summary: 'The configuration names a node ID, but the seed file that should back it is gone.',
-    consequence: 'The ID cannot be re-derived. If it was ever provable, it is not any more.',
+    label: 'identity.state.backing_missing',
+    summary: 'identity.state.backing_missing.summary',
+    consequence: 'identity.state.backing_missing.consequence',
     remedy: null,
-    resolution: 'restoring the seed on the host',
+    resolution: 'identity.state.backing_missing.resolution',
     severity: 'danger',
   },
   mismatch: {
-    label: 'Mismatch',
-    summary: 'The seed file on disk backs a DIFFERENT node ID from the one in the configuration.',
-    consequence:
-      'The node is presenting an identity it cannot derive. Which of the two is correct is not '
-      + 'something the panel can determine — only you know which file was restored from where.',
+    label: 'identity.state.mismatch',
+    summary: 'identity.state.mismatch.summary',
+    consequence: 'identity.state.mismatch.consequence',
     remedy: null,
-    resolution: 'choosing the right file on the host',
+    resolution: 'identity.state.mismatch.resolution',
     severity: 'danger',
   },
 };
@@ -211,6 +200,9 @@ function IdentitySide({
   nodeId,
   publicKey,
   keyHeading,
+  nodeIdLabel,
+  copyNodeIdLabel,
+  copyKeyLabel,
 }: {
   icon: React.ReactNode;
   heading: string;
@@ -218,7 +210,13 @@ function IdentitySide({
   nodeId: string | undefined;
   publicKey: string | undefined;
   keyHeading: string;
+  /* Whole phrases per side rather than built from `heading`: word order and
+   * case differ between languages. */
+  nodeIdLabel: string;
+  copyNodeIdLabel: string;
+  copyKeyLabel: string;
 }) {
+  const { t } = useT();
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-6)', minWidth: 0 }}>
       <div style={{ display: 'grid', gap: 'var(--stratum-space-2)' }}>
@@ -246,11 +244,11 @@ function IdentitySide({
           /* Named individually. Without this both regions announce as "Code
            * block", on the one screen whose whole purpose is telling the two of
            * them apart. */
-          scrollLabel={`${heading} — node ID`}
-          copyLabel={`Copy the node ID ${heading.toLowerCase()}`}
+          scrollLabel={nodeIdLabel}
+          copyLabel={copyNodeIdLabel}
         />
       ) : (
-        <Absent>not reported</Absent>
+        <Absent>{t('identity.notReported')}</Absent>
       )}
 
       <Disclosure title={keyHeading} size="sm" variant="plain" headingLevel={3}>
@@ -260,10 +258,10 @@ function IdentitySide({
             size="sm"
             wrap
             scrollLabel={keyHeading}
-            copyLabel={`Copy the ${keyHeading.toLowerCase()}`}
+            copyLabel={copyKeyLabel}
           />
         ) : (
-          <Absent>not reported</Absent>
+          <Absent>{t('identity.notReported')}</Absent>
         )}
       </Disclosure>
     </div>
@@ -273,6 +271,7 @@ function IdentitySide({
 export function Identity() {
   const { local, localError, refresh } = useControl();
   const mutation = useMutationDialog();
+  const { t } = useT();
 
   const [name, setName] = useState(local?.display_name ?? '');
   // Re-seeds when a different config is read — but only on identity change, so
@@ -299,7 +298,7 @@ export function Identity() {
   const columns: TableColumn<StateRow>[] = [
     {
       key: 'state',
-      header: 'State',
+      header: t('identity.col.state'),
       width: 180,
       cell: (r) => (
         <span
@@ -314,18 +313,18 @@ export function Identity() {
             status={r.severity === 'ok' ? 'ok' : r.severity === 'warning' ? 'degraded' : 'failed'}
             size="sm"
           />
-          {r.label}
+          {t(r.label)}
         </span>
       ),
     },
     {
       key: 'current',
-      header: 'Current',
+      header: t('identity.col.current'),
       width: 110,
       cell: (r) =>
         r.id === state ? (
           <Badge variant="accent" size="sm">
-            this node
+            {t('identity.thisNode')}
           </Badge>
         ) : (
           <Absent />
@@ -333,31 +332,31 @@ export function Identity() {
     },
     {
       key: 'resolution',
-      header: 'Resolved by',
+      header: t('identity.col.resolvedBy'),
       width: 220,
       cell: (r) =>
-        r.id === 'backed' ? (
-          <Absent>nothing to resolve</Absent>
+        r.resolution === null ? (
+          <Absent>{t('identity.nothingToResolve')}</Absent>
         ) : r.remedy === null ? (
           /* The column that matters. A dead end says so in the row itself, so
            * an operator scanning the table never has to discover it from the
            * absence of a button somewhere else on the page. */
           <Tag size="sm" variant="danger" outline icon={<IconLock />}>
-            {r.resolution}
+            {t(r.resolution)}
           </Tag>
         ) : (
           <Tag size="sm" variant="warning" icon={<IconPlay />}>
-            {r.resolution}
+            {t(r.resolution)}
           </Tag>
         ),
     },
     {
       key: 'meaning',
-      header: 'What it means',
+      header: t('identity.col.meaning'),
       /* Last, and deliberately unsized: under `layout="fixed"` the trailing
        * column absorbs the container's spare width, so this is the one that
        * should flex. */
-      cell: (r) => <span style={{ fontSize: 'var(--stratum-text-sm)' }}>{r.summary}</span>,
+      cell: (r) => <span style={{ fontSize: 'var(--stratum-text-sm)' }}>{t(r.summary)}</span>,
     },
   ];
 
@@ -365,13 +364,13 @@ export function Identity() {
     <Screen
       header={
         <PageHeader
-          title="Identity"
-          description="Node identity and local key status."
+          title={t('nav.identity')}
+          description={t('identity.description')}
           meta={
             info ? (
-              <Badge variant={BADGE[info.severity]}>{info.label}</Badge>
+              <Badge variant={BADGE[info.severity]}>{t(info.label)}</Badge>
             ) : (
-              <Badge variant="unknown">not read</Badge>
+              <Badge variant="unknown">{t('identity.notRead')}</Badge>
             )
           }
         />
@@ -380,10 +379,8 @@ export function Identity() {
       {localError && (
         <FailureNotice
           failure={{
-            title: 'Configuration could not be read',
-            guidance:
-              'Identity comes from the config plane, which is readable from disk with the daemon '
-              + 'stopped. If this failed, the file itself is the problem.',
+            title: t('identity.configFailed'),
+            guidance: t('identity.configFailedHelp'),
             severity: 'danger',
             blocked: false,
             code: localError,
@@ -401,10 +398,9 @@ export function Identity() {
         <Banner
           variant="danger"
           icon={<IconLock />}
-          title={`${info.label} — nothing in this panel resolves it`}
+          title={t('identity.deadEnd.title', { state: t(info.label) })}
         >
-          Recovery is filesystem work on the host: {info.resolution}. There is no control here that
-          would do it, so the panel offers none rather than one that fails obscurely.
+          {t('identity.deadEnd.body', { resolution: info.resolution ? t(info.resolution) : '' })}
         </Banner>
       )}
 
@@ -414,27 +410,33 @@ export function Identity() {
         <Card variant="outlined">
           <CardHeader
             headingLevel={2}
-            title="Two identities, and they disagree"
-            description="Both are shown because neither can be assumed correct."
+            title={t('identity.mismatch.title')}
+            description={t('identity.mismatch.description')}
           />
           <CardBody>
             <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
               <Columns min="22rem">
                 <IdentitySide
                   icon={<IconSettings />}
-                  heading="Recorded in the configuration"
-                  claim="What this node presents to others."
+                  heading={t('identity.config.heading')}
+                  claim={t('identity.config.claim')}
                   nodeId={identity.node_id}
                   publicKey={identity.public_key}
-                  keyHeading="Configured public key"
+                  keyHeading={t('identity.config.key')}
+                  nodeIdLabel={t('identity.config.nodeIdLabel')}
+                  copyNodeIdLabel={t('identity.config.copyNodeId')}
+                  copyKeyLabel={t('identity.config.copyKey')}
                 />
                 <IdentitySide
                   icon={<IconShield />}
-                  heading="Derived from the seed file"
-                  claim="What this node could actually prove."
+                  heading={t('identity.seed.heading')}
+                  claim={t('identity.seed.claim')}
                   nodeId={identity.backing_node_id}
                   publicKey={identity.backing_public_key}
-                  keyHeading="Seed-derived public key"
+                  keyHeading={t('identity.seed.key')}
+                  nodeIdLabel={t('identity.seed.nodeIdLabel')}
+                  copyNodeIdLabel={t('identity.seed.copyNodeId')}
+                  copyKeyLabel={t('identity.seed.copyKey')}
                 />
               </Columns>
 
@@ -443,12 +445,12 @@ export function Identity() {
                 * middle, which is precisely where an eye stops looking. */}
               <InlineMessage variant="info" icon={<IconSearch />} role="none">
                 {divergesAt === null
-                  ? 'Only one of the two identifiers was reported, so they cannot be compared here.'
+                  ? t('identity.diverge.unknown')
                   : divergesAt === -1
-                    ? 'The two identifiers read identically, so the disagreement is in the key material behind them rather than in the printed ID.'
+                    ? t('identity.diverge.identical')
                     : divergesAt === 0
-                      ? 'The two identifiers differ from their very first character.'
-                      : `The two identifiers share their first ${divergesAt} characters and then diverge. Compare from character ${divergesAt + 1}.`}
+                      ? t('identity.diverge.first')
+                      : t('identity.diverge.at', { count: divergesAt, next: divergesAt + 1 })}
               </InlineMessage>
             </div>
           </CardBody>
@@ -459,53 +461,49 @@ export function Identity() {
         <Card variant="outlined">
           <CardHeader
             headingLevel={2}
-            title={info ? info.label : 'Not read'}
-            description={
-              info
-                ? info.summary
-                : 'The configuration has not been read, so the identity state is unknown. That is not a claim that no identity exists.'
-            }
+            title={info ? t(info.label) : t('identity.notReadTitle')}
+            description={info ? t(info.summary) : t('identity.notReadHelp')}
           />
           <CardBody>
             <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
               {info && (
                 <>
-                  <p style={{ margin: 0 }}>{info.consequence}</p>
+                  <p style={{ margin: 0 }}>{t(info.consequence)}</p>
                   <Separator />
                 </>
               )}
               <StateMatrix
-                label="Identity facts"
+                label={t('identity.facts')}
                 layout="stack"
                 dimensions={[
                   {
                     key: 'node_id',
-                    label: 'Node ID',
+                    label: t('identity.f.nodeId'),
                     /* The local node ID is canonically derived and validated, so
                      * it earns the `Identifier` affordance a peer's does not. */
                     value: identity?.node_id ? (
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-3)' }}>
                         <NodeId value={identity.node_id} />
                         {/* Peers are added by node ID, so the full value must be one click away. */}
-                        <CopyButton value={identity.node_id} size="xs" variant="ghost" aria-label="Copy node ID" />
+                        <CopyButton value={identity.node_id} size="xs" variant="ghost" aria-label={t('identity.copyNodeId')} />
                       </span>
                     ) : null,
-                    note: 'Derived from the seed, and validated against the identity package.',
+                    note: t('identity.f.nodeIdNote'),
                   },
                   {
                     key: 'algorithm',
-                    label: 'Algorithm',
+                    label: t('identity.f.algorithm'),
                     value: identity?.algorithm ?? null,
-                    note: 'Absent before an identity exists.',
+                    note: t('identity.f.algorithmNote'),
                   },
                   {
                     key: 'version',
-                    label: 'Format version',
+                    label: t('identity.f.version'),
                     value: identity?.version != null ? `v${identity.version}` : null,
                   },
                   {
                     key: 'acl',
-                    label: 'Seed file permissions',
+                    label: t('identity.f.acl'),
                     /* Only meaningful where a seed exists. In `uninitialized`
                      * there is no file, so the Go zero value `false` means
                      * "nothing to qualify" — and rendering that as "not
@@ -515,8 +513,8 @@ export function Identity() {
                       !identity || !SEED_BEARING.has(identity.state)
                         ? null
                         : identity.os_acl_release_qualified
-                          ? 'release-qualified'
-                          : 'not release-qualified',
+                          ? t('identity.f.aclQualified')
+                          : t('identity.f.aclNotQualified'),
                     status:
                       identity && SEED_BEARING.has(identity.state)
                         ? identity.os_acl_release_qualified
@@ -525,9 +523,8 @@ export function Identity() {
                         : undefined,
                     note:
                       identity && !SEED_BEARING.has(identity.state)
-                        ? 'There is no seed file in this state, so there are no permissions to report.'
-                        : 'Whether the seed file’s permissions meet the release bar. Loose '
-                          + 'permissions do not invalidate the identity — they widen who can steal it.',
+                        ? t('identity.f.aclNoSeed')
+                        : t('identity.f.aclNote'),
                   },
                 ]}
               />
@@ -547,21 +544,18 @@ export function Identity() {
                 * omitting the block would leave it unsaid. */}
               <Separator />
               <div style={{ display: 'grid', gap: 'var(--stratum-space-3)', minWidth: 0 }}>
-                <SectionLabel>Public key</SectionLabel>
-                <Hint>
-                  What others check this node’s signatures against. Safe to hand out — it is the
-                  seed behind it that is secret, and that never leaves the host.
-                </Hint>
+                <SectionLabel>{t('identity.publicKey')}</SectionLabel>
+                <Hint>{t('identity.publicKeyHelp')}</Hint>
                 {identity?.public_key ? (
                   <Snippet
                     value={identity.public_key}
                     size="sm"
                     wrap
-                    scrollLabel="Public key"
-                    copyLabel="Copy the public key"
+                    scrollLabel={t('identity.publicKey')}
+                    copyLabel={t('identity.copyPublicKey')}
                   />
                 ) : (
-                  <Absent>not reported</Absent>
+                  <Absent>{t('identity.notReported')}</Absent>
                 )}
               </div>
             </div>
@@ -573,12 +567,12 @@ export function Identity() {
             <CardHeader
               headingLevel={2}
               title={
-                state === 'recoverable' ? 'Finish the interrupted setup' : 'Give this node an identity'
+                state === 'recoverable' ? t('identity.remedy.finishTitle') : t('identity.remedy.generateTitle')
               }
             />
             <CardBody>
               <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
-                <p style={{ margin: 0 }}>{info.remedy}</p>
+                <p style={{ margin: 0 }}>{t(info.remedy)}</p>
 
                 {(state === 'uninitialized' || state === 'recoverable') && (
                   <>
@@ -595,26 +589,22 @@ export function Identity() {
                             operation: mutations.identityInit(name.trim()),
                             title:
                               state === 'recoverable'
-                                ? 'Complete the identity'
-                                : 'Generate an identity',
+                                ? t('identity.complete.title')
+                                : t('identity.generate.title'),
                             description:
                               state === 'recoverable'
-                                ? 'Reuses the seed already on disk and records the identity it '
-                                  + 'determines. No new key material is created.'
-                                : 'Creates a seed on the host and derives a node ID from it. The '
-                                  + 'node ID it produces is the one this node presents from then '
-                                  + 'on, and the panel cannot undo it.',
-                            confirmLabel: state === 'recoverable' ? 'Complete' : 'Generate',
+                                ? t('identity.complete.description')
+                                : t('identity.generate.description'),
+                            confirmLabel: state === 'recoverable' ? t('identity.complete.confirm') : t('identity.generate.confirm'),
                           })
                         }
                       >
-                        {state === 'recoverable' ? 'Complete identity' : 'Generate identity'}
+                        {state === 'recoverable' ? t('identity.complete.button') : t('identity.generate.button')}
                       </Button>
                     </Row>
 
                     <Hint>
-                      A dry run reports what would be created before anything is written to disk.
-                      {name.trim() ? ` The display name “${name.trim()}” below is recorded with it.` : ''}
+                      {name.trim() ? t('identity.dryRunNamed', { name: name.trim() }) : t('identity.dryRun')}
                     </Hint>
                   </>
                 )}
@@ -624,8 +614,8 @@ export function Identity() {
         )}
       </Columns>
 
-      <Disclosure title="Identity state reference" headingLevel={2} variant="contained" size="sm">
-          <ScrollArea orientation="both" maxHeight="26rem" label="Identity states">
+      <Disclosure title={t('identity.reference')} headingLevel={2} variant="contained" size="sm">
+          <ScrollArea orientation="both" maxHeight="26rem" label={t('identity.referenceStates')}>
             <Table
               data={ORDER.map((id) => ({ id, ...STATES[id] }))}
               columns={columns}
@@ -637,7 +627,7 @@ export function Identity() {
               density="default"
               stickyHeader
               zebra
-              captionHidden caption="Identity states, and what resolves each one"
+              captionHidden caption={t('identity.referenceCaption')}
             />
           </ScrollArea>
       </Disclosure>
@@ -648,7 +638,7 @@ export function Identity() {
           /* Not "Display name": that is the field's label, six lines down, and
             * a card whose title repeats its only control's label has told the
             * operator nothing twice. The title says what the card is FOR. */
-          title="Node name"
+          title={t('identity.name.title')}
         />
         <CardBody>
           <form
@@ -658,10 +648,9 @@ export function Identity() {
               if (!next || next === local?.display_name) return;
               mutation.open({
                 operation: mutations.identityRename(next),
-                title: 'Rename this node',
-                description:
-                  'Changes the label only. The node ID and the seed behind it are untouched.',
-                confirmLabel: 'Rename',
+                title: t('identity.rename.title'),
+                description: t('identity.rename.description'),
+                confirmLabel: t('identity.rename.confirm'),
               });
             }}
           >
@@ -673,11 +662,11 @@ export function Identity() {
                 * it. A display name is short; the field has no business being
                 * page-wide, and the button belongs beside the control it
                 * submits. */}
-              <Field label="Display name" style={{ flex: '0 1 20rem' }}>
+              <Field label={t('identity.name.field')} style={{ flex: '0 1 20rem' }}>
                 <Input
                   value={name}
                   onChange={(e) => setName(e.currentTarget.value)}
-                  placeholder={local?.display_name || 'not set'}
+                  placeholder={local?.display_name || t('identity.name.notSet')}
                   fullWidth
                 />
               </Field>
@@ -688,7 +677,7 @@ export function Identity() {
                 icon={<IconEdit />}
                 disabled={!name.trim() || name.trim() === local?.display_name}
               >
-                Rename node
+                {t('identity.name.button')}
               </Button>
             </Row>
           </form>
