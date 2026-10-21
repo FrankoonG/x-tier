@@ -122,6 +122,9 @@ func localVPN(g globals, args []string, out io.Writer) error {
 				}
 				service.Enabled = action == "enable"
 			}
+			if err = vpn.HostRefusal(service); err != nil {
+				return nil, err
+			}
 			next, err = configstore.PutVPN(*cfg, service)
 		}
 		if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
@@ -25,7 +26,7 @@ func TestDomainVPNCRUDKeepsPSKWriteOnly(t *testing.T) {
 
 	const psk = "l2tp-shared-secret-1"
 	service := controlapi.VPNServiceInput{
-		ID: "office-l2tp", Enabled: true, Protocol: "l2tp", Listen: "192.0.2.10", Pool: "10.70.0.1/24",
+		ID: "office-l2tp", Protocol: "l2tp", Listen: "192.0.2.10", Pool: "10.70.0.1/24",
 		LocalID: "vpn.example.test", Auth: "mschapv2", PSK: psk, Users: []controlapi.VPNUserBindingInput{},
 	}
 	put := controlapi.VPNPutRequest{DomainMutationRequest: domainMutationRequest(0, "a1000000000000000000000000000001"), Create: true, Service: service}
@@ -71,21 +72,29 @@ func TestDomainVPNCRUDKeepsPSKWriteOnly(t *testing.T) {
 	}
 
 	// Stale revisions are refused by the configuration CAS.
-	state := controlapi.DomainStateRequest{DomainMutationRequest: domainMutationRequest(1, "a1000000000000000000000000000005"), ID: "office-l2tp", Enabled: false}
+	state := controlapi.DomainStateRequest{DomainMutationRequest: domainMutationRequest(1, "a1000000000000000000000000000005"), ID: "office-l2tp", Enabled: true}
 	if status, body := requestDomain(t, server, http.MethodPatch, controlapi.DomainVPNStatePath, state); status != http.StatusConflict || !bytes.Contains(body, []byte("config.revision_conflict")) {
 		t.Fatalf("stale state=%d %s", status, body)
 	}
+	// Enabling IPsec is refused up front where the host can never run it.
 	state.Revision, state.RequestID = 2, "a1000000000000000000000000000006"
-	if status, body := requestDomain(t, server, http.MethodPatch, controlapi.DomainVPNStatePath, state); status != http.StatusOK {
-		t.Fatalf("disable=%d %s", status, body)
+	rev := int64(2)
+	status, body = requestDomain(t, server, http.MethodPatch, controlapi.DomainVPNStatePath, state)
+	if runtime.GOOS == "linux" {
+		if status != http.StatusOK {
+			t.Fatalf("enable=%d %s", status, body)
+		}
+		rev = 3
+	} else if status != http.StatusUnprocessableEntity || !bytes.Contains(body, []byte("vpn.platform_unsupported")) {
+		t.Fatalf("enable on %s=%d %s", runtime.GOOS, status, body)
 	}
-	if read, _ := configstore.Load(path); read.VPN["office-l2tp"].Enabled || read.VPN["office-l2tp"].PSK != psk {
+	if read, _ := configstore.Load(path); read.VPN["office-l2tp"].Enabled != (runtime.GOOS == "linux") || read.VPN["office-l2tp"].PSK != psk {
 		t.Fatal("state change not persisted or lost the PSK")
 	}
 
 	// Changing the protocol never carries an old PSK into the new service.
 	ike := controlapi.VPNServiceInput{ID: "office-l2tp", Protocol: "ikev2", Listen: "192.0.2.10", Pool: "10.70.0.1/24", LocalID: "vpn2.example.test", Auth: "psk", Users: []controlapi.VPNUserBindingInput{}}
-	change := controlapi.VPNPutRequest{DomainMutationRequest: domainMutationRequest(3, "a1000000000000000000000000000007"), Service: ike}
+	change := controlapi.VPNPutRequest{DomainMutationRequest: domainMutationRequest(rev, "a1000000000000000000000000000007"), Service: ike}
 	if status, body := requestDomain(t, server, http.MethodPut, controlapi.DomainVPNPath, change); status != http.StatusOK {
 		t.Fatalf("protocol change=%d %s", status, body)
 	}
@@ -94,19 +103,19 @@ func TestDomainVPNCRUDKeepsPSKWriteOnly(t *testing.T) {
 	}
 
 	// Validation stays the configstore's: an invalid pool is refused.
-	bad := controlapi.VPNPutRequest{DomainMutationRequest: domainMutationRequest(4, "a1000000000000000000000000000008"), Create: true, Service: controlapi.VPNServiceInput{ID: "bad", Protocol: "l2tp", Listen: "192.0.2.11", Pool: "8.8.8.0/24", LocalID: "bad.example", Auth: "mschapv2", PSK: "x", Users: []controlapi.VPNUserBindingInput{}}}
+	bad := controlapi.VPNPutRequest{DomainMutationRequest: domainMutationRequest(rev+1, "a1000000000000000000000000000008"), Create: true, Service: controlapi.VPNServiceInput{ID: "bad", Protocol: "l2tp", Listen: "192.0.2.11", Pool: "8.8.8.0/24", LocalID: "bad.example", Auth: "mschapv2", PSK: "x", Users: []controlapi.VPNUserBindingInput{}}}
 	if status, body := requestDomain(t, server, http.MethodPut, controlapi.DomainVPNPath, bad); status != http.StatusUnprocessableEntity || !bytes.Contains(body, []byte("config.vpn_pool_invalid")) {
 		t.Fatalf("invalid pool=%d %s", status, body)
 	}
 
-	remove := controlapi.DomainIDMutationRequest{DomainMutationRequest: domainMutationRequest(4, "a1000000000000000000000000000009"), ID: "office-l2tp"}
+	remove := controlapi.DomainIDMutationRequest{DomainMutationRequest: domainMutationRequest(rev+1, "a1000000000000000000000000000009"), ID: "office-l2tp"}
 	if status, body := requestDomain(t, server, http.MethodDelete, controlapi.DomainVPNPath, remove); status != http.StatusOK {
 		t.Fatalf("remove=%d %s", status, body)
 	}
 	if read, _ := configstore.Load(path); len(read.VPN) != 0 {
 		t.Fatal("remove not persisted")
 	}
-	remove.Revision, remove.RequestID = 5, "a100000000000000000000000000000a"
+	remove.Revision, remove.RequestID = rev+2, "a100000000000000000000000000000a"
 	if status, body := requestDomain(t, server, http.MethodDelete, controlapi.DomainVPNPath, remove); status != http.StatusNotFound || !bytes.Contains(body, []byte("config.vpn_unknown")) {
 		t.Fatalf("remove missing=%d %s", status, body)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/cli"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
+	"github.com/FrankoonG/x-tier/internal/vpn"
 )
 
 func init() {
@@ -104,6 +105,9 @@ func (s *Server) vpnPutMutation(request controlapi.VPNPutRequest) domainMutation
 		if service.PSK == "" && exists && previous.Protocol == service.Protocol && previous.Auth == service.Auth {
 			service.PSK = previous.PSK
 		}
+		if err := vpn.HostRefusal(service); err != nil {
+			return configstore.Config{}, nil, err
+		}
 		next, err := configstore.PutVPN(cfg, service)
 		if err != nil {
 			return configstore.Config{}, nil, err
@@ -119,6 +123,9 @@ func (s *Server) vpnStateMutation(request controlapi.DomainStateRequest) domainM
 			return configstore.Config{}, nil, domainFailure{code: "config.vpn_unknown", err: errors.New("the VPN service does not exist")}
 		}
 		service.Enabled = request.Enabled
+		if err := vpn.HostRefusal(service); err != nil {
+			return configstore.Config{}, nil, err
+		}
 		next, err := configstore.PutVPN(cfg, service)
 		if err != nil {
 			return configstore.Config{}, nil, err

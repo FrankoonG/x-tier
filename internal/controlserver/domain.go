@@ -1460,7 +1460,8 @@ func domainErrorStatus(code string) int {
 		return http.StatusNotFound
 	case code == "config.revision_required", strings.HasPrefix(code, "domain.request_"), code == "settings.patch_empty":
 		return http.StatusBadRequest
-	case strings.HasPrefix(code, "route."), strings.HasPrefix(code, "settings."), strings.HasPrefix(code, "identity."), strings.HasPrefix(code, "config."):
+	case strings.HasPrefix(code, "route."), strings.HasPrefix(code, "settings."), strings.HasPrefix(code, "identity."), strings.HasPrefix(code, "config."),
+		strings.HasSuffix(code, "_unsupported"):
 		return http.StatusUnprocessableEntity
 	case strings.Contains(code, ".runtime_"), strings.HasSuffix(code, "_unavailable"):
 		// The daemon runtime or a protected store is absent or failing: a

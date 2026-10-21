@@ -9,6 +9,8 @@ import (
 	"github.com/FrankoonG/x-tier/internal/configstore"
 )
 
+const hostRunsIPsec = false
+
 func Detect(context.Context, string, Options) Capabilities {
 	return Capabilities{Platform: runtime.GOOS, Missing: []string{"Linux IPsec/PPP lifecycle"}}
 }

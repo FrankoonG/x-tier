@@ -201,6 +201,8 @@ func runOwned(ctx context.Context, name string, args []string, input string) err
 	return nil
 }
 
+const hostRunsIPsec = true
+
 func Detect(ctx context.Context, protocol string, options Options) Capabilities {
 	c := Capabilities{Platform: "linux"}
 	if protocol != "l2tp" && protocol != "ikev2" {
