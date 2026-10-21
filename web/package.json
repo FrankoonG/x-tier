@@ -13,7 +13,7 @@
     "build:ui": "npm run build --workspace=@stratum/ui",
     "build:app": "npm run build --workspace=@xtier/app",
     "build:lab": "npm run build --workspace=@stratum/lab",
-    "build": "npm run build:ui && npm run build:app && npm run build:lab",
+    "build": "npm run build:ui && npm run build:app",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:e2e": "playwright test",
     "dev:app": "npm run dev --workspace=@xtier/app"
