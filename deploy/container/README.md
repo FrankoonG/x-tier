@@ -26,10 +26,12 @@ It does not configure the daemon or WSL. Use an already approved native Linux
 engine or prevalidated Docker Desktop Linux engine; the wrapper does not claim
 to validate Windows/WSL routes itself.
 
-The Dockerfile copies **both** in-tree replacement modules and the Rendr source
-manifest/patch before `go mod download`. The source verifier checks exact
-approved tree counts/hashes, Rendr patch and base provenance, and the parsed
-module replacement set. Changing those dependencies requires reviewing and
+The Dockerfile copies the in-tree Xray replacement module before
+`go mod download`. The source verifier checks the exact approved Xray tree
+count/hash, its base version and checksum, and the parsed module replacement
+set (Xray is the only permitted replacement). Rendr is the published module
+`github.com/FrankoonG/rendr/v2`, authenticated by `go.sum`; its license notice
+is checked against the downloaded module. Changing those dependencies requires reviewing and
 updating the source lock; editing a self-declared manifest is insufficient.
 Build provenance and binary SHA256SUMS remain in
 `/usr/local/lib/xtier/release/`. Startup verifies that checksum manifest.

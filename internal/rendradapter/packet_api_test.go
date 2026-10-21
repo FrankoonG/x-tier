@@ -8,98 +8,94 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FrankoonG/rendr"
+	"github.com/FrankoonG/rendr/v2"
 )
 
-func publicPacketPair(t *testing.T) (rendr.PacketConn, rendr.PacketConn) {
+// publicPacketPair opens a packet session between two Rendr v2 runtimes that
+// use the adapter's own configuration over an in-memory stream carrier, the
+// carrier kind every X-Tier lane uses.
+func publicPacketPair(t *testing.T) (*rendr.PacketConn, *rendr.PacketConn) {
 	t.Helper()
-	serverRuntime, err := rendr.NewRuntime(rendr.DefaultRuntimeConfig())
+	serverRuntime, err := rendr.NewRuntime(runtimeConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	t.Cleanup(func() { _ = serverRuntime.Close() })
+	listener, err := serverRuntime.Listen(rendr.ListenConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := serverRuntime.Listen(rendr.ListenConfig{Streams: []rendr.StreamSource{{Name: "packet-api", Carrier: rendr.CarrierTCP, Listener: raw}}})
-	if err != nil {
-		_ = raw.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	clientRuntime, err := rendr.NewRuntime(rendr.DefaultRuntimeConfig())
+	clientRuntime, err := rendr.NewRuntime(runtimeConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := clientRuntime.RegisterStreamFactory("packet-api", rendr.StreamFactory{Carrier: rendr.CarrierTCP, Dial: func(ctx context.Context, address string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
-	}}); err != nil {
+	t.Cleanup(func() { _ = clientRuntime.Close() })
+	peer, err := clientRuntime.NewPeer(rendr.PeerConfig{Carriers: []rendr.Carrier{rendr.StreamCarrier{Name: "packet-api", Dial: func(context.Context) (net.Conn, error) {
+		left, right := net.Pipe()
+		if err := listener.Handle(right); err != nil {
+			_ = left.Close()
+			return nil, err
+		}
+		return left, nil
+	}}}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	client, err := clientRuntime.DialPacket(ctx, rendr.SessionConfig{Root: rendr.Path("packet", rendr.PathSpec{Transport: "packet-api", Address: raw.Addr().String()})})
+	accepted := make(chan *rendr.PacketConn, 1)
+	go func() {
+		pending, err := listener.AcceptPacket(ctx)
+		if err != nil {
+			accepted <- nil
+			return
+		}
+		conn, err := pending.Confirm()
+		if err != nil {
+			accepted <- nil
+			return
+		}
+		accepted <- conn
+	}()
+	client, err := peer.DialPacket(ctx, rendr.DialOptions{Metadata: []byte(packetSessionMetadata)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	server, err := listener.AcceptPacket(ctx)
-	if err != nil {
-		t.Fatal(err)
+	server := <-accepted
+	if server == nil {
+		t.Fatal("packet session was not accepted")
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	return client, server
 }
 
+// The adapter advertises MaxPacketPayload application bytes plus a one-byte
+// frame type. The configured Rendr limit must carry exactly that much on a
+// stream carrier and refuse one byte more before publication.
 func TestPinnedRendrPacketAPICapacityConformance(t *testing.T) {
 	client, server := publicPacketPair(t)
-	for _, size := range []int{0, 1, 8192, 12000, 32768, 65508, 65536, 131072, 1 << 20} {
+	limit := MaxPacketPayload + packetHeader
+	if client.MaxPayload() != limit || server.MaxPayload() != limit {
+		t.Fatalf("session payload limit client=%d server=%d, want %d", client.MaxPayload(), server.MaxPayload(), limit)
+	}
+	for _, size := range []int{0, 1, 8192, 12000, limit, limit + 1, 65507, 65508, 1 << 20} {
 		payload := bytes.Repeat([]byte{0x39}, size)
-		_ = client.SetWriteDeadline(time.Now().Add(time.Second))
 		n, err := client.WriteTo(payload, nil)
-		if errors.Is(err, rendr.ErrPacketTooLarge) {
-			t.Logf("size=%d rejected before publication n=%d", size, n)
-			if n != 0 {
-				t.Fatal("oversize packet partially published")
+		if size > limit {
+			if !errors.Is(err, rendr.ErrPacketTooLarge) || n != 0 {
+				t.Fatalf("size=%d over the limit was accepted n=%d err=%v", size, n, err)
 			}
 			continue
 		}
 		if err != nil || n != size {
 			t.Fatalf("size=%d write n=%d err=%v", size, n, err)
 		}
-		_ = server.SetReadDeadline(time.Now().Add(time.Second))
+		_ = server.SetReadDeadline(time.Now().Add(2 * time.Second))
 		buffer := make([]byte, max(size, 1)+1)
 		n, peer, err := server.ReadFrom(buffer)
 		if err != nil || n != size || peer == nil || !bytes.Equal(buffer[:n], payload) {
 			t.Fatalf("size=%d read n=%d peer=%v err=%v", size, n, peer, err)
 		}
-		t.Logf("size=%d preserved atomically", size)
-	}
-	low, high := 32768, 65508
-	for low+1 < high {
-		size := (low + high) / 2
-		payload := bytes.Repeat([]byte{0x71}, size)
-		n, err := client.WriteTo(payload, nil)
-		if errors.Is(err, rendr.ErrPacketTooLarge) {
-			if n != 0 {
-				t.Fatal("oversize publication was partial")
-			}
-			high = size
-			continue
-		}
-		if err != nil || n != size {
-			t.Fatalf("capacity probe write failed n=%d err=%v", n, err)
-		}
-		_ = server.SetReadDeadline(time.Now().Add(time.Second))
-		buffer := make([]byte, size)
-		n, _, err = server.ReadFrom(buffer)
-		if err != nil || n != size || !bytes.Equal(buffer, payload) {
-			t.Fatal("capacity probe changed a datagram")
-		}
-		low = size
-	}
-	t.Logf("maximum atomic application datagram on pinned generic stream factory = %d bytes; first refusal = %d", low, high)
-	if low != MaxPacketPayload+1 || high != MaxPacketPayload+2 {
-		t.Fatal("pinned packet capacity changed; requalify the mesh payload limit")
 	}
 }

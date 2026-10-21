@@ -26,7 +26,7 @@ type TerminalIngress struct {
 	flowAdopted               bool
 	flowDone                  chan struct{}
 	receipt                   nodesession.TerminalReceipt
-	token                     string
+	ingress                   *carrierIngress
 	stopRuntime               func() bool
 	stopTimer                 *time.Timer
 	once                      sync.Once
@@ -96,9 +96,10 @@ func (r *Runtime) ReserveTerminal(conn *nodesession.Conn) (*TerminalIngress, err
 	return reservation, nil
 }
 
-// Accept sends the proof and transfers this same secure connection to the
-// reserved runtime listener. It may be called once. On failure the reservation
-// closes the connection; a caller must never fall back to a bearer-only ingress.
+// Accept admits the carrier (its own Rendr Listener and claim), sends the
+// proof, and only then hands this same secure connection to Rendr. It may be
+// called once. On failure the reservation closes the connection; a caller
+// must never fall back to a bearer-only ingress.
 func (i *TerminalIngress) Accept(ctx context.Context) (resultErr error) {
 	if i == nil || ctx == nil {
 		return nodesession.ErrIngress
@@ -125,27 +126,23 @@ func (i *TerminalIngress) Accept(ctx context.Context) (resultErr error) {
 		return nodesession.ErrIngress
 	}
 	claim := OriginClaim{Assurance: OriginAssuranceNodeSession, ClaimedPeerNodeID: binding.SourceNodeID.String(), InboundTag: ingress.InboundID, PrincipalHandle: ingress.AccountHandle, secure: i}
-	// Reserve the claim slot and transfer a closed application gate to this
-	// runtime's source BEFORE proof success. X-Tier's claim, source and session
-	// quota admission is complete before the peer verifies the runtime binding.
-	// Rendr still validates its own HELLO before Dial returns an application flow.
-	token, err := i.owner.registerCarrierClaim(claim)
+	// X-Tier's claim, carrier Listener and session quota admission complete
+	// BEFORE proof success. The carrier reaches Rendr only after the proof:
+	// until then no Rendr byte is read from or written to it, so the proof
+	// exchange stays exclusively in nodesession. Rendr's own PREFACE and the
+	// session's bound InstanceID are then checked by the dialer before any
+	// business OPEN.
+	admitted, err := i.owner.admitCarrier(claim)
 	if err != nil {
 		return err
 	}
 	i.mu.Lock()
-	i.token = token
+	i.ingress = admitted
 	closed := i.closed
 	i.mu.Unlock()
 	if closed {
-		i.owner.releaseCarrierClaim(token)
+		admitted.carrierGone()
 		return nodesession.ErrIngress
-	}
-	gate := &terminalCarrier{Conn: i.conn, ready: make(chan struct{})}
-	wrapped := newAdmittedCarrierConn(gate, token, func() { i.owner.releaseCarrierClaim(token) })
-	if err := i.owner.source.Inject(ctx, wrapped); err != nil {
-		_ = wrapped.Close()
-		return err
 	}
 	receipt, err := i.conn.ServerTerminalProof(ctx, i.instance, i.id, time.Now().Add(nodesession.MaxSessionLifetime), func(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
@@ -177,7 +174,7 @@ func (i *TerminalIngress) Accept(ctx context.Context) (resultErr error) {
 		i.stopTimer.Stop()
 	}
 	i.mu.Unlock()
-	if err := gate.activate(); err != nil {
+	if err := admitted.handle(i.conn); err != nil {
 		return err
 	}
 	// Wait ownership belongs to the reservation until the actual TLS session
@@ -225,7 +222,7 @@ func (i *TerminalIngress) Close() error {
 	i.once.Do(func() {
 		i.mu.Lock()
 		i.closed = true
-		token := i.token
+		admitted := i.ingress
 		reserved := i.acceptedReserved
 		adopted := i.flowAdopted
 		i.acceptedReserved = false
@@ -248,8 +245,8 @@ func (i *TerminalIngress) Close() error {
 			i.owner.reservedAccepted--
 			i.owner.admissionMu.Unlock()
 		}
-		if token != "" {
-			i.owner.releaseCarrierClaim(token)
+		if admitted != nil {
+			admitted.carrierGone()
 		}
 		i.owner.secureMu.Lock()
 		delete(i.owner.secureIngress, i)
@@ -332,81 +329,6 @@ func (c *authorityFlowConn) CloseWrite() error {
 		return half.CloseWrite()
 	}
 	return ErrHalfCloseUnsupported
-}
-
-// terminalCarrier is handed to Rendr before proof transmission. Its data gate
-// and deferred deadlines keep the proof exchange exclusively in nodesession.
-type terminalCarrier struct {
-	*nodesession.Conn
-	mu                          sync.Mutex
-	ready                       chan struct{}
-	active                      bool
-	readDeadline, writeDeadline time.Time
-}
-
-func (c *terminalCarrier) wait() error {
-	select {
-	case <-c.ready:
-		return nil
-	case <-c.Conn.Done():
-		return net.ErrClosed
-	}
-}
-func (c *terminalCarrier) Read(p []byte) (int, error) {
-	if err := c.wait(); err != nil {
-		return 0, err
-	}
-	return c.Conn.Read(p)
-}
-func (c *terminalCarrier) Write(p []byte) (int, error) {
-	if err := c.wait(); err != nil {
-		return 0, err
-	}
-	return c.Conn.Write(p)
-}
-func (c *terminalCarrier) SetDeadline(t time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.readDeadline = t
-	c.writeDeadline = t
-	if c.active {
-		return c.Conn.SetDeadline(t)
-	}
-	return nil
-}
-func (c *terminalCarrier) SetReadDeadline(t time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.readDeadline = t
-	if c.active {
-		return c.Conn.SetReadDeadline(t)
-	}
-	return nil
-}
-func (c *terminalCarrier) SetWriteDeadline(t time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.writeDeadline = t
-	if c.active {
-		return c.Conn.SetWriteDeadline(t)
-	}
-	return nil
-}
-func (c *terminalCarrier) activate() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.active {
-		return nodesession.ErrIngress
-	}
-	if err := c.Conn.SetReadDeadline(c.readDeadline); err != nil {
-		return err
-	}
-	if err := c.Conn.SetWriteDeadline(c.writeDeadline); err != nil {
-		return err
-	}
-	c.active = true
-	close(c.ready)
-	return nil
 }
 
 func (r *Runtime) closeTerminalIngress() {

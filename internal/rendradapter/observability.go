@@ -5,9 +5,12 @@ import (
 	"sort"
 	"time"
 
-	"github.com/FrankoonG/rendr"
+	"github.com/FrankoonG/rendr/v2"
 )
 
+// ObservedPath is one carrier of a session as Rendr v2 reports it. Fields
+// that Rendr v2 no longer measures (jitter, loss, per-frame read counters)
+// stay absent rather than being synthesised.
 type ObservedPath struct {
 	ID              uint32    `json:"id"`
 	Name            string    `json:"name"`
@@ -21,6 +24,9 @@ type ObservedPath struct {
 	WriteFrames     *uint64   `json:"write_frames,omitempty"`
 	DataWrites      *uint64   `json:"data_writes,omitempty"`
 	ControlWrites   *uint64   `json:"control_writes,omitempty"`
+	TxBytes         *uint64   `json:"tx_bytes,omitempty"`
+	RxBytes         *uint64   `json:"rx_bytes,omitempty"`
+	DeathCause      string    `json:"death_cause,omitempty"`
 }
 type ObservedFlow struct {
 	ID              string         `json:"id"`
@@ -30,35 +36,60 @@ type ObservedFlow struct {
 	StatsAvailable  bool           `json:"stats_available"`
 	MigrationCount  *uint64        `json:"migration_count,omitempty"`
 	DuplicateFrames *uint64        `json:"duplicate_frames,omitempty"`
+	DuplicateBytes  *uint64        `json:"duplicate_bytes,omitempty"`
 	CreatedAt       time.Time      `json:"created_at,omitempty"`
 	RootAckedBytes  *uint64        `json:"root_acked_application_bytes,omitempty"`
+	Mode            string         `json:"mode,omitempty"`
+	Kind            string         `json:"kind,omitempty"`
 	Paths           []ObservedPath `json:"paths"`
 }
 
-func (r *Runtime) observe(direction string, c interface{ FlowID() [16]byte }) func() {
-	id := c.FlowID()
+type sessionStatusReporter interface {
+	Status() rendr.SessionStatus
+}
+
+type observedSession struct {
+	session any
+	since   time.Time
+}
+
+func (r *Runtime) observe(direction string, c interface{ ID() rendr.SessionID }) func() {
+	id := c.ID()
 	key := direction + ":" + hex.EncodeToString(id[:])
 	r.observedMu.Lock()
 	if r.observed == nil {
-		r.observed = map[string]any{}
+		r.observed = map[string]observedSession{}
 	}
-	r.observed[key] = c
+	r.observed[key] = observedSession{session: c, since: time.Now().UTC()}
 	r.observedMu.Unlock()
 	return func() { r.observedMu.Lock(); delete(r.observed, key); r.observedMu.Unlock() }
 }
+
+func (r *Runtime) acceptedFlowCount() int {
+	r.observedMu.Lock()
+	defer r.observedMu.Unlock()
+	count := 0
+	for key := range r.observed {
+		if len(key) > 9 && key[:9] == "accepted:" {
+			count++
+		}
+	}
+	return count
+}
+
 func (r *Runtime) Flows() []ObservedFlow {
 	if r == nil {
 		return nil
 	}
 	r.observedMu.Lock()
-	refs := make(map[string]any, len(r.observed))
+	refs := make(map[string]observedSession, len(r.observed))
 	for k, v := range r.observed {
 		refs[k] = v
 	}
 	r.observedMu.Unlock()
 	out := []ObservedFlow{}
 	for key, value := range refs {
-		reporter, ok := value.(rendr.StatusReporter)
+		reporter, ok := value.session.(sessionStatusReporter)
 		if !ok {
 			continue
 		}
@@ -67,41 +98,36 @@ func (r *Runtime) Flows() []ObservedFlow {
 		if len(key) > 9 && key[:9] == "accepted:" {
 			direction = "accepted"
 		}
-		view := ObservedFlow{ID: hex.EncodeToString(status.FlowID[:]), Direction: direction, State: status.State, PeerRuntime: hex.EncodeToString(status.Peer.InstanceID[:]), Paths: []ObservedPath{}}
-		effective := map[uint32]bool{}
-		for _, id := range status.EffectivePaths {
-			effective[id] = true
+		view := ObservedFlow{
+			ID: hex.EncodeToString(status.ID[:]), Direction: direction, State: status.State.String(),
+			PeerRuntime: hex.EncodeToString(status.PeerInstance[:]), StatsAvailable: true,
+			CreatedAt: value.since, Mode: status.Mode.String(), Kind: status.Kind.String(), Paths: []ObservedPath{},
 		}
-		stats := map[uint32]rendr.PathInfo{}
-		if observer, ok := value.(rendr.ConnectionObserver); ok {
-			v := observer.Stats()
-			view.StatsAvailable = true
-			view.CreatedAt = v.CreatedAt
-			view.MigrationCount = &v.MigrationCount
-			view.DuplicateFrames = &v.RecvDups
-			if v.RootDelivery.Attributable {
-				view.RootAckedBytes = &v.RootDelivery.AckedBytes
-			}
-			for _, path := range v.Paths {
-				stats[path.ID] = path
-			}
+		migrations := status.Migrations.Death + status.Migrations.Quality + status.Migrations.Explicit
+		view.MigrationCount = &migrations
+		if status.Packet != nil {
+			duplicates := status.Packet.Duplicates
+			view.DuplicateFrames = &duplicates
+		} else {
+			duplicates, acked := status.DupBytes, status.AckedBytes
+			view.DuplicateBytes = &duplicates
+			view.RootAckedBytes = &acked
 		}
-		for _, path := range status.Paths {
-			v := ObservedPath{ID: path.ID, Name: path.Name, State: string(path.State), Effective: effective[path.ID]}
-			if metrics, ok := stats[path.ID]; ok {
-				v.ReadFrames = &metrics.Reads
-				v.WriteFrames = &metrics.Writes
-				v.DataWrites = &metrics.DataWrites
-				v.ControlWrites = &metrics.ControlWrites
-				if !metrics.Quality.At.IsZero() {
-					rtt, jitter := int64(metrics.Quality.RTT), int64(metrics.Quality.Jitter)
-					v.RTTNS = &rtt
-					v.JitterNS = &jitter
-					v.LossPerThousand = &metrics.Quality.LossPP
-					v.MeasuredAt = metrics.Quality.At
-				}
+		for _, carrier := range status.Carriers {
+			tx, rx, frames := carrier.TxBytes, carrier.RxBytes, carrier.Frames
+			path := ObservedPath{
+				ID: uint32(carrier.ID), Name: carrier.Name, State: carrier.State.String(),
+				Effective:   carrier.State == rendr.CarrierActive || carrier.State == rendr.CarrierMember,
+				WriteFrames: &frames, TxBytes: &tx, RxBytes: &rx,
 			}
-			view.Paths = append(view.Paths, v)
+			if carrier.SRTT > 0 {
+				rtt := int64(carrier.SRTT)
+				path.RTTNS = &rtt
+			}
+			if carrier.State == rendr.CarrierDead {
+				path.DeathCause = carrier.DeathCause.String()
+			}
+			view.Paths = append(view.Paths, path)
 		}
 		out = append(out, view)
 	}

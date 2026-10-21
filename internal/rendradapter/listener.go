@@ -4,100 +4,291 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strings"
 	"sync"
+	"time"
+
+	"github.com/FrankoonG/rendr/v2"
 )
 
-var errCarrierListenerClosed = net.ErrClosed
+const (
+	// ingressListenWindow bounds how long a carrier may take to present its
+	// first frame. It exceeds Rendr's own handshake bound, so a carrier whose
+	// first frame is an OPEN has been admitted or refused by then.
+	ingressListenWindow = openHandshakeTimeout
+	// ingressAcceptTimeout bounds a pending session that X-Tier has not yet
+	// decided; Rendr then answers the dialer with CAPACITY.
+	ingressAcceptTimeout = 5 * time.Second
+)
 
-type carrierListener struct {
-	queue  chan net.Conn
-	closed chan struct{}
-	once   sync.Once
+// carrierIngress binds one authenticated carrier to one push-only Rendr
+// Listener. Rendr admits a new session on the Listener whose carrier carried
+// its first OPEN, so a PendingConn or PendingPacket returned by this Listener
+// is attributable to exactly this carrier and its origin claim. A carrier
+// admits at most one session: the claim is consumed by the first OPEN,
+// whatever the decision. Carriers that join an existing session (JOIN) are
+// routed by Rendr and never reach Accept.
+type carrierIngress struct {
+	owner    *Runtime
+	claim    OriginClaim
+	listener *rendr.Listener
+
+	mu        sync.Mutex
+	decided   bool
+	pending   bool // counted in owner.pendingIngress
+	listening bool
+	gone      bool
+	timer     *time.Timer
 }
 
-func newCarrierListener() *carrierListener {
-	return &carrierListener{
-		queue:  make(chan net.Conn),
-		closed: make(chan struct{}),
+// admitCarrier performs X-Tier's carrier admission (claim capacity and the
+// carrier's own Rendr Listener) before the carrier reaches Rendr and, for a
+// NodeSession carrier, before the terminal proof is transmitted.
+func (r *Runtime) admitCarrier(claim OriginClaim) (*carrierIngress, error) {
+	if r == nil || r.rt == nil {
+		return nil, errors.New("rendradapter: runtime unavailable")
 	}
+	r.ingressMu.Lock()
+	defer r.ingressMu.Unlock()
+	if r.closing.Load() {
+		return nil, net.ErrClosed
+	}
+	if r.pendingIngress >= MaxAcceptedSessions {
+		return nil, errors.New("rendradapter: carrier claim capacity reached")
+	}
+	ln, err := r.rt.Listen(rendr.ListenConfig{AcceptBacklog: 1, AcceptTimeout: ingressAcceptTimeout})
+	if err != nil {
+		if !r.closing.Load() {
+			r.recordError(runtimeErrorInternal)
+			r.acceptFailed.Store(true)
+		}
+		return nil, err
+	}
+	i := &carrierIngress{owner: r, claim: claim, listener: ln, pending: true, listening: true}
+	if r.ingresses == nil {
+		r.ingresses = make(map[*carrierIngress]struct{})
+	}
+	r.ingresses[i] = struct{}{}
+	r.pendingIngress++
+	r.wg.Add(2)
+	go i.acceptLoop(false)
+	go i.acceptLoop(true)
+	return i, nil
 }
 
-func (l *carrierListener) Inject(ctx context.Context, conn net.Conn) error {
-	if ctx == nil {
-		return errors.New("rendradapter: nil carrier context")
+// handle transfers conn to Rendr. Rendr owns and closes it afterwards, also
+// when Handle fails.
+func (i *carrierIngress) handle(conn net.Conn) error {
+	wrapped := &ingressCarrier{Conn: conn, ingress: i}
+	if err := i.listener.Handle(wrapped); err != nil {
+		_ = wrapped.Close()
+		return err
 	}
-	if conn == nil {
-		return errors.New("rendradapter: nil carrier connection")
+	i.mu.Lock()
+	if i.listening && !i.gone {
+		i.timer = time.AfterFunc(ingressListenWindow, i.stopListening)
 	}
-	select {
-	case l.queue <- conn:
-		return nil
-	case <-l.closed:
-		return errCarrierListenerClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (l *carrierListener) Accept() (net.Conn, error) {
-	select {
-	case conn := <-l.queue:
-		return conn, nil
-	case <-l.closed:
-		return nil, errCarrierListenerClosed
-	}
-}
-
-func (l *carrierListener) Close() error {
-	l.once.Do(func() { close(l.closed) })
+	i.mu.Unlock()
 	return nil
 }
 
-func (l *carrierListener) Addr() net.Addr { return carrierAddr("xray-stream") }
+func (i *carrierIngress) acceptLoop(packet bool) {
+	defer i.owner.wg.Done()
+	for {
+		if packet {
+			pending, err := i.listener.AcceptPacket(i.owner.ctx)
+			if err != nil {
+				return
+			}
+			i.owner.admitPacket(i, pending)
+			continue
+		}
+		pending, err := i.listener.Accept(i.owner.ctx)
+		if err != nil {
+			return
+		}
+		i.owner.admitStream(i, pending)
+	}
+}
 
-type carrierAddr string
+// decide consumes the carrier's claim. Only the first OPEN may use it.
+func (i *carrierIngress) decide() bool {
+	i.mu.Lock()
+	first := !i.decided
+	i.decided = true
+	i.mu.Unlock()
+	i.releasePending()
+	return first
+}
 
-func (a carrierAddr) Network() string { return "xray" }
-func (a carrierAddr) String() string  { return string(a) }
+func (i *carrierIngress) releasePending() {
+	i.mu.Lock()
+	release := i.pending
+	i.pending = false
+	i.mu.Unlock()
+	if release {
+		i.owner.ingressMu.Lock()
+		i.owner.pendingIngress--
+		i.owner.ingressMu.Unlock()
+	}
+}
 
-const carrierAdmissionAddressPrefix = "xtier-admission:"
+// stopListening closes the carrier's Listener: no further session can be
+// admitted through this carrier. Confirmed sessions and JOINs on live
+// carriers are unaffected (Rendr Listener.Close contract).
+func (i *carrierIngress) stopListening() {
+	i.mu.Lock()
+	listening := i.listening
+	i.listening = false
+	timer := i.timer
+	i.mu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	if listening {
+		_ = i.listener.Close()
+	}
+}
 
-type admittedCarrierConn struct {
+// carrierGone runs once the carrier connection was closed (by Rendr, by the
+// owner, or after a failed handoff). It releases the carrier's admission.
+func (i *carrierIngress) carrierGone() {
+	i.mu.Lock()
+	already := i.gone
+	i.gone = true
+	i.mu.Unlock()
+	if already {
+		return
+	}
+	i.stopListening()
+	i.releasePending()
+	i.owner.ingressMu.Lock()
+	delete(i.owner.ingresses, i)
+	i.owner.ingressMu.Unlock()
+}
+
+func (r *Runtime) closeIngresses() {
+	r.ingressMu.Lock()
+	current := make([]*carrierIngress, 0, len(r.ingresses))
+	for i := range r.ingresses {
+		current = append(current, i)
+	}
+	r.ingressMu.Unlock()
+	for _, i := range current {
+		i.stopListening()
+	}
+}
+
+// ingressCarrier reports Rendr's close of an admitted carrier. Rendr uses
+// embedder conns only through net.Conn.
+type ingressCarrier struct {
 	net.Conn
-	address carrierAddr
-	release func()
+	ingress *carrierIngress
 	once    sync.Once
 }
 
-func newAdmittedCarrierConn(conn net.Conn, token string, release func()) *admittedCarrierConn {
-	return &admittedCarrierConn{
-		Conn:    conn,
-		address: carrierAddr(carrierAdmissionAddressPrefix + token),
-		release: release,
-	}
+func (c *ingressCarrier) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.ingress.carrierGone)
+	return err
 }
 
-func (c *admittedCarrierConn) RemoteAddr() net.Addr {
-	if c == nil {
-		return carrierAddr(carrierAdmissionAddressPrefix)
+func (r *Runtime) admitStream(i *carrierIngress, pending *rendr.PendingConn) {
+	if !i.decide() {
+		_ = pending.Reject(rejectDuplicateOpen, rejectMessage(rejectDuplicateOpen))
+		r.recordError(runtimeErrorProtocol)
+		return
 	}
-	return c.address
+	// The carrier admits no further session once this one is decided. The
+	// Listener closes only after Confirm or Reject: closing it earlier would
+	// answer this pending session CAPACITY.
+	defer i.stopListening()
+	claim := i.claim
+	if string(pending.Metadata()) != streamSessionMetadata {
+		_ = pending.Reject(rejectInvalidRequest, rejectMessage(rejectInvalidRequest))
+		r.recordError(runtimeErrorProtocol)
+		return
+	}
+	if code, err := r.admitClaim(claim); err != nil {
+		_ = pending.Reject(code, rejectMessage(code))
+		return
+	}
+	conn, err := pending.Confirm()
+	if err != nil {
+		r.abandonAdopted(claim)
+		return
+	}
+	r.runAccepted(claim, func() error { return r.serveAccepted(conn, claim) })
 }
 
-func (c *admittedCarrierConn) Close() error {
-	if c == nil {
-		return nil
+func (r *Runtime) admitPacket(i *carrierIngress, pending *rendr.PendingPacket) {
+	if !i.decide() {
+		_ = pending.Reject(rejectDuplicateOpen, rejectMessage(rejectDuplicateOpen))
+		r.recordError(runtimeErrorProtocol)
+		return
 	}
-	c.once.Do(func() {
-		if c.release != nil {
-			c.release()
+	defer i.stopListening()
+	claim := i.claim
+	r.dialMu.RLock()
+	dialer := r.packetEgressDialer
+	r.dialMu.RUnlock()
+	if dialer == nil {
+		_ = pending.Reject(rejectUnsupported, rejectMessage(rejectUnsupported))
+		r.recordError(runtimeErrorProtocol)
+		return
+	}
+	if string(pending.Metadata()) != packetSessionMetadata || pending.MaxPayload() < MaxPacketPayload+packetHeader {
+		_ = pending.Reject(rejectInvalidRequest, rejectMessage(rejectInvalidRequest))
+		r.recordError(runtimeErrorProtocol)
+		return
+	}
+	if code, err := r.admitClaim(claim); err != nil {
+		_ = pending.Reject(code, rejectMessage(code))
+		return
+	}
+	packet, err := pending.Confirm()
+	if err != nil {
+		r.abandonAdopted(claim)
+		return
+	}
+	r.runAccepted(claim, func() error {
+		err := r.servePacket(packet, claim, dialer)
+		if r.ctx.Err() != nil {
+			return nil
 		}
+		return err
 	})
-	return c.Conn.Close()
 }
 
-func carrierAdmissionToken(address string) (string, bool) {
-	token, ok := strings.CutPrefix(address, carrierAdmissionAddressPrefix)
-	return token, ok && token != ""
+// admitClaim validates the carrier's origin and moves it into the accepted
+// session accounting. The PendingConn is confirmed only after it succeeded.
+func (r *Runtime) admitClaim(claim OriginClaim) (uint32, error) {
+	if err := claim.Validate(); err != nil {
+		r.recordError(runtimeErrorProtocol)
+		return rejectOrigin, err
+	}
+	if err := r.adoptAcceptedClaim(claim); err != nil {
+		if errors.Is(err, ErrSessionCapacity) || errors.Is(err, net.ErrClosed) {
+			return rejectCapacity, err
+		}
+		r.recordError(runtimeErrorProtocol)
+		return rejectOrigin, err
+	}
+	return 0, nil
+}
+
+func (r *Runtime) abandonAdopted(claim OriginClaim) {
+	finishSecureFlow(claim)
+	r.wg.Done()
+	r.finishSession(&r.activeAccepted)
+}
+
+func (r *Runtime) runAccepted(claim OriginClaim, serve func() error) {
+	go func() {
+		defer finishSecureFlow(claim)
+		defer r.wg.Done()
+		defer r.finishSession(&r.activeAccepted)
+		if err := serve(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {
+			r.recordError(categoryOf(err))
+		}
+	}()
 }

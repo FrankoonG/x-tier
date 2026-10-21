@@ -4,17 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"net"
 
-	"github.com/FrankoonG/rendr"
+	"github.com/FrankoonG/rendr/v2"
 )
 
+// MaxGroupLeaves bounds one group; Rendr v2 also accepts at most 16 carrier
+// factories per Peer and 16 carriers per session.
 const MaxGroupLeaves = 16
-const MaxGroupDepth = 4
+
+// MaxGroupDepth is 1: Rendr v2 scheduling is flat (one Mode over one factory
+// set), so a group may only contain leaves. Nested groups fail closed.
+const MaxGroupDepth = 1
+
+// ErrUnsupportedGroup reports a group shape whose v1 semantics Rendr v2
+// cannot honour. It is returned before any carrier is dialled.
+var ErrUnsupportedGroup = errors.New("rendradapter: path group shape is unsupported by rendr v2")
 
 // cloneCarrierGroup freezes shape, runtime expectations and callbacks before
 // any factory executes. Cycles, aliases, duplicate path names and unverified
-// mixed terminals cannot be interpreted as a best-effort group.
+// mixed terminals cannot be interpreted as a best-effort group. Shapes that
+// Rendr v2 cannot schedule faithfully (nested groups, peak transfer targets)
+// fail closed instead of degrading to a different scheduling policy.
 func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 	if binding == nil {
 		return nil, nil
@@ -25,7 +36,7 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 	expected := [16]byte{}
 	var visit func(*CarrierBinding, int) (*CarrierBinding, error)
 	visit = func(b *CarrierBinding, depth int) (*CarrierBinding, error) {
-		if b == nil || seen[b] || depth > MaxGroupDepth {
+		if b == nil || seen[b] {
 			return nil, errors.New("rendradapter: invalid carrier group ownership")
 		}
 		seen[b] = true
@@ -57,6 +68,9 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 		if b.Dial != nil || len(b.Children) > MaxGroupLeaves {
 			return nil, errors.New("rendradapter: ambiguous carrier group")
 		}
+		if depth >= MaxGroupDepth {
+			return nil, fmt.Errorf("%w: nested groups (rendr v2 scheduling is flat)", ErrUnsupportedGroup)
+		}
 		switch b.Strategy {
 		case "selector", "race", "bond", "peak":
 		default:
@@ -81,6 +95,12 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 				return nil, errors.New("rendradapter: peak target is not an immediate child")
 			}
 		}
+		if len(b.PeakTargets) != 0 {
+			// Rendr v1 kept peak targets out of normal selection; v2 has no
+			// peak-transfer mode, and a selector over all children would let
+			// quality switching or failover race onto a peak lane.
+			return nil, fmt.Errorf("%w: peak transfer targets", ErrUnsupportedGroup)
+		}
 		return &copy, nil
 	}
 	copy, err := visit(binding, 0)
@@ -90,6 +110,8 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 	return copy, err
 }
 
+// carrierAuthority derives a context that ends with parent or with any
+// Authority in the binding tree.
 func carrierAuthority(parent context.Context, binding *CarrierBinding) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	stops := []func() bool{}
@@ -117,57 +139,52 @@ func carrierAuthority(parent context.Context, binding *CarrierBinding) (context.
 	}
 }
 
-func (r *Runtime) bindCarrierTarget(peerTag string, binding *CarrierBinding, release func()) (rendr.Target, func(), error) {
-	cleanups := []func(){}
-	var once sync.Once
-	cleanup := func() {
-		once.Do(func() {
-			for n := len(cleanups) - 1; n >= 0; n-- {
-				cleanups[n]()
-			}
-			release()
-		})
+// groupMode maps a frozen group strategy onto a Rendr v2 session mode. A
+// peak group reaching this point has no peak targets and is a plain selector,
+// exactly as Rendr v1 compiled it.
+func groupMode(binding *CarrierBinding) rendr.Mode {
+	if binding == nil || len(binding.Children) == 0 {
+		return rendr.ModeSelector
 	}
-	var build func(*CarrierBinding, string, int) (rendr.Target, error)
-	build = func(b *CarrierBinding, name string, depth int) (rendr.Target, error) {
-		if b == nil || len(b.Children) == 0 {
-			token, done, err := r.bindCarrier(peerTag, b, func() {})
+	switch binding.Strategy {
+	case "race":
+		return rendr.ModeRace
+	case "bond":
+		return rendr.ModeBond
+	default:
+		return rendr.ModeSelector
+	}
+}
+
+// peerConfig builds the Peer factory set for one logical flow. Every lane
+// is gated by the flow's authority; retiring the returned gate stops all
+// further lane dials of the flow.
+func (r *Runtime) peerConfig(peerTag string, binding *CarrierBinding, authority context.Context) (rendr.PeerConfig, rendr.Mode, *laneGate, error) {
+	gate := &laneGate{authority: authority}
+	leaves := []*CarrierBinding{binding}
+	if binding != nil && len(binding.Children) != 0 {
+		leaves = binding.Children
+	}
+	carriers := make([]rendr.Carrier, 0, len(leaves))
+	for index, leaf := range leaves {
+		var dial func(context.Context) (net.Conn, error)
+		if leaf != nil && leaf.Dial != nil {
+			dial = leaf.Dial
+		} else {
+			fallback, err := r.defaultLaneDial(peerTag)
 			if err != nil {
-				return nil, err
+				return rendr.PeerConfig{}, 0, nil, err
 			}
-			cleanups = append(cleanups, done)
-			return rendr.Path(name, rendr.PathSpec{Transport: xrayStreamFactory, Address: token, Opts: map[string]string{"name": name}}), nil
+			dial = fallback
 		}
-		children := make([]rendr.Target, 0, len(b.Children))
-		for index, child := range b.Children {
-			childName := child.Name
-			if childName == "" {
-				childName = fmt.Sprintf("%s-%d", name, index)
-			}
-			t, err := build(child, childName, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			children = append(children, t)
+		name := peerTag
+		if leaf != nil && leaf.Name != "" {
+			name = leaf.Name
 		}
-		switch b.Strategy {
-		case "race":
-			return rendr.Race(name, children), nil
-		case "bond":
-			return rendr.Bond(name, children), nil
-		case "peak":
-			if len(b.PeakTargets) == 0 {
-				return rendr.Selector(name, children), nil
-			}
-			return rendr.Selector(name, children, rendr.PeakTransfer{Targets: append([]string(nil), b.PeakTargets...)}), nil
-		default:
-			return rendr.Selector(name, children), nil
+		if len(leaves) > 1 && (leaf == nil || leaf.Name == "") {
+			name = fmt.Sprintf("%s-%d", peerTag, index)
 		}
+		carriers = append(carriers, r.laneCarrier(name, dial, gate))
 	}
-	root, err := build(binding, peerTag, 0)
-	if err != nil {
-		cleanup()
-		return nil, func() {}, err
-	}
-	return root, cleanup, nil
+	return rendr.PeerConfig{Carriers: carriers}, groupMode(binding), gate, nil
 }

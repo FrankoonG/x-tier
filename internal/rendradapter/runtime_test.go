@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FrankoonG/rendr"
+	"github.com/FrankoonG/rendr/v2"
 )
 
 var testOriginClaim = OriginClaim{
@@ -521,82 +521,11 @@ func TestRendrLifecyclePacingIsolatesRuntimeBudgets(t *testing.T) {
 	}
 }
 
-func TestRejectedRendrCleanupHasIndependentBudget(t *testing.T) {
-	owner := newLifecycleBudgetRuntimeForTest()
-	release := make(chan struct{})
-	entered := make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks)
-	connections := make([]net.Conn, 0, 2*(maxConcurrentRuntimeRendrRejectCallbacks+2))
-	var releaseOnce sync.Once
-	defer func() {
-		releaseOnce.Do(func() { close(release) })
-		owner.sessionCloseWG.Wait()
-		for _, conn := range connections {
-			_ = conn.Close()
-		}
-	}()
-
-	for range maxConcurrentRuntimeRendrRejectCallbacks {
-		left, right := net.Pipe()
-		connections = append(connections, left, right)
-		conn := &blockingRendrLifecycleConn{
-			Conn: fakeRendrConn{Conn: left}, release: release, entered: entered,
-		}
-		owner.retireUnadmittedAccepted(conn)
-	}
-	for range maxConcurrentRuntimeRendrRejectCallbacks {
-		select {
-		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("rejected cleanup callback did not enter")
-		}
-	}
-	left, right := net.Pipe()
-	connections = append(connections, left, right)
-	overflow := &blockingRendrLifecycleConn{
-		Conn: fakeRendrConn{Conn: left}, release: release, entered: entered,
-	}
-	overflowScheduled := make(chan struct{})
-	go func() {
-		owner.retireUnadmittedAccepted(overflow)
-		close(overflowScheduled)
-	}()
-	select {
-	case <-overflowScheduled:
-		t.Fatal("rejected cleanup producer bypassed its bounded budget")
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	left, right = net.Pipe()
-	connections = append(connections, left, right)
-	promptRelease := make(chan struct{})
-	close(promptRelease)
-	prompt := &blockingRendrLifecycleConn{
-		Conn: fakeRendrConn{Conn: left}, release: promptRelease, entered: make(chan struct{}, 1),
-	}
-	promptResult := make(chan error, 1)
-	go func() { promptResult <- closeRendrConnection(prompt, owner) }()
-	select {
-	case err := <-promptResult:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("rejected cleanup budget blocked admitted-session lifecycle work")
-	}
-	releaseOnce.Do(func() { close(release) })
-	select {
-	case <-overflowScheduled:
-	case <-time.After(5 * time.Second):
-		t.Fatal("bounded rejected cleanup did not resume after capacity released")
-	}
-}
-
 func newLifecycleBudgetRuntimeForTest() *Runtime {
 	return &Runtime{
 		ctx:                     context.Background(),
 		rendrWriteHalfCallbacks: make(chan struct{}, maxConcurrentRuntimeRendrWriteHalfCallbacks),
 		rendrCloseCallbacks:     make(chan struct{}, maxConcurrentRuntimeRendrCloseCallbacks),
-		rendrRejectCallbacks:    make(chan struct{}, maxConcurrentRuntimeRendrRejectCallbacks),
 	}
 }
 
@@ -819,16 +748,22 @@ func TestRuntimeReportsSafeTerminalDialFailure(t *testing.T) {
 	}
 }
 
-func TestRuntimeReportsFailedWhenAcceptLoopTerminates(t *testing.T) {
+func TestRuntimeReportsFailedWhenRendrAdmissionFails(t *testing.T) {
 	runtime := newTestRuntime(t)
-	if err := runtime.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+	if err := runtime.rt.Close(); err != nil {
 		t.Fatal(err)
+	}
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	if err := runtime.InjectCarrier(context.Background(), testOriginClaim, right); err == nil {
+		t.Fatal("closed Rendr runtime admitted a carrier")
 	}
 	status := waitRuntimeStatus(t, runtime, func(status RuntimeStatus) bool {
 		return status.State == "failed"
 	})
-	if status.LastError != RuntimeStatusErrorCarrier {
-		t.Fatalf("failed accept status=%+v", status)
+	if status.LastError != RuntimeStatusErrorInternal {
+		t.Fatalf("failed admission status=%+v", status)
 	}
 }
 
@@ -866,7 +801,7 @@ func TestAcceptedSessionTimeoutNeverAcknowledgesSuccess(t *testing.T) {
 	accepted := fakeRendrConn{
 		Conn:   left,
 		flowID: flowID,
-		status: rendr.Status{Peer: rendr.PeerStatus{InstanceID: rendr.InstanceID{1}}},
+		peer:   rendr.InstanceID{1},
 	}
 	done := make(chan error, 1)
 	go func() { done <- runtime.serveAccepted(accepted, testOriginClaim) }()
@@ -910,7 +845,7 @@ func TestAcceptedSessionDeadlineClearFailureNeverAcknowledgesSuccess(t *testing.
 	accepted := fakeRendrConn{
 		Conn:   acceptedConn,
 		flowID: [16]byte{1},
-		status: rendr.Status{Peer: rendr.PeerStatus{InstanceID: rendr.InstanceID{1}}},
+		peer:   rendr.InstanceID{1},
 	}
 	done := make(chan error, 1)
 	go func() { done <- runtime.serveAccepted(accepted, testOriginClaim) }()
@@ -1008,12 +943,11 @@ func TestOpenSessionUsesRuntimeHandshakeTimeout(t *testing.T) {
 type fakeRendrConn struct {
 	net.Conn
 	flowID [16]byte
-	status rendr.Status
+	peer   rendr.InstanceID
 }
 
-func (fakeRendrConn) Paths() []rendr.PathInfo { return nil }
-func (c fakeRendrConn) FlowID() [16]byte      { return c.flowID }
-func (c fakeRendrConn) Status() rendr.Status  { return c.status }
+func (c fakeRendrConn) ID() rendr.SessionID            { return rendr.SessionID(c.flowID) }
+func (c fakeRendrConn) PeerInstance() rendr.InstanceID { return c.peer }
 
 type deadlineClearFailureConn struct {
 	net.Conn
@@ -1320,50 +1254,6 @@ func TestRuntimeRevocationInterruptsAcceptedHandshakeBeforeBlockedClose(t *testi
 	}
 }
 
-func TestRuntimeRejectingUnadmittedAcceptDoesNotWaitForBlockedClose(t *testing.T) {
-	runtime, err := NewRuntime(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	left, right := net.Pipe()
-	t.Cleanup(func() { _ = right.Close() })
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(unblock)
-	entered := make(chan struct{})
-	blocking := &blockingRendrLifecycleConn{Conn: fakeRendrConn{Conn: left}, release: release, entered: entered}
-	started := time.Now()
-	runtime.retireUnadmittedAccepted(blocking)
-	if elapsed := time.Since(started); elapsed >= 100*time.Millisecond {
-		t.Fatalf("unadmitted accept retirement blocked for %s", elapsed)
-	}
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("unadmitted accepted connection Close was not attempted")
-	}
-	drained := make(chan struct{})
-	go func() {
-		runtime.sessionCloseWG.Wait()
-		close(drained)
-	}()
-	select {
-	case <-drained:
-		t.Fatal("transport cleanup completed before blocked Close was released")
-	default:
-	}
-	unblock()
-	select {
-	case <-drained:
-	case <-time.After(time.Second):
-		t.Fatal("unadmitted accept cleanup was not tracked to completion")
-	}
-	if err := runtime.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRuntimeCloseContextBoundsBrokenConnectionClose(t *testing.T) {
 	runtime, err := NewRuntime(context.Background())
 	if err != nil {
@@ -1579,14 +1469,16 @@ func TestRendrDialErrorClassification(t *testing.T) {
 		want runtimeErrorCategory
 	}{
 		{name: "carrier", err: errors.New("dial failed"), want: runtimeErrorCarrier},
-		{name: "protocol version", err: fmt.Errorf("peer rejected: %w", rendr.ErrPeerProtoVersion), want: runtimeErrorProtocol},
-		{name: "peer protocol", err: rendr.ErrPeerProtocol, want: runtimeErrorProtocol},
-		{name: "dial cleanup capacity", err: rendr.ErrDialCleanupCapacity, want: runtimeErrorInternal},
-		{name: "factory capacity", err: &rendr.FactoryError{FactoryID: "xray-stream", Kind: rendr.FactoryKindStream, Reason: rendr.FactoryReasonCapacity}, want: runtimeErrorInternal},
-		{name: "listener callback", err: &rendr.ListenerCallbackError{Source: "xray-stream", Operation: rendr.ListenerCallbackAccept, Reason: rendr.ListenerCallbackResourceLimited}, want: runtimeErrorInternal},
-		{name: "migration observer limit", err: rendr.ErrMigrationObserverLimit, want: runtimeErrorInternal},
-		{name: "canceled cleanup capacity", err: errors.Join(context.Canceled, rendr.ErrDialCleanupCapacity), want: runtimeErrorInternal},
-		{name: "deadline factory capacity", err: errors.Join(context.DeadlineExceeded, &rendr.FactoryError{FactoryID: "xray-stream", Kind: rendr.FactoryKindStream, Reason: rendr.FactoryReasonCapacity}), want: runtimeErrorInternal},
+		{name: "no path", err: rendr.ErrNoPath, want: runtimeErrorCarrier},
+		{name: "peer capacity", err: rendr.ErrCapacity, want: runtimeErrorCarrier},
+		{name: "protocol version", err: fmt.Errorf("peer rejected: %w", rendr.ErrVersion), want: runtimeErrorProtocol},
+		{name: "peer protocol", err: rendr.ErrProtocol, want: runtimeErrorProtocol},
+		{name: "session lost", err: rendr.ErrSessionLost, want: runtimeErrorProtocol},
+		{name: "metadata limit", err: rendr.ErrMetadataTooLarge, want: runtimeErrorInternal},
+		{name: "rejected capacity", err: &rendr.RejectError{Code: rejectCapacity, Msg: "capacity"}, want: runtimeErrorCarrier},
+		{name: "rejected origin", err: &rendr.RejectError{Code: rejectOrigin, Msg: "origin unavailable"}, want: runtimeErrorProtocol},
+		{name: "rejected packet support", err: &rendr.RejectError{Code: rejectUnsupported, Msg: "unsupported session"}, want: runtimeErrorEgressUnavailable},
+		{name: "canceled metadata limit", err: errors.Join(context.Canceled, rendr.ErrMetadataTooLarge), want: runtimeErrorInternal},
 		{name: "canceled", err: context.Canceled, want: runtimeErrorCanceled},
 		{name: "deadline", err: context.DeadlineExceeded, want: runtimeErrorCanceled},
 	}
@@ -1608,18 +1500,12 @@ func TestUnsupportedPacketSessionsAreDrained(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	packet, dialErr := client.runtime.DialPacket(ctx, rendr.SessionConfig{Root: rendr.Path(
-		"packet-rejected",
-		rendr.PathSpec{
-			Transport: xrayStreamFactory,
-			Address:   "packet-rejected",
-			Opts:      map[string]string{"name": "packet-rejected"},
-		},
-	)})
+	packet, dialErr := client.DialPacket(ctx, "packet-rejected", Destination{Host: "packet-rejected.test", Port: 443})
 	if packet != nil {
-		defer packet.Close()
+		_ = packet.Close()
+		t.Fatal("terminal without packet egress accepted a packet session")
 	}
-	if dialErr != nil && !errors.Is(dialErr, net.ErrClosed) && !errors.Is(dialErr, context.Canceled) {
+	if !errors.Is(dialErr, rendr.ErrRejected) {
 		t.Fatalf("DialPacket rejection = %v", dialErr)
 	}
 	status := waitRuntimeStatus(t, server, func(status RuntimeStatus) bool {
@@ -1633,7 +1519,7 @@ func TestUnsupportedPacketSessionsAreDrained(t *testing.T) {
 func TestActionableCloseErrorPreservesHardJoinedFailure(t *testing.T) {
 	hard := errors.New("hard teardown failure")
 	err := fmt.Errorf("outer close: %w", errors.Join(
-		fmt.Errorf("graceful: %w", rendr.ErrGracefulCloseTimeout),
+		fmt.Errorf("already reset: %w", net.ErrClosed),
 		fmt.Errorf("closed: %w", net.ErrClosed),
 		fmt.Errorf("actionable: %w", hard),
 	))
@@ -1641,10 +1527,10 @@ func TestActionableCloseErrorPreservesHardJoinedFailure(t *testing.T) {
 	if !errors.Is(filtered, hard) {
 		t.Fatalf("filtered error = %v, want hard teardown failure", filtered)
 	}
-	if errors.Is(filtered, rendr.ErrGracefulCloseTimeout) || errors.Is(filtered, net.ErrClosed) {
+	if errors.Is(filtered, net.ErrClosed) {
 		t.Fatalf("filtered error retained benign leaves: %v", filtered)
 	}
-	if got := actionableCloseError(errors.Join(rendr.ErrGracefulCloseTimeout, net.ErrClosed)); got != nil {
+	if got := actionableCloseError(errors.Join(fmt.Errorf("closed: %w", net.ErrClosed), net.ErrClosed)); got != nil {
 		t.Fatalf("all-benign close error = %v, want nil", got)
 	}
 }
@@ -1905,10 +1791,7 @@ func TestRuntimeHardProxyErrorReleasesAcceptedSlot(t *testing.T) {
 	wireRuntimes(t, client, server, func(context.Context, EgressRequest) (net.Conn, error) {
 		return upstream, nil
 	})
-	waitRuntimeStatus(t, server, func(status RuntimeStatus) bool {
-		return status.ActiveAccepted == 0 && len(server.acceptedSlots) == acceptedAdmissionSlots-MaxAcceptedSessions
-	})
-	baselineSlots := len(server.acceptedSlots)
+	waitRuntimeStatus(t, server, func(status RuntimeStatus) bool { return status.ActiveAccepted == 0 })
 
 	conn, err := client.Dial(context.Background(), "peer-b", Destination{Host: "slot.test", Port: 443})
 	if err != nil {
@@ -1929,8 +1812,8 @@ func TestRuntimeHardProxyErrorReleasesAcceptedSlot(t *testing.T) {
 	if status.LastError != RuntimeStatusErrorStream {
 		t.Fatalf("LastError = %q, want %q", status.LastError, RuntimeStatusErrorStream)
 	}
-	if len(server.acceptedSlots) != baselineSlots {
-		t.Fatalf("accepted slots in use = %d, want idle baseline %d", len(server.acceptedSlots), baselineSlots)
+	if status := waitRuntimeStatus(t, server, func(status RuntimeStatus) bool { return status.AcceptedFlowIDs == 0 }); status.ActiveAccepted != 0 {
+		t.Fatalf("accepted session remained after hard proxy error: %+v", status)
 	}
 	if contains(status.LastError, "credential") || contains(status.LastError, "slot.test") {
 		t.Fatalf("LastError leaked proxy failure: %q", status.LastError)
@@ -2073,14 +1956,14 @@ type blockingCloseConn struct {
 }
 
 type blockingRendrLifecycleConn struct {
-	rendr.Conn
+	net.Conn
 	release   <-chan struct{}
 	entered   chan<- struct{}
 	enterOnce sync.Once
 }
 
 type delayedRendrCloseConn struct {
-	rendr.Conn
+	net.Conn
 	delay time.Duration
 }
 

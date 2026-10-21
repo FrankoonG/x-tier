@@ -397,7 +397,7 @@ func TestTerminalIngressCapacityFailsBeforeProof(t *testing.T) {
 	pair := newSecureAdapterFixture(t, ctx)
 	// Saturate only the reservation registry on a detached owner facade, not
 	// 512 real sessions and not the actual Runtime's shutdown WaitGroup.
-	full := &Runtime{runtime: target.runtime, ctx: target.ctx, secureIngress: map[*TerminalIngress]struct{}{}}
+	full := &Runtime{rt: target.rt, ctx: target.ctx, secureIngress: map[*TerminalIngress]struct{}{}}
 	for range MaxAcceptedSessions {
 		full.secureIngress[&TerminalIngress{}] = struct{}{}
 	}
@@ -411,12 +411,15 @@ func TestTerminalIngressCapacityFailsBeforeProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target.claimMu.Lock()
-	for index := range MaxAcceptedSessions {
-		target.pendingClaims[string(rune(index+1))] = testOriginClaim
-	}
-	target.claimMu.Unlock()
-	defer func() { target.claimMu.Lock(); clear(target.pendingClaims); target.claimMu.Unlock() }()
+	// Model a full carrier-claim registry with the admission counter only.
+	target.ingressMu.Lock()
+	target.pendingIngress += MaxAcceptedSessions
+	target.ingressMu.Unlock()
+	defer func() {
+		target.ingressMu.Lock()
+		target.pendingIngress -= MaxAcceptedSessions
+		target.ingressMu.Unlock()
+	}()
 	if err := reservation.Accept(ctx); err == nil {
 		t.Fatal("full claim registry transmitted successful Runtime proof")
 	}
@@ -742,13 +745,20 @@ func TestAcceptedAuthorityOutlivesCarrierButRevokesRecoveredTCPAndPacketFlow(t *
 				target.admissionMu.Lock()
 				reserved := target.reservedAccepted
 				target.admissionMu.Unlock()
-				target.claimMu.Lock()
-				claims := len(target.pendingClaims)
-				target.claimMu.Unlock()
+				target.ingressMu.Lock()
+				claims := target.pendingIngress + len(target.ingresses)
+				target.ingressMu.Unlock()
 				return status.ActiveAccepted == 0 && status.PendingCleanup == 0 && secure == 0 && reserved == 0 && claims == 0
 			})
-			if first.clientOwner.InUse() != 0 || first.serverOwner.InUse() != 0 {
-				t.Fatal("revoked recovered flow retained TLS owner slots")
+			// The origin releases its pinned carriers once its Rendr session
+			// ended (here: reset by the terminal's revocation), which may
+			// complete just after the application Close returned.
+			released := time.Now().Add(3 * time.Second)
+			for first.clientOwner.InUse() != 0 || first.serverOwner.InUse() != 0 {
+				if time.Now().After(released) {
+					t.Fatal("revoked recovered flow retained TLS owner slots", first.clientOwner.InUse(), first.serverOwner.InUse())
+				}
+				time.Sleep(5 * time.Millisecond)
 			}
 		})
 	}

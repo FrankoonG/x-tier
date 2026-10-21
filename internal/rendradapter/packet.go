@@ -1,6 +1,7 @@
 package rendradapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -10,15 +11,25 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/FrankoonG/rendr"
+	"github.com/FrankoonG/rendr/v2"
 )
 
-// Verified through the pinned public generic-stream packet API: 32768 bytes
-// is atomic and 32769 returns ErrPacketTooLarge. One byte is our DATA type.
+// MaxPacketPayload is the largest application datagram. Both directions
+// configure Rendr's Packet.MaxPayload to MaxPacketPayload+packetHeader, and
+// every packet session is refused unless the limit fixed at its OPEN is at
+// least that large, so the advertised limit holds for every session.
 const MaxPacketPayload = 32767
 const PacketIdleTimeout = 60 * time.Second
+const packetHeader = 1
 const packetData byte = 3
 const packetVersion byte = 1
+
+// packetOpenRetry re-sends the in-band packet OPEN: Rendr packet sessions
+// deliver datagrams at most once, so the handshake retransmits until the
+// terminal's acknowledgement arrives or the handshake deadline expires. The
+// terminal answers every copy of the identical OPEN with its single
+// acknowledgement and never dials egress twice.
+const packetOpenRetry = 250 * time.Millisecond
 
 var ErrPacketTooLarge = errors.New("rendradapter: UDP payload exceeds mesh limit")
 var ErrPacketProtocol = errors.New("rendradapter: invalid packet session message")
@@ -64,7 +75,7 @@ func (r *Runtime) DialPacketWithCarrier(ctx context.Context, peerTag string, tar
 			releaseBinding()
 		}
 	}()
-	if r == nil || r.runtime == nil || ctx == nil || peerTag == "" {
+	if r == nil || r.rt == nil || ctx == nil || peerTag == "" {
 		return nil, errors.New("rendradapter: incomplete packet dial")
 	}
 	if err := target.Validate(); err != nil {
@@ -80,47 +91,52 @@ func (r *Runtime) DialPacketWithCarrier(ctx context.Context, peerTag string, tar
 			r.finishSession(&r.activeClient)
 		}
 	}()
-	root, releaseDescriptor, err := r.bindCarrierTarget(peerTag, binding, releaseBinding)
+	flow, err := r.prepareFlow(ctx, peerTag, binding)
 	if err != nil {
 		return nil, err
 	}
-	retained := false
+	flowOwned := true
 	defer func() {
-		if !retained {
-			releaseDescriptor()
+		if flowOwned {
+			flow.abandon()
 		}
 	}()
-	dialCtx, cancel := carrierAuthority(ctx, binding)
-	stopRuntime := context.AfterFunc(r.ctx, cancel)
-	contextOwned := true
-	defer func() {
-		if contextOwned {
-			stopRuntime()
-			cancel()
-		}
-	}()
-	packet, err := r.runtime.DialPacket(dialCtx, rendr.SessionConfig{Root: root})
+	peer, err := r.openPeer(flow)
+	if err != nil {
+		r.recordError(runtimeErrorInternal)
+		return nil, err
+	}
+	packet, err := peer.DialPacket(flow.dialCtx, rendr.DialOptions{Mode: flow.mode, Metadata: []byte(packetSessionMetadata)})
+	_ = peer.Close()
 	if err != nil {
 		r.recordError(classifyRendrDialError(err))
 		return nil, err
 	}
 	retire := func() { r.scheduleSessionTask(func() { _ = closeRendrConnection(packet, r) }) }
-	if binding != nil && binding.ExpectedRuntime != ([16]byte{}) && [16]byte(packet.Status().Peer.InstanceID) != binding.ExpectedRuntime {
+	if err := verifyBoundRuntime(packet, binding); err != nil {
 		retire()
-		return nil, errors.New("rendradapter: terminal proof and Rendr packet HELLO runtime differ")
+		r.recordError(runtimeErrorProtocol)
+		return nil, err
 	}
-	remote, err := r.openPacketSession(dialCtx, packet, target)
+	if packet.MaxPayload() < MaxPacketPayload+packetHeader {
+		// The advertised limit must hold for this session; never silently
+		// lower it to whatever the OPEN negotiated.
+		retire()
+		r.recordError(runtimeErrorProtocol)
+		return nil, errors.New("rendradapter: packet session limit is below the advertised payload limit")
+	}
+	remote, err := r.openPacketSession(flow.dialCtx, packet, target)
 	if err != nil {
 		r.recordError(classifyOpenError(err))
 		retire()
 		return nil, err
 	}
-	tracked := &trackedPacket{packet: packet, remote: remote, owner: r, ctx: dialCtx, cancel: cancel, stopRuntime: stopRuntime, done: make(chan struct{})}
+	tracked := &trackedPacket{packet: packet, remote: remote, owner: r, flow: flow, done: make(chan struct{})}
 	tracked.guard = &trackedConn{rendrOwner: r, applicationDone: make(chan struct{})}
 	tracked.guard.finishApplication = func() { r.finishSession(&r.activeClient) }
-	tracked.guard.interruptApplication = func() { cancel(); r.schedulePacketInterrupt(packet) }
+	tracked.guard.interruptApplication = func() { flow.stopRuntimeCancel(); flow.cancelDial(); r.schedulePacketInterrupt(packet) }
 	forget := func() {}
-	tracked.release = func() { forget(); releaseDescriptor(); r.releaseClient(tracked) }
+	tracked.release = func() { flow.abandon(); forget(); releaseBinding(); r.releaseClient(tracked) }
 	r.admissionMu.Lock()
 	r.clientsMu.Lock()
 	if r.closing.Load() {
@@ -134,17 +150,10 @@ func (r *Runtime) DialPacketWithCarrier(ctx context.Context, peerTag string, tar
 	r.clientsWG.Add(1)
 	r.totalClient.Add(1)
 	applicationOwned = false
-	contextOwned = false
-	retained = true
+	flowOwned = false
 	r.clientsMu.Unlock()
 	r.admissionMu.Unlock()
-	go func() {
-		select {
-		case <-dialCtx.Done():
-			_ = tracked.Close()
-		case <-tracked.done:
-		}
-	}()
+	go watchFlow(flow, tracked, tracked.done)
 	return tracked, nil
 }
 
@@ -168,31 +177,46 @@ func (r *Runtime) openPacketSession(ctx context.Context, packet net.PacketConn, 
 		interrupt()
 		return nil, err
 	}
-	if err := writePacketFrame(packet, encodePacketOpen(target)); err != nil {
-		interrupt()
-		return nil, errors.Join(err, handshake.Err())
-	}
+	open := encodePacketOpen(target)
 	response := make([]byte, 512)
-	n, _, err := packet.ReadFrom(response)
-	if err != nil {
-		interrupt()
-		return nil, errors.Join(err, handshake.Err())
+	for {
+		if err := writePacketFrame(packet, open); err != nil {
+			interrupt()
+			return nil, errors.Join(err, handshake.Err())
+		}
+		retry := time.Now().Add(packetOpenRetry)
+		if retry.After(deadline) {
+			retry = deadline
+		}
+		if err := packet.SetReadDeadline(retry); err != nil {
+			interrupt()
+			return nil, err
+		}
+		n, _, err := packet.ReadFrom(response)
+		if err != nil {
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() && handshake.Err() == nil && watcher.Cause() == nil {
+				continue
+			}
+			interrupt()
+			return nil, errors.Join(err, handshake.Err())
+		}
+		remote, err := decodePacketAck(response[:n])
+		if err != nil {
+			interrupt()
+			return nil, err
+		}
+		watcher.Stop()
+		if err := handshake.Err(); err != nil {
+			interrupt()
+			return nil, err
+		}
+		if err := packet.SetDeadline(time.Time{}); err != nil {
+			interrupt()
+			return nil, err
+		}
+		return remote, nil
 	}
-	remote, err := decodePacketAck(response[:n])
-	if err != nil {
-		interrupt()
-		return nil, err
-	}
-	watcher.Stop()
-	if err := handshake.Err(); err != nil {
-		interrupt()
-		return nil, err
-	}
-	if err := packet.SetDeadline(time.Time{}); err != nil {
-		interrupt()
-		return nil, err
-	}
-	return remote, nil
 }
 
 func encodePacketOpen(target Destination) []byte {
@@ -239,6 +263,10 @@ func encodePacketAck(code ackCode, remote net.Addr) ([]byte, error) {
 	frame = append(frame, ip...)
 	return frame, nil
 }
+func isPacketAck(frame []byte) bool {
+	return len(frame) >= 4 && string(frame[:4]) == "XTPA"
+}
+
 func decodePacketAck(frame []byte) (*net.UDPAddr, error) {
 	if len(frame) < 6 || string(frame[:4]) != "XTPA" || frame[4] != packetVersion {
 		return nil, ErrPacketProtocol
@@ -271,18 +299,16 @@ func decodePacketAck(frame []byte) (*net.UDPAddr, error) {
 }
 
 type trackedPacket struct {
-	packet      rendr.PacketConn
-	remote      *net.UDPAddr
-	owner       *Runtime
-	guard       *trackedConn
-	ctx         context.Context
-	cancel      context.CancelFunc
-	stopRuntime func() bool
-	release     func()
-	readMu      sync.Mutex
-	once        sync.Once
-	done        chan struct{}
-	closeErr    error
+	packet   *rendr.PacketConn
+	remote   *net.UDPAddr
+	owner    *Runtime
+	guard    *trackedConn
+	flow     *flowDial
+	release  func()
+	readMu   sync.Mutex
+	once     sync.Once
+	done     chan struct{}
+	closeErr error
 }
 
 func (c *trackedPacket) revokeApplicationIO() { c.guard.revokeApplicationIO() }
@@ -293,20 +319,26 @@ func (c *trackedPacket) ReadFrom(payload []byte) (int, net.Addr, error) {
 	defer c.guard.finishApplicationIO()
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	buffer := make([]byte, MaxPacketPayload+1)
-	n, _, err := c.packet.ReadFrom(buffer)
-	if err != nil {
-		return 0, nil, err
+	buffer := make([]byte, MaxPacketPayload+packetHeader)
+	for {
+		n, _, err := c.packet.ReadFrom(buffer)
+		if err != nil {
+			return 0, nil, err
+		}
+		if isPacketAck(buffer[:n]) {
+			// A late copy answering a retransmitted OPEN.
+			continue
+		}
+		if n < packetHeader || buffer[0] != packetData {
+			return 0, nil, ErrPacketProtocol
+		}
+		remote := &net.UDPAddr{IP: append(net.IP(nil), c.remote.IP...), Port: c.remote.Port}
+		count := copy(payload, buffer[packetHeader:n])
+		if count != n-packetHeader {
+			return count, remote, io.ErrShortBuffer
+		}
+		return count, remote, nil
 	}
-	if n < 1 || buffer[0] != packetData {
-		return 0, nil, ErrPacketProtocol
-	}
-	remote := &net.UDPAddr{IP: append(net.IP(nil), c.remote.IP...), Port: c.remote.Port}
-	count := copy(payload, buffer[1:n])
-	if count != n-1 {
-		return count, remote, io.ErrShortBuffer
-	}
-	return count, remote, nil
 }
 func (c *trackedPacket) WriteTo(payload []byte, address net.Addr) (int, error) {
 	if len(payload) > MaxPacketPayload {
@@ -319,9 +351,9 @@ func (c *trackedPacket) WriteTo(payload []byte, address net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	}
 	defer c.guard.finishApplicationIO()
-	frame := make([]byte, len(payload)+1)
+	frame := make([]byte, len(payload)+packetHeader)
 	frame[0] = packetData
-	copy(frame[1:], payload)
+	copy(frame[packetHeader:], payload)
 	n, err := c.packet.WriteTo(frame, nil)
 	if n == len(frame) {
 		return len(payload), err
@@ -331,17 +363,27 @@ func (c *trackedPacket) WriteTo(payload []byte, address net.Addr) (int, error) {
 	}
 	return 0, err
 }
+
+// Close ends the packet session: Rendr sends what is queued (younger than
+// Packet.MaxAge) and signals the end; the flow's carriers are released once
+// Rendr ended the session or its authority ended.
 func (c *trackedPacket) Close() error {
-	c.revokeApplicationIO()
+	c.guard.stopApplicationIO(false)
 	c.once.Do(func() {
-		c.cancel()
-		c.stopRuntime()
 		c.closeErr = closeRendrConnection(c.packet, c.owner)
 		if c.guard.applicationDone != nil {
 			<-c.guard.applicationDone
 		}
-		c.release()
-		close(c.done)
+		end := func() {
+			awaitSessionEnd(c.packet, c.flow.authority)
+			c.release()
+			close(c.done)
+		}
+		if sessionEnded(c.packet) {
+			end()
+		} else {
+			c.owner.scheduleSessionTask(end)
+		}
 	})
 	return c.closeErr
 }
@@ -350,59 +392,25 @@ func (c *trackedPacket) SetDeadline(t time.Time) error      { return c.packet.Se
 func (c *trackedPacket) SetReadDeadline(t time.Time) error  { return c.packet.SetReadDeadline(t) }
 func (c *trackedPacket) SetWriteDeadline(t time.Time) error { return c.packet.SetWriteDeadline(t) }
 
-func (r *Runtime) acceptPacketLoop() {
-	defer r.wg.Done()
-	for {
-		select {
-		case r.acceptedSlots <- struct{}{}:
-		case <-r.ctx.Done():
-			return
-		}
-		packet, err := r.listener.AcceptPacket(r.ctx)
-		if err != nil {
-			<-r.acceptedSlots
-			if r.ctx.Err() == nil {
-				r.recordError(runtimeErrorCarrier)
-				r.acceptFailed.Store(true)
-			}
-			return
-		}
-		r.dialMu.RLock()
-		dialer := r.packetEgressDialer
-		r.dialMu.RUnlock()
-		claim, claimErr := r.consumeCarrierClaim(packet)
-		if dialer == nil || claimErr != nil {
-			r.retireUnadmittedAccepted(packet)
-			<-r.acceptedSlots
-			r.recordError(runtimeErrorProtocol)
-			continue
-		}
-		if err := r.adoptAcceptedClaim(claim); err != nil {
-			r.retireUnadmittedAccepted(packet)
-			<-r.acceptedSlots
-			continue
-		}
-		go func() {
-			defer finishSecureFlow(claim)
-			defer r.wg.Done()
-			defer func() { <-r.acceptedSlots }()
-			defer r.finishSession(&r.activeAccepted)
-			if err := r.servePacket(packet, claim, dialer); err != nil && r.ctx.Err() == nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {
-				r.recordError(categoryOf(err))
-			}
-		}()
-	}
+// acceptedPacket is the part of a passive *rendr.PacketConn X-Tier serves.
+type acceptedPacket interface {
+	net.PacketConn
+	ID() rendr.SessionID
+	PeerInstance() rendr.InstanceID
 }
 
-func (r *Runtime) servePacket(packet rendr.PacketConn, origin OriginClaim, dialer PacketEgressDialer) error {
+func (r *Runtime) servePacket(packet acceptedPacket, origin OriginClaim, dialer PacketEgressDialer) error {
 	forget := r.observe("accepted", packet)
 	defer forget()
 	flowCtx, releaseFlow := r.acceptedFlowContext(origin)
 	defer releaseFlow()
+	retirement := &sessionRetirement{owner: r, conn: packet, origin: origin}
 	defer func() {
-		closed := r.scheduleJoinedTask(func() { _ = closeRendrConnection(packet, r) })
+		// A packet session has no reset: its Close signals the end after the
+		// queued datagrams, and the receipt joins Rendr's release of it.
+		retirement.retire(false)
 		if origin.secure != nil {
-			<-closed
+			<-retirement.done
 		}
 	}()
 	ctx, cancel := context.WithTimeout(flowCtx, r.handshakeTimeout)
@@ -425,7 +433,8 @@ func (r *Runtime) servePacket(packet rendr.PacketConn, origin OriginClaim, diale
 	if err != nil {
 		return categorized(runtimeErrorProtocol, err)
 	}
-	request := EgressRequest{Claim: FlowClaim{Origin: origin, FlowID: packet.FlowID(), PeerInstanceID: PeerInstanceID(packet.Status().Peer.InstanceID)}, Destination: target}
+	open := append([]byte(nil), frame[:n]...)
+	request := EgressRequest{Claim: FlowClaim{Origin: origin, FlowID: [16]byte(packet.ID()), PeerInstanceID: PeerInstanceID(packet.PeerInstance())}, Destination: target}
 	if err := request.Validate(); err != nil {
 		return categorized(runtimeErrorProtocol, err)
 	}
@@ -461,13 +470,19 @@ func (r *Runtime) servePacket(packet rendr.PacketConn, origin OriginClaim, diale
 	if err := endpoint.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
-	return categorized(runtimeErrorStream, pumpPacketSessionContext(flowCtx, r, packet, endpoint, PacketIdleTimeout))
+	return categorized(runtimeErrorStream, pumpPacketSessionContext(flowCtx, r, packet, endpoint, PacketIdleTimeout, packetReplay{open: open, ack: ack}))
 }
 
-func pumpPacketSession(owner *Runtime, packet rendr.PacketConn, endpoint PacketEndpoint, idleTimeout time.Duration) error {
-	return pumpPacketSessionContext(owner.ctx, owner, packet, endpoint, idleTimeout)
+// packetReplay lets the terminal answer a retransmitted copy of the exact
+// OPEN it accepted with the same acknowledgement.
+type packetReplay struct {
+	open, ack []byte
 }
-func pumpPacketSessionContext(parent context.Context, owner *Runtime, packet rendr.PacketConn, endpoint PacketEndpoint, idleTimeout time.Duration) error {
+
+func pumpPacketSession(owner *Runtime, packet net.PacketConn, endpoint PacketEndpoint, idleTimeout time.Duration) error {
+	return pumpPacketSessionContext(owner.ctx, owner, packet, endpoint, idleTimeout, packetReplay{})
+}
+func pumpPacketSessionContext(parent context.Context, owner *Runtime, packet net.PacketConn, endpoint PacketEndpoint, idleTimeout time.Duration, replay packetReplay) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	watcher := watchConnectionCancellation(ctx, owner.ctx, func() { owner.schedulePacketInterrupt(packet); _ = endpoint.Close() })
@@ -500,6 +515,13 @@ func pumpPacketSessionContext(parent context.Context, owner *Runtime, packet ren
 			if err != nil {
 				completed <- err
 				return
+			}
+			if replay.open != nil && bytes.Equal(buffer[:n], replay.open) {
+				if err := writePacketFrame(packet, replay.ack); err != nil {
+					completed <- err
+					return
+				}
+				continue
 			}
 			if n < 1 || buffer[0] != packetData {
 				completed <- ErrPacketProtocol

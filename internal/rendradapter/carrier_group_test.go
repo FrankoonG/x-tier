@@ -31,9 +31,8 @@ func TestCarrierGroupsUseRealVerifiedRuntimeAndPreservePayload(t *testing.T) {
 				binding.Name = []string{"primary", "secondary"}[index]
 				group.Children = append(group.Children, binding)
 			}
-			if strategy == "peak" {
-				group.PeakTargets = []string{"secondary"}
-			}
+			// A peak group without peak targets compiles to a selector, as
+			// in Rendr v1; peak targets fail closed (see below).
 			conn, err := origin.DialWithCarrier(ctx, "verified-group", destinationFromAddr(t, echo.Addr().String()), group)
 			if err != nil {
 				t.Fatal(err)
