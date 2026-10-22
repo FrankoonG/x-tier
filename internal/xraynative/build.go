@@ -28,6 +28,20 @@ type Config struct {
 	// Loaded and validated by the parent's managed certificate inventory.
 	// Never accepted as raw JSON or returned by this package as metadata.
 	TLSCertificate, TLSPrivateKey []byte
+	// Node marks a node or both listener, one that carries (or will carry)
+	// node accounts derived from realm keys. Its build applies the node
+	// listener rules of nodeSettings and nodeStream: node protocols only, no
+	// fallbacks, TLS 1.3 or REALITY, no PROXY protocol, no key logs.
+	Node bool
+	// NodePlaintext is the caller's verdict that Listen is an isolated test
+	// endpoint (configstore.ValidateIsolatedPlaintextEndpoint). Only then may
+	// a node listener run without TLS or REALITY.
+	NodePlaintext bool
+	// NodeAccounts are node account entries (from
+	// xraycarrierprofile.NodeAccountSettings) placed beside the user accounts
+	// already in Settings. They hold credentials: the caller clears them after
+	// Build and never logs them. They require Node.
+	NodeAccounts []json.RawMessage
 }
 
 // Validate checks shapes and calls the real upstream builders, but never
@@ -72,6 +86,23 @@ func build(config Config, shapeOnly bool) (result *core.InboundHandlerConfig, er
 	settings, err := strictBlock(config.Settings, typ, "settings", config.Protocol)
 	if err != nil {
 		return nil, err
+	}
+	if config.Node {
+		merged, err := nodeSettings(config.Protocol, settings, config.NodeAccounts)
+		if err != nil {
+			return nil, err
+		}
+		clear(settings)
+		settings, err = strictBlock(merged, typ, "settings", config.Protocol)
+		clear(merged)
+		if err != nil {
+			return nil, err
+		}
+		// The block now holds node credentials; wipe it once Xray has built
+		// its own copy.
+		defer clear(settings)
+	} else if len(config.NodeAccounts) != 0 {
+		return nil, invalid("settings", "node accounts need a node listener")
 	}
 	if config.Protocol == "socks" || config.Protocol == "mixed" {
 		var socks conf.SocksServerConfig
@@ -156,6 +187,11 @@ func build(config Config, shapeOnly bool) (result *core.InboundHandlerConfig, er
 			inbound.StreamSetting.TLSSettings = &conf.TLSConfig{}
 		}
 		inbound.StreamSetting.TLSSettings.Certs = []*conf.TLSCertConfig{{CertStr: strings.Split(string(config.TLSCertificate), "\n"), KeyStr: strings.Split(string(config.TLSPrivateKey), "\n"), Usage: "encipherment", OneTimeLoading: true}}
+	}
+	if config.Node {
+		if err := nodeStream(config.Protocol, inbound.StreamSetting, config.NodePlaintext); err != nil {
+			return nil, err
+		}
 	}
 	if inbound.StreamSetting.Security == "tls" {
 		if !shapeOnly && (len(config.TLSCertificate) == 0 || len(config.TLSPrivateKey) == 0) {
