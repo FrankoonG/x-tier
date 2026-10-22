@@ -11,21 +11,22 @@
     --_font: var(--stratum-text-sm);
 
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--stratum-space-4);
     min-width: 0;
     font-size: var(--_font);
     line-height: var(--stratum-leading-snug);
     color: var(--stratum-text);
+    /* The root is the label, so the whole row toggles; the cursor says so. */
+    cursor: pointer;
   }
 
-  /* A description turns the row into a block: the control then aligns to the
-   * first text line rather than to the vertical centre of two lines. */
-  .stratum-checkbox[data-block] {
-    align-items: flex-start;
-  }
-  .stratum-checkbox[data-block] .stratum-checkbox__control {
-    margin-block-start: var(--stratum-space-px);
+  /* With text beside it the control is exactly one text line tall and centres
+   * the box inside that line. Centring the box against the row instead let it
+   * drift to the middle of a label that wraps, away from the words it belongs
+   * to; aligning only when a description was present missed that case. */
+  .stratum-checkbox[data-has-text] .stratum-checkbox__control {
+    height: max(var(--_box), calc(var(--_font) * var(--stratum-leading-snug)));
   }
 
   /* -- Size ---------------------------------------------------------------- */
@@ -70,8 +71,8 @@
     /* Belt and braces: pure decoration must never be a hit target. */
     pointer-events: none;
     place-items: center;
-    width: 100%;
-    height: 100%;
+    width: var(--_box);
+    height: var(--_box);
     color: var(--_mark);
     background: var(--_bg);
     border: var(--_border-width) solid var(--_border);
@@ -156,6 +157,7 @@
     --_border: var(--stratum-text-disabled);
     --_mark: var(--stratum-surface);
   }
+  .stratum-checkbox[data-disabled],
   .stratum-checkbox[data-disabled] .stratum-checkbox__input,
   .stratum-checkbox[data-disabled] .stratum-checkbox__label {
     cursor: not-allowed;

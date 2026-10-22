@@ -10,6 +10,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import { useFieldControl } from '../Field/Field';
 import './SegmentedControl.css';
 
 export type SegmentedControlSize = 'sm' | 'md' | 'lg';
@@ -69,6 +70,15 @@ function cssVars(vars: Record<string, string | number>): CSSProperties {
  * `role="radiogroup"` with `role="radio"` segments: one tab stop, arrow keys
  * move focus and selection together and wrap, `Home`/`End` jump to the ends,
  * and disabled segments are skipped rather than focused-and-ignored.
+ *
+ * INSIDE A FIELD
+ * --------------
+ * A `<label for>` cannot name a `role="radiogroup"` div, so in a single-control
+ * Field the group references the Field's label through `aria-labelledby` when
+ * it has no name of its own, and always takes the Field's description and
+ * error through `aria-describedby`. Without this the Field's help text was
+ * never announced for the control it describes. In a Field's `group` mode the
+ * Field's own `role="group"` already carries both, so neither is repeated.
  */
 export const SegmentedControl = forwardRef<HTMLDivElement, SegmentedControlProps>(
   function SegmentedControl(props, ref) {
@@ -81,12 +91,18 @@ export const SegmentedControl = forwardRef<HTMLDivElement, SegmentedControlProps
       size = 'md',
       fullWidth = false,
       disabled = false,
-      label = strings.label,
+      label: labelProp,
       className,
       style,
       onKeyDown,
       ...rest
     } = props;
+    const field = useFieldControl();
+    const fieldLabelId = field.id !== undefined ? field.labelId : undefined;
+    const ownLabelledBy = rest['aria-labelledby'];
+    const namedByField =
+      rest['aria-label'] == null && ownLabelledBy == null && labelProp == null && fieldLabelId != null;
+    const label = labelProp ?? strings.label;
     const generatedId = useId();
     const [selected, setSelected] = useControllableState<string | null>({
       value,
@@ -192,7 +208,13 @@ export const SegmentedControl = forwardRef<HTMLDivElement, SegmentedControlProps
           ...cssVars({ '--_count': items.length, '--_index': Math.max(activeIndex, 0) }),
           ...style,
         }}
-        aria-label={rest['aria-label'] ?? (rest['aria-labelledby'] ? undefined : label)}
+        aria-label={
+          rest['aria-label'] ?? (ownLabelledBy || namedByField ? undefined : label)
+        }
+        aria-labelledby={ownLabelledBy ?? (namedByField ? fieldLabelId : undefined)}
+        aria-describedby={clsx(field.describedBy, rest['aria-describedby']) || undefined}
+        aria-required={rest['aria-required'] ?? (field.required || undefined)}
+        aria-invalid={rest['aria-invalid'] ?? (field.invalid || undefined)}
         aria-disabled={rest['aria-disabled'] ?? (disabled || undefined)}
         aria-orientation="horizontal"
         onKeyDown={handleKeyDown}

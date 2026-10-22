@@ -65,19 +65,25 @@
     --_font: var(--stratum-text-sm);
 
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--stratum-space-4);
     min-width: 0;
     font-size: var(--_font);
     line-height: var(--stratum-leading-snug);
     color: var(--stratum-text);
+    /* The root is the label, so the whole row selects; the cursor says so. */
+    cursor: pointer;
   }
 
-  .stratum-radio[data-block] {
-    align-items: flex-start;
-  }
-  .stratum-radio[data-block] .stratum-radio__control {
-    margin-block-start: var(--stratum-space-px);
+  /* With text beside it the dial is centred on the FIRST text line. Centring
+   * it against the row let it drift to the middle of a label that wraps, away
+   * from the words it belongs to; aligning only when a description was present
+   * missed that case. */
+  .stratum-radio[data-has-text] .stratum-radio__control {
+    margin-block-start: max(
+      0px,
+      calc((var(--_font) * var(--stratum-leading-snug) - var(--_box)) / 2)
+    );
   }
 
   /* -- Size ---------------------------------------------------------------- */
@@ -188,6 +194,7 @@
     --_border: var(--stratum-text-disabled);
     --_mark: var(--stratum-surface);
   }
+  .stratum-radio[data-disabled],
   .stratum-radio[data-disabled] .stratum-radio__input,
   .stratum-radio[data-disabled] .stratum-radio__label {
     cursor: not-allowed;

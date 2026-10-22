@@ -75,15 +75,23 @@
     min-width: 0;
   }
 
+  /* Block, not flex. As a flex container the label text becomes one item and
+   * the marker another, so a label that wraps puts the asterisk (or the
+   * optional qualifier) beside the whole paragraph at the end of its FIRST
+   * line, where it reads as part of a different word. Inline flow puts it after
+   * the last word, which is where the eye looks for it. */
   .stratum-field__label {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--stratum-space-2);
+    display: block;
     min-width: 0;
     font-size: var(--_label-fs);
     font-weight: var(--stratum-weight-medium);
     line-height: var(--stratum-leading-snug);
     color: var(--stratum-text);
+  }
+
+  .stratum-field__marker,
+  .stratum-field__optional {
+    margin-inline-start: var(--stratum-space-2);
   }
 
   .stratum-field__marker {
