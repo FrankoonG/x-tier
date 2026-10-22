@@ -267,7 +267,6 @@ export function VPN() {
           <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => bulk('disable')}>{t('net.disable')}</Button>
           <Button size="sm" variant="danger-subtle" disabled={!current || !bulkTargets('delete').length} onClick={() => bulk('delete')}>{t('vpn.delete')}</Button>
         </SelectionActions>
-        <Button variant="default" size="sm" disabled={!usersCurrent || !userList.length} onClick={() => openCredential('', 'l2tp', false)}>{t('vpn.setCredential')}</Button>
         <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('vpn.addService')}</Button>
       </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
