@@ -1,6 +1,6 @@
 @layer stratum.components {
   .stratum-console {
-    --_rail: var(--stratum-console-rail-width, 3.75rem);
+    --_rail: var(--stratum-console-rail-width, 3.25rem);
     --_panel: var(--stratum-console-panel-width, 16.5rem);
     --_edge: var(--_rail);
 
@@ -21,10 +21,19 @@
     min-block-size: 0;
     border-inline-end: 1px solid var(--stratum-border);
   }
-  /* The rail is the primary navigation, not a dense list: larger targets and
-   * icons than a collapsed sidebar elsewhere. */
+  /* The rail is the primary navigation: square targets centred in a narrow
+   * column, so the highlight frames the icon instead of spanning the rail. */
+  .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__scroll {
+    padding-inline: 0;
+  }
+  .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__list {
+    align-items: center;
+    gap: var(--stratum-space-3);
+  }
   .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__item {
-    min-height: 2.5rem;
+    width: 2.25rem;
+    min-height: 2.25rem;
+    padding: 0;
   }
   .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__icon {
     width: 1.25rem;
@@ -33,9 +42,6 @@
   /* The brand sits level with the content bar. */
   .stratum-console__rail .stratum-sidebar__header {
     min-height: 3.25rem;
-  }
-  .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__list {
-    gap: var(--stratum-space-3);
   }
 
   .stratum-console__panel {
@@ -156,6 +162,11 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--stratum-space-4);
+  }
+  /* Frameless actions in the panel line their label up with the text around
+   * them; the hover fill reaches past it into the gutter instead. */
+  .stratum-console-section .stratum-button[data-variant='ghost']:not([data-icon-only]) {
+    margin-inline: calc(-1 * var(--_px));
   }
   .stratum-console-section__title {
     margin: 0;

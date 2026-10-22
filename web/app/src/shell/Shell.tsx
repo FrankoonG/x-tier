@@ -4,11 +4,10 @@
  * page on screen fills the rest of the panel through <ConsolePanel>. */
 import { useState, type ReactNode } from 'react';
 import {
-  Breadcrumb, Button, ConsoleLayout, ConsolePanelSection, Flag, IconMoon, IconRefresh, IconSignOut, IconSun, IconSystem,
-  Mark, Menu, MenuRadioGroup, MenuRadioItem, SearchInput, Sidebar, StatusDot, Tooltip, useTheme,
+  Breadcrumb, Button, ConsoleLayout, ConsolePanelSection, Flag, IconMoon, IconSignOut, IconSun, IconSystem,
+  Mark, Menu, MenuRadioGroup, MenuRadioItem, SearchInput, Sidebar, Tooltip, useTheme,
 } from '@stratum/ui';
 import type { FlagCode, SidebarSection } from '@stratum/ui';
-import { useControl } from '../state/store';
 import { LOCALES, useT, type Locale } from '../i18n';
 import { PanelSlotContext } from './panelSlot';
 import { useRailPages } from './rail';
@@ -66,8 +65,7 @@ function ThemeMenu() {
 }
 
 export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, children }: ShellProps) {
-  const { t, stateWord } = useT();
-  const { daemon, daemonError, refresh } = useControl();
+  const { t } = useT();
   const pages = useRailPages();
   const page = pages.find((item) => item.screens.includes(screen)) ?? pages[0]!;
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -114,11 +112,7 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
       contentLabel={t('shell.content')}
       rail={
         <Sidebar collapsed label={t('shell.sections')} header={<Mark size={22} />} sections={railSections} activeKey={page.key}
-          onSelect={(key) => { const target = pages.find((item) => item.key === key)!; go(target.screens[0]!, target.view ?? null); }}
-          footer={<StatusDot
-            status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
-            label={t('shell.daemonLabel', { state: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread') })}
-            size="sm" />} />
+          onSelect={(key) => { const target = pages.find((item) => item.key === key)!; go(target.screens[0]!, target.view ?? null); }} />
       }
       panel={
         <>
@@ -138,7 +132,6 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
         <>
           <Breadcrumb items={crumbs} className="xtier-bar-path" />
           <div className="xtier-bar-actions">
-            <IconAction label={t('shell.refresh')} icon={<IconRefresh />} onClick={() => void refresh()} />
             <LanguageMenu />
             <ThemeMenu />
             <IconAction label={t('shell.signOut')} icon={<IconSignOut />} onClick={onSignOut} />
