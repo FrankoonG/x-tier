@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/cli"
+	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
@@ -222,6 +223,9 @@ func start(ctx context.Context, addr, configPath, ownershipKey string, store *st
 			}
 			if runtime, ok := statusProvider.(cli.RouteRuntime); ok {
 				ctx = cli.WithRouteRuntime(ctx, runtime)
+			}
+			if runtime, ok := statusProvider.(configops.RealmRuntime); ok {
+				ctx = cli.WithRealmRuntime(ctx, runtime)
 			}
 			if store != nil {
 				return cli.RunOwnedDaemonStoreContext(ctx, args, ownershipKey, store, stdout, stderr)
