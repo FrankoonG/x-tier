@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
@@ -21,6 +23,8 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	featureoutbound "github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/transport"
+
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 var (
@@ -34,6 +38,20 @@ var (
 	ErrNilConnection        = errors.New("xraybridge: callback returned a nil connection")
 	ErrInvalidRouteKind     = errors.New("xraybridge: invalid route kind")
 	ErrHalfCloseUnsupported = errors.New("xraybridge: directional half-close is unsupported")
+
+	// ErrUnknownPrincipal: the authenticated account of a node inbound is
+	// not in the current principal table (a removed or expired account).
+	ErrUnknownPrincipal = errors.New("xraybridge: account is not a current principal")
+	// ErrServiceRefused: the principal's class may not use the requested
+	// service, such as grant asking for control or stale asking for carrier.
+	ErrServiceRefused = errors.New("xraybridge: principal may not use the requested service")
+	// ErrTargetRefused: a node principal asked for a target that is not a
+	// reserved service. Protocol nesting (13 §6) does not exist before M4.
+	ErrTargetRefused = errors.New("xraybridge: node accounts may only request reserved targets")
+	// ErrReservedTarget: a user account asked for a reserved target.
+	ErrReservedTarget = errors.New("xraybridge: reserved target requested by a user account")
+	// ErrAdmissionLimit: a carrier or realm-channel limit is reached.
+	ErrAdmissionLimit = errors.New("xraybridge: admission limit reached")
 )
 
 // RouteKind selects what an authenticated Xray inbound may do.
@@ -47,8 +65,7 @@ const (
 	// RouteNode marks a node or both inbound (12 §10.1). The authenticated
 	// handle is resolved to a realm.Principal first: user principals take
 	// the user egress path, node principals are dispatched by request target
-	// to the reserved services below. New rejects it until that dispatch
-	// exists, so the kind fails closed.
+	// to the reserved services below and refused anything else.
 	RouteNode
 )
 
@@ -73,6 +90,14 @@ const (
 	TransitTarget = "transit.xtier.invalid:1"
 )
 
+// Service labels: the first label of a reserved target host.
+const (
+	ServiceCarrier = "carrier"
+	ServiceControl = "control"
+	ServiceSync    = "sync"
+	ServiceTransit = "transit"
+)
+
 // UserRequest is the authenticated request passed to the user egress.
 type UserRequest struct {
 	InboundTag string
@@ -80,12 +105,37 @@ type UserRequest struct {
 	Target     xnet.Destination
 }
 
-// CarrierRequest identifies the VLESS account authenticated by Xray. The
-// caller must authorize it against the currently applied peer configuration
-// before handing the stream to its carrier runtime.
+// CarrierRequest identifies the node account Xray authenticated for a stream
+// that named CarrierTarget. The caller must resolve it against its current
+// principal table, and admit only a principal whose class may carry, before
+// handing the stream to its carrier runtime.
 type CarrierRequest struct {
 	InboundTag        string
 	AuthenticatedUser string
+	// Source is the address the inbound connection came from, the zero Addr
+	// when Xray reports none. It feeds per-source admission limits only and
+	// never authorises anything.
+	Source netip.Addr
+}
+
+// RealmRequest identifies a node account's stream that named a reserved
+// realm-channel target: control., sync., transit. or any other single
+// label under ReservedTargetSuffix, so a new service needs no change here.
+type RealmRequest struct {
+	InboundTag        string
+	AuthenticatedUser string
+	// Service is the label before ReservedTargetSuffix, lower case. It is
+	// never ServiceCarrier.
+	Service string
+	// Source is as in CarrierRequest.
+	Source netip.Addr
+}
+
+// RealmService serves the realm channel (12 §10.2). Like Carrier.Handoff,
+// ServeRealm must not return until it has finished using conn, and it must
+// resolve the principal and check its class before serving anything.
+type RealmService interface {
+	ServeRealm(ctx context.Context, request RealmRequest, conn net.Conn) error
 }
 
 // Carrier accepts an authenticated carrier stream. Handoff must not return
@@ -116,6 +166,13 @@ type Config struct {
 	// closed; arbitrary protocol credentials never imply a node principal.
 	ResolveRoute   func(string) (RouteKind, bool)
 	NativeDispatch func(context.Context, *transport.Link) error
+	// ResolvePrincipal looks the authenticated handle of a RouteNode inbound
+	// up in the current principal table. It only steers dispatch: user
+	// principals to the user egress, node principals by target. Carrier and
+	// Realm re-check the principal themselves.
+	ResolvePrincipal func(inboundTag, handle string) (realm.Principal, bool)
+	// Realm serves realm-channel targets of node principals.
+	Realm RealmService
 }
 
 // Handler is an Xray feature outbound handler. It is safe for concurrent use.
@@ -127,6 +184,11 @@ type Handler struct {
 	packetEgress   PacketEgress
 	resolveRoute   func(string) (RouteKind, bool)
 	nativeDispatch func(context.Context, *transport.Link) error
+	principals     func(inboundTag, handle string) (realm.Principal, bool)
+	realm          RealmService
+
+	rejectionsMu sync.Mutex
+	rejections   map[rejectionKey]uint64
 
 	mu        sync.Mutex
 	state     handlerState
@@ -166,6 +228,7 @@ func New(config Config) (*Handler, error) {
 	routes := make(map[string]RouteKind, len(config.Routes))
 	needsCarrier := false
 	needsUserEgress := false
+	needsNode := false
 	for tag, kind := range config.Routes {
 		if strings.TrimSpace(tag) == "" {
 			return nil, errors.New("xraybridge: inbound route tag is required")
@@ -175,6 +238,8 @@ func New(config Config) (*Handler, error) {
 			needsCarrier = true
 		case RouteUserEgress:
 			needsUserEgress = true
+		case RouteNode:
+			needsNode = true
 		default:
 			return nil, fmt.Errorf("%w for inbound %q: %d", ErrInvalidRouteKind, tag, kind)
 		}
@@ -186,6 +251,9 @@ func New(config Config) (*Handler, error) {
 	if needsUserEgress && config.UserEgress == nil {
 		return nil, errors.New("xraybridge: user egress callback is required")
 	}
+	if needsNode && (config.ResolvePrincipal == nil || config.Carrier == nil || config.Realm == nil || config.UserEgress == nil) {
+		return nil, errors.New("xraybridge: node routes require principal, carrier, realm and user egress callbacks")
+	}
 
 	return &Handler{
 		tag:            config.Tag,
@@ -195,6 +263,8 @@ func New(config Config) (*Handler, error) {
 		packetEgress:   config.PacketEgress,
 		resolveRoute:   config.ResolveRoute,
 		nativeDispatch: config.NativeDispatch,
+		principals:     config.ResolvePrincipal,
+		realm:          config.Realm,
 		active:         make(map[*activeDispatch]struct{}),
 		closeDone:      make(chan struct{}),
 	}, nil
@@ -293,6 +363,10 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 				h.reject(ctx, link, ErrNotRunning)
 				return
 			}
+			if target, ok := requestTarget(ctx); ok && reservedTarget(target) {
+				h.reject(ctx, link, ErrReservedTarget)
+				return
+			}
 			if err := h.nativeDispatch(ctx, link); err != nil {
 				h.reject(ctx, link, err)
 			}
@@ -300,9 +374,21 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 		}
 	}
 
-	route, request, err := h.requestFromContext(ctx)
+	route, request, source, err := h.requestFromContext(ctx)
 	if err != nil {
 		h.reject(ctx, link, err)
+		return
+	}
+	service := ""
+	if route == RouteNode {
+		route, service, err = h.dispatchNode(request)
+		if err != nil {
+			h.reject(ctx, link, refusal{cause: err})
+			return
+		}
+	}
+	if service == "" && reservedTarget(request.Target) {
+		h.reject(ctx, link, ErrReservedTarget)
 		return
 	}
 
@@ -325,8 +411,22 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 		switch route {
 		case RouteCarrier:
 			err = h.carrier.Handoff(dispatchCtx, CarrierRequest{
-				InboundTag: request.InboundTag, AuthenticatedUser: request.Username,
+				InboundTag: request.InboundTag, AuthenticatedUser: request.Username, Source: source,
 			}, linkConn)
+		case RouteNode:
+			if service == ServiceCarrier {
+				err = h.carrier.Handoff(dispatchCtx, CarrierRequest{
+					InboundTag: request.InboundTag, AuthenticatedUser: request.Username, Source: source,
+				}, linkConn)
+			} else {
+				err = h.realm.ServeRealm(dispatchCtx, RealmRequest{
+					InboundTag: request.InboundTag, AuthenticatedUser: request.Username,
+					Service: service, Source: source,
+				}, linkConn)
+			}
+			if err != nil {
+				err = refusal{cause: err}
+			}
 		case RouteUserEgress, RouteNativePeer:
 			err = h.dispatchUser(dispatchCtx, dispatch, linkConn, request)
 		default:
@@ -338,37 +438,117 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 	}
 }
 
-func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserRequest, error) {
+// dispatchNode decides what a RouteNode request becomes (12 §10.1-10.3). A
+// user principal on a both inbound takes the user egress (RouteNativePeer).
+// A node principal may only name a reserved service, over TCP; the service
+// owner checks its class. Anything else is refused: unknown accounts, UDP
+// (the carrier and the realm channel are streams; inner UDP is 13 §6.3),
+// and ordinary targets, which are protocol nesting (M4).
+func (h *Handler) dispatchNode(request UserRequest) (RouteKind, string, error) {
+	if h.principals == nil {
+		return 0, "", ErrUnknownPrincipal
+	}
+	principal, ok := h.principals(request.InboundTag, request.Username)
+	if !ok {
+		return 0, "", ErrUnknownPrincipal
+	}
+	if principal.Class == realm.ClassUser {
+		if request.Target.Network == xnet.Network_UDP && h.packetEgress == nil {
+			return 0, "", ErrUnsupportedUDP
+		}
+		return RouteNativePeer, "", nil
+	}
+	if request.Target.Network != xnet.Network_TCP {
+		return 0, "", ErrUnsupportedUDP
+	}
+	service, ok := reservedService(request.Target)
+	if !ok {
+		return 0, "", ErrTargetRefused
+	}
+	if service != ServiceCarrier && h.realm == nil {
+		return 0, "", ErrServiceRefused
+	}
+	return RouteNode, service, nil
+}
+
+// refusal hides why a node request was refused: the peer and anything
+// Xray reports to it see one fixed text, while errors.Is still finds the
+// cause for counting and tests (12 §10.3).
+type refusal struct{ cause error }
+
+func (refusal) Error() string   { return "xraybridge: request refused" }
+func (r refusal) Unwrap() error { return r.cause }
+
+// requestTarget returns the destination Xray resolved for this request.
+func requestTarget(ctx context.Context) (xnet.Destination, bool) {
+	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 || outbounds[len(outbounds)-1] == nil {
+		return xnet.Destination{}, false
+	}
+	target := outbounds[len(outbounds)-1].Target
+	return target, target.IsValid()
+}
+
+// reservedHost reports whether target names a host under the reserved
+// .xtier.invalid domain, compared case-insensitively and without a trailing
+// dot. Reserved hosts exist only for node principals.
+func reservedHost(target xnet.Destination) (string, bool) {
+	if target.Address == nil || !target.Address.Family().IsDomain() {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(target.Address.Domain(), "."))
+	if host == strings.TrimPrefix(ReservedTargetSuffix, ".") || strings.HasSuffix(host, ReservedTargetSuffix) {
+		return host, true
+	}
+	return "", false
+}
+
+func reservedTarget(target xnet.Destination) bool {
+	_, reserved := reservedHost(target)
+	return reserved
+}
+
+// reservedService returns the service label of a well-formed reserved
+// target: one label under ReservedTargetSuffix, on ReservedTargetPort.
+func reservedService(target xnet.Destination) (string, bool) {
+	host, reserved := reservedHost(target)
+	if !reserved || target.Port != ReservedTargetPort {
+		return "", false
+	}
+	label, ok := strings.CutSuffix(host, ReservedTargetSuffix)
+	if !ok || label == "" || strings.Contains(label, ".") {
+		return "", false
+	}
+	return label, true
+}
+
+func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserRequest, netip.Addr, error) {
 	inbound := session.InboundFromContext(ctx)
 	if inbound == nil {
-		return 0, UserRequest{}, ErrUnknownInbound
+		return 0, UserRequest{}, netip.Addr{}, ErrUnknownInbound
 	}
 	route, ok := h.route(inbound.Tag)
 	if !ok {
-		return 0, UserRequest{}, fmt.Errorf("%w: %q", ErrUnknownInbound, inbound.Tag)
+		return 0, UserRequest{}, netip.Addr{}, fmt.Errorf("%w: %q", ErrUnknownInbound, inbound.Tag)
 	}
 	if route != RouteNativePeer && (inbound.User == nil || strings.TrimSpace(inbound.User.Email) == "") {
-		return 0, UserRequest{}, ErrUnauthenticated
+		return 0, UserRequest{}, netip.Addr{}, ErrUnauthenticated
 	}
 
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 || outbounds[len(outbounds)-1] == nil {
-		return 0, UserRequest{}, ErrInvalidTarget
+	target, ok := requestTarget(ctx)
+	if !ok {
+		return 0, UserRequest{}, netip.Addr{}, ErrInvalidTarget
 	}
-	target := outbounds[len(outbounds)-1].Target
-	if !target.IsValid() {
-		return 0, UserRequest{}, ErrInvalidTarget
-	}
-	if target.Network == xnet.Network_UDP {
-		// RouteNode refuses UDP wholesale only until WP2.5 resolves the
-		// principal first: then user principals on a both inbound keep the
-		// packet egress, and node principals stay TCP-only (12 §10.3).
-		if route == RouteCarrier || route == RouteNode || h.packetEgress == nil {
-			return 0, UserRequest{}, ErrUnsupportedUDP
+	// A RouteNode request is decided once its principal is known: a user
+	// principal on a both inbound keeps the packet egress, a node
+	// principal is TCP-only (12 §10.3).
+	if target.Network == xnet.Network_UDP && route != RouteNode {
+		if route == RouteCarrier || h.packetEgress == nil {
+			return 0, UserRequest{}, netip.Addr{}, ErrUnsupportedUDP
 		}
 	}
 	if target.Network != xnet.Network_TCP && target.Network != xnet.Network_UDP {
-		return 0, UserRequest{}, fmt.Errorf("%w: network %s", ErrInvalidTarget, target.Network)
+		return 0, UserRequest{}, netip.Addr{}, fmt.Errorf("%w: network %s", ErrInvalidTarget, target.Network)
 	}
 
 	username := ""
@@ -379,7 +559,19 @@ func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserReques
 		InboundTag: inbound.Tag,
 		Username:   username,
 		Target:     target,
-	}, nil
+	}, sourceAddr(inbound.Source), nil
+}
+
+// sourceAddr is the IP the inbound connection came from, or the zero Addr.
+func sourceAddr(source xnet.Destination) netip.Addr {
+	if !source.IsValid() || source.Address == nil || !source.Address.Family().IsIP() {
+		return netip.Addr{}
+	}
+	address, ok := netip.AddrFromSlice(source.Address.IP())
+	if !ok {
+		return netip.Addr{}
+	}
+	return address.Unmap()
 }
 
 func (h *Handler) route(tag string) (RouteKind, bool) {
@@ -443,8 +635,83 @@ func (h *Handler) dispatchUser(ctx context.Context, dispatch *activeDispatch, li
 }
 
 func (h *Handler) reject(ctx context.Context, link *transport.Link, err error) {
+	h.countRejection(ctx, err)
 	session.SubmitOutboundErrorToOriginator(ctx, err)
 	interruptLink(link)
+}
+
+// Rejection counts the requests refused on one inbound for one reason
+// (12 §10.3). Reasons are fixed words; nothing from the request is kept.
+type Rejection struct {
+	InboundTag string
+	Reason     string
+	Count      uint64
+}
+
+type rejectionKey struct{ tag, reason string }
+
+// maxRejectionKeys bounds the counter table; inbound tags come from the
+// applied configuration, so it is only a backstop.
+const maxRejectionKeys = 1024
+
+var rejectionReasons = []struct {
+	err    error
+	reason string
+}{
+	{ErrUnknownPrincipal, "unknown_principal"},
+	{ErrServiceRefused, "service_refused"},
+	{ErrTargetRefused, "target_refused"},
+	{ErrReservedTarget, "reserved_target"},
+	{ErrUnsupportedUDP, "udp_unsupported"},
+	{ErrAdmissionLimit, "admission_limit"},
+	{ErrUnauthenticated, "unauthenticated"},
+	{ErrUnknownInbound, "unknown_inbound"},
+	{ErrInvalidTarget, "invalid_target"},
+}
+
+func (h *Handler) countRejection(ctx context.Context, err error) {
+	reason := ""
+	for _, candidate := range rejectionReasons {
+		if errors.Is(err, candidate.err) {
+			reason = candidate.reason
+			break
+		}
+	}
+	if reason == "" {
+		return
+	}
+	tag := ""
+	if inbound := session.InboundFromContext(ctx); inbound != nil {
+		tag = inbound.Tag
+	}
+	key := rejectionKey{tag: tag, reason: reason}
+	h.rejectionsMu.Lock()
+	defer h.rejectionsMu.Unlock()
+	if h.rejections == nil {
+		h.rejections = make(map[rejectionKey]uint64)
+	}
+	if _, known := h.rejections[key]; !known && len(h.rejections) >= maxRejectionKeys {
+		key.tag = ""
+	}
+	h.rejections[key]++
+}
+
+// Rejections returns the refusal counters by inbound tag and reason,
+// sorted by tag then reason.
+func (h *Handler) Rejections() []Rejection {
+	h.rejectionsMu.Lock()
+	result := make([]Rejection, 0, len(h.rejections))
+	for key, count := range h.rejections {
+		result = append(result, Rejection{InboundTag: key.tag, Reason: key.reason, Count: count})
+	}
+	h.rejectionsMu.Unlock()
+	slices.SortFunc(result, func(a, b Rejection) int {
+		if c := strings.Compare(a.InboundTag, b.InboundTag); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Reason, b.Reason)
+	})
+	return result
 }
 
 func interruptLink(link *transport.Link) {

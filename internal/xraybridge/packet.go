@@ -86,6 +86,9 @@ func (h *Handler) dispatchPackets(parent context.Context, dispatch *activeDispat
 		if !target.IsValid() || target.Network != xnet.Network_UDP || target.Port == 0 {
 			return nil, ErrInvalidTarget
 		}
+		if reservedTarget(target) {
+			return nil, ErrReservedTarget
+		}
 		key := target.NetAddr()
 		sessionsMu.Lock()
 		packet := sessions[key]
