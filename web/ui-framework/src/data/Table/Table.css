@@ -180,6 +180,15 @@
     text-align: start;
   }
 
+  /* The last row's divider separates it from nothing. A table almost always
+   * sits flush inside something with its own edge — a `padding="none"` card,
+   * the `bordered` frame — and the divider then doubles that edge into a
+   * heavier line along the bottom only. The colour goes rather than the width,
+   * so the row keeps its height and a virtualiser's arithmetic still holds. */
+  .stratum-table__body > .stratum-table__row:last-child > .stratum-table__cell {
+    border-block-end-color: transparent;
+  }
+
   .stratum-table[data-bordered] .stratum-table__cell:not(:last-child),
   .stratum-table[data-bordered] .stratum-table__header-cell:not(:last-child) {
     border-inline-end: 1px solid var(--stratum-divider);

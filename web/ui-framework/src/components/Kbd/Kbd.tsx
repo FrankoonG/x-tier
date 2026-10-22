@@ -1,5 +1,6 @@
 import { Fragment, forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { splitKeys } from './kbdKeys';
 import './Kbd.css';
 
 export type KbdSize = 'sm' | 'md';
@@ -64,13 +65,9 @@ function resolveKeys(
   if (keys && keys.length > 0) return keys;
 
   if (typeof children === 'string') {
-    // A combo that is only separators — "+" on its own, or "++" — must not
-    // vanish. Falling back to the raw string keeps it renderable.
-    const split = children
-      .split(separator)
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0);
-    return split.length > 0 ? split : [children];
+    const split = splitKeys(children, separator);
+    // Whitespace alone still renders as typed rather than as nothing.
+    return split.length > 0 ? split : children ? [children] : [];
   }
 
   if (typeof children === 'number') return [String(children)];

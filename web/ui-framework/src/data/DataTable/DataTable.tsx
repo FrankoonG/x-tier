@@ -31,6 +31,7 @@ import type {
   TableDensity,
   TableSelection,
 } from '../Table/Table';
+import { compareSortValues, toSortValue, type SortableValue } from './sortValues';
 import '../Table/Table.css';
 import './DataTable.css';
 
@@ -645,9 +646,15 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
               'Sorting compares `value(row)`, so the column stays unsorted.',
           );
         }
+        const read = column.value;
         return {
           id: column.key,
-          accessorFn: column.value ?? (() => undefined),
+          // Every flavour of "nothing observed" becomes `undefined`, which
+          // `sortUndefined: 'last'` then keeps below the real values whichever
+          // way the column is sorted. See sortValues.ts.
+          accessorFn: read ? (row: T) => toSortValue(read(row)) : () => undefined,
+          sortFn: sortPresentValues,
+          sortUndefined: 'last',
           header: column.headerLabel ?? column.key,
           enableSorting: sortable,
           enableHiding: column.hideable !== false,
@@ -1197,13 +1204,23 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
               {table.getAllLeafColumns().map((column) => {
                 const definition = columnByKey.get(column.id);
                 if (!column.getCanHide()) return null;
+                const isVisible = column.getIsVisible();
+                // The last column showing stays. Hiding it leaves a header row
+                // of nothing above rows of nothing, with no column left to say
+                // what the table was. `aria-disabled` rather than `disabled`,
+                // so the toggle keeps its place in the tab order and is still
+                // announced — just as unavailable.
+                const isLast = isVisible && visibleColumns.length <= 1;
                 return (
                   <button
                     key={column.id}
                     type="button"
                     className="stratum-data-table__column-toggle"
-                    aria-pressed={column.getIsVisible()}
-                    onClick={() => column.toggleVisibility()}
+                    aria-pressed={isVisible}
+                    aria-disabled={isLast || undefined}
+                    onClick={() => {
+                      if (!isLast) column.toggleVisibility();
+                    }}
                   >
                     {definition?.headerLabel ?? textOf(definition?.header) ?? column.id}
                   </button>
@@ -1330,6 +1347,22 @@ const ARIA_SORT: Record<string, 'ascending' | 'descending' | 'none'> = {
   desc: 'descending',
   false: 'none',
 };
+
+/**
+ * The engine's comparator slot. Only ever sees two present values — missing
+ * ones are settled by `sortUndefined` before it is called — and returns the
+ * ascending order; the engine applies the direction.
+ */
+function sortPresentValues(
+  rowA: { getValue: (columnId: string) => unknown },
+  rowB: { getValue: (columnId: string) => unknown },
+  columnId: string,
+): number {
+  const a = rowA.getValue(columnId) as SortableValue;
+  const b = rowB.getValue(columnId) as SortableValue;
+  if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
+  return compareSortValues(a, b);
+}
 
 /** TanStack hands changes over as either a value or a `(prev) => next`. */
 function applyUpdater<V>(updater: unknown, current: V): V {

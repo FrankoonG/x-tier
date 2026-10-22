@@ -104,9 +104,14 @@
     background: var(--stratum-surface-hover);
   }
 
+  /* The weight stays put across the selected boundary. Columns are sized from
+   * the widest label, so bolding the selection widens the whole control every
+   * time the widest option is picked and narrows it again when it is left —
+   * the control jumps under the pointer that just clicked it, and a full-width
+   * one starts truncating the label it has just selected. The raised indicator
+   * and the colour already carry the selection. */
   .stratum-segmented__item[data-state='checked'] {
     color: var(--stratum-text);
-    font-weight: var(--stratum-weight-semibold);
   }
 
   .stratum-segmented__item:disabled {

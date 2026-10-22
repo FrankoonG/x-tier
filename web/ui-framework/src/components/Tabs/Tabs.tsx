@@ -334,8 +334,13 @@ export const TabList = forwardRef<HTMLDivElement, TabListProps>(function TabList
     if (current === -1 || tabs.length === 0) return;
 
     const vertical = ctx.orientation === 'vertical';
-    const forwardKey = vertical ? 'ArrowDown' : 'ArrowRight';
-    const backwardKey = vertical ? 'ArrowUp' : 'ArrowLeft';
+    // Arrow keys are physical directions. In a right-to-left horizontal list
+    // the next tab sits to the LEFT, so ArrowRight has to walk backwards —
+    // otherwise the key moves focus away from the side it points at.
+    // Direction is read from computed style so an inherited `dir` counts too.
+    const rtl = !vertical && getComputedStyle(list).direction === 'rtl';
+    const forwardKey = vertical ? 'ArrowDown' : rtl ? 'ArrowLeft' : 'ArrowRight';
+    const backwardKey = vertical ? 'ArrowUp' : rtl ? 'ArrowRight' : 'ArrowLeft';
 
     let next: number;
     switch (event.key) {
@@ -440,7 +445,14 @@ export const Tab = forwardRef<HTMLButtonElement, TabProps>(function Tab(
       data-size={ctx.size}
       data-orientation={ctx.orientation}
       aria-selected={isActive}
-      aria-controls={ctx.panelId(value)}
+      // Only the active tab points at its panel. An inactive panel is either
+      // not rendered at all or rendered `hidden`, and in both cases the
+      // reference names something the user cannot reach: an IDREF to a missing
+      // element is a hard audit failure, and one to a hidden panel promises a
+      // relationship that is not in the accessibility tree. Deriving it from
+      // `keepMounted` cannot work either, because TabPanel overrides that per
+      // panel and the tab cannot see the override.
+      aria-controls={isActive ? ctx.panelId(value) : undefined}
       aria-disabled={disabled || rest['aria-disabled']}
       tabIndex={ctx.focusValue === value ? 0 : -1}
       className={clsx('stratum-tab', 'stratum-focus-inset', className)}

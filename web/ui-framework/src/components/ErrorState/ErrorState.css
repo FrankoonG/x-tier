@@ -188,6 +188,14 @@
      * long token blow the container out horizontally. */
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    /* Stated rather than inherited. An ancestor that turned selection off — a
+     * drag handle, a resizable pane, a row with shift-click selection — would
+     * otherwise make the one block of text on the screen that exists to be
+     * pasted into a bug report impossible to select. Selecting by hand is also
+     * the only way out on a plain-HTTP panel, where the copy button has no
+     * clipboard API to call. */
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   .stratum-error-state__copy {

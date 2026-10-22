@@ -87,7 +87,14 @@ export interface BreadcrumbProps extends Omit<HTMLAttributes<HTMLElement>, 'onSe
 /* `fill` is set per shape, not on the <svg>: the reset layer declares
  * `svg { fill: currentColor }`, which beats a presentational root attribute. */
 const ChevronSeparator = () => (
-  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+  <svg
+    className="stratum-breadcrumb__chevron"
+    viewBox="0 0 16 16"
+    width="16"
+    height="16"
+    aria-hidden="true"
+    focusable="false"
+  >
     <path
       d="m6.5 3.5 4 4.5-4 4.5"
       fill="none"

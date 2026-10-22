@@ -30,6 +30,7 @@ import {
   useIsomorphicLayoutEffect,
 } from '../Popover/overlayFocus';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import { isPressInLayerAbove } from '../_shared/modalLayers';
 import './Drawer.css';
 
 export type DrawerSide = 'left' | 'right' | 'top' | 'bottom';
@@ -166,7 +167,12 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
   const dismiss = useDismiss(context, {
     enabled: dismissible,
     escapeKey: true,
-    outsidePress: true,
+    // A press inside a Dialog (or another sheet) stacked above this one is not
+    // a press outside it, even when that layer was rendered as a sibling and
+    // so shares no Floating UI tree with this one. Without this, confirming or
+    // cancelling a dialog raised over the sheet closed the sheet underneath
+    // and threw away its form. See `_shared/modalLayers`.
+    outsidePress: (event) => !isPressInLayerAbove(panelRef.current, event),
     outsidePressEvent: 'mousedown',
     bubbles: { escapeKey: false, outsidePress: false },
   });

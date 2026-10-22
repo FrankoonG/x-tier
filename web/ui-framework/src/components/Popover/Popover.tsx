@@ -20,6 +20,7 @@ import {
   arrow as arrowMiddleware,
   autoUpdate,
   flip,
+  hide,
   limitShift,
   offset as offsetMiddleware,
   shift,
@@ -36,6 +37,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { usePresence } from '../../hooks/usePresence';
+import { useCloseWhenAnchorHidden } from '../_shared/useCloseWhenAnchorHidden';
 import { getTriggerRef } from './getTriggerRef';
 import {
   ARROW_PADDING,
@@ -161,6 +163,8 @@ const PopoverImpl = forwardRef<HTMLDivElement, PopoverProps>(function PopoverImp
     if (showArrow) {
       list.push(arrowMiddleware({ element: arrowRef, padding: ARROW_PADDING }));
     }
+    // Last, so it judges the final position. See useCloseWhenAnchorHidden.
+    list.push(hide());
     return list;
   }, [showArrow, offsetProp, collisionPadding]);
 
@@ -169,6 +173,7 @@ const PopoverImpl = forwardRef<HTMLDivElement, PopoverProps>(function PopoverImp
     floatingStyles,
     context,
     middlewareData,
+    isPositioned,
     placement: resolvedPlacement,
   } = useFloating({
     nodeId,
@@ -183,6 +188,10 @@ const PopoverImpl = forwardRef<HTMLDivElement, PopoverProps>(function PopoverImp
     whileElementsMounted: autoUpdate,
     middleware,
   });
+
+  // A panel whose trigger has been scrolled out of sight is attached to
+  // nothing; close it rather than leave it floating over unrelated content.
+  useCloseWhenAnchorHidden(open, isPositioned, middlewareData, () => setOpen(false));
 
   const click = useClick(context);
   const role = useRole(context, { role: 'dialog' });

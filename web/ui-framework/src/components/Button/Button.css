@@ -182,6 +182,23 @@
     color: currentColor;
   }
 
+  /* -- Slotted (`asChild`) ---------------------------------------------------
+   * The root is then the consumer's own element, usually an `<a>`, which brings
+   * the UA link underline and has no `:disabled`. The underline is dropped for
+   * every variant that is not itself a link, and a disabled slotted button takes
+   * the same treatment as a disabled `<button>` from its `aria-disabled` —
+   * excluding `loading`, which also sets `aria-disabled` but is busy, not off. */
+  .stratum-button[data-slotted] {
+    cursor: pointer;
+  }
+  .stratum-button[data-slotted]:not([data-variant='link']) {
+    text-decoration: none;
+  }
+  .stratum-button[data-slotted][aria-disabled='true']:not([data-loading]) {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
   /* Forced colours: the OS repaints fills, so every variant needs a real
    * border to remain distinguishable, and the busy/disabled states must be
    * conveyed by system keywords rather than opacity. */
@@ -196,7 +213,8 @@
       color: HighlightText;
       border-color: Highlight;
     }
-    .stratum-button:disabled {
+    .stratum-button:disabled,
+    .stratum-button[data-slotted][aria-disabled='true']:not([data-loading]) {
       color: GrayText;
       border-color: GrayText;
       opacity: 1;

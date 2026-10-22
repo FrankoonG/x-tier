@@ -10,6 +10,7 @@ import {
 } from 'react';
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
+import { useFieldControl } from '../Field/Field';
 import './Switch.css';
 
 export type SwitchSize = 'sm' | 'md';
@@ -68,6 +69,12 @@ function assignRef<T>(ref: Ref<T> | undefined, node: T | null): void {
  * zero under reduced motion; here the position *is* the state, so collapsing it
  * would leave the switch permanently reading as off. The transition duration
  * still halves, which is what the preference is actually asking for.
+ *
+ * Inside a Field the control adopts the Field's id, so the Field's
+ * `<label for>` names it and clicking that label flips it — a `<button>` is a
+ * labelable element — and it takes the Field's description, error, invalid and
+ * required state. Without the id the label pointed at nothing, and a switch in
+ * a Field needed its label repeated as an `aria-label`.
  */
 export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch(
   {
@@ -75,7 +82,7 @@ export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch
     defaultChecked = false,
     onCheckedChange,
     size = 'md',
-    invalid = false,
+    invalid: invalidProp,
     disabled = false,
     children,
     description,
@@ -85,10 +92,14 @@ export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch
     className,
     style,
     onClick,
+    id,
+    'aria-required': ariaRequiredProp,
     ...rest
   },
   ref,
 ) {
+  const field = useFieldControl();
+  const invalid = invalidProp ?? field.invalid;
   const generatedId = useId();
   const labelId = `${generatedId}-label`;
   const descriptionId = `${generatedId}-description`;
@@ -111,6 +122,8 @@ export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch
   if (
     import.meta.env?.DEV &&
     children == null &&
+    field.id === undefined &&
+    id === undefined &&
     !rest['aria-label'] &&
     !rest['aria-labelledby']
   ) {
@@ -151,17 +164,23 @@ export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch
       <button
         {...rest}
         ref={setRefs}
+        id={id ?? field.id}
         type="button"
         role="switch"
         className="stratum-switch__control"
         disabled={disabled}
         aria-checked={isChecked}
+        aria-required={ariaRequiredProp ?? (field.required || undefined)}
         // Merged, not assigned: written after `{...rest}`, where a bare
         // `undefined` would delete a consumer's own `aria-invalid`.
         aria-invalid={rest['aria-invalid'] ?? (invalid || undefined)}
         aria-labelledby={clsx(rest['aria-labelledby'], children != null && labelId) || undefined}
         aria-describedby={
-          clsx(rest['aria-describedby'], description != null && descriptionId) || undefined
+          clsx(
+            field.describedBy,
+            rest['aria-describedby'],
+            description != null && descriptionId,
+          ) || undefined
         }
         onClick={handleClick}
       >

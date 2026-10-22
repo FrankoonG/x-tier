@@ -56,14 +56,42 @@ function topElement(): HTMLElement | null {
   return top ? top.getElement() : null;
 }
 
+/** The container `FloatingPortal` renders into. */
+const PORTAL_ROOT_SELECTOR = '[data-floating-ui-portal]';
+
+/**
+ * Whether `target` may scroll while `allowed` holds the lock.
+ *
+ * Not only `allowed` itself. A listbox, menu or popover opened from inside a
+ * dialog is portalled OUT of the dialog's panel — it has to be, or the panel's
+ * overflow would clip it — so a wheel over a long Select list inside a dialog
+ * was cancelled here and the list could not be scrolled at all, only arrowed
+ * through.
+ *
+ * `FloatingPortal` nests a portal opened from inside another portal's React
+ * tree within that portal's container. So a target whose nearest portal
+ * container is a DESCENDANT of the one the modal lives in was opened from the
+ * modal, and may scroll. The modal's own container is deliberately not enough
+ * on its own: it also holds the scrim, and wheels over the scrim are exactly
+ * what this lock exists to cancel.
+ */
+function isWithinLayer(allowed: HTMLElement, target: Node): boolean {
+  // `contains` covers the element itself and works across portals, since the
+  // check is against the modal's own subtree rather than a shared ancestor.
+  if (allowed.contains(target)) return true;
+  const scope = allowed.closest(PORTAL_ROOT_SELECTOR);
+  if (!scope) return false;
+  const element = target instanceof Element ? target : target.parentElement;
+  const portal = element?.closest(PORTAL_ROOT_SELECTOR) ?? null;
+  return portal !== null && portal !== scope && scope.contains(portal);
+}
+
 function shouldBlock(event: Event): boolean {
   const allowed = topElement();
   if (!allowed) return false;
   const target = event.target;
   if (!(target instanceof Node)) return true;
-  // `contains` covers the element itself and works across portals, since the
-  // check is against the modal's own subtree rather than a shared ancestor.
-  return !allowed.contains(target);
+  return !isWithinLayer(allowed, target);
 }
 
 function onScrollIntent(event: Event) {

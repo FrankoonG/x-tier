@@ -11,6 +11,7 @@ import {
 } from 'react';
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
+import { useFieldControl } from '../Field/Field';
 import './Checkbox.css';
 
 export type CheckboxSize = 'sm' | 'md' | 'lg';
@@ -67,6 +68,21 @@ function assignRef<T>(ref: Ref<T> | undefined, node: T | null): void {
  * `className` and `style` land on the root wrapper; `...rest` lands on the
  * input, because the prop type is the input's (`name`, `required`, `form`,
  * `value` must reach the form control, not a decorative wrapper).
+ *
+ * THE WHOLE ROW IS THE LABEL
+ * --------------------------
+ * The root is a `<label for>`, so the box, the gap beside it, the label and the
+ * description are one pointer target, as they look. With only the text as the
+ * label, a click in the gap or on the description did nothing. Because the
+ * description then sits inside the label, the input is named by the label text
+ * alone through `aria-labelledby` whenever a description is present —
+ * otherwise the implicit name would read the whole paragraph out as the name.
+ *
+ * INSIDE A FIELD
+ * --------------
+ * The input adopts the Field's control id, so the Field's `<label for>` names
+ * and toggles it, and takes the Field's description, error, invalid and
+ * required state. An explicit prop still wins over each.
  */
 export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Checkbox(
   {
@@ -76,20 +92,29 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
     onChange,
     indeterminate = false,
     size = 'md',
-    invalid = false,
+    invalid: invalidProp,
     disabled = false,
+    required,
     description,
     className,
     style,
     children,
     id,
+    'aria-required': ariaRequiredProp,
     ...rest
   },
   ref,
 ) {
+  const field = useFieldControl();
   const generatedId = useId();
-  const inputId = id ?? `${generatedId}-input`;
+  const inputId = id ?? field.id ?? `${generatedId}-input`;
+  const labelId = `${generatedId}-label`;
   const descriptionId = `${generatedId}-description`;
+  const invalid = invalidProp ?? field.invalid;
+  // Native `required` only when this control asked for it; a Field's
+  // `required` is announced through `aria-required` alone, so the UA's
+  // validation bubble never competes with the Field's own error region.
+  const ariaRequired = ariaRequiredProp ?? (required || field.required || undefined);
 
   const [isChecked, setChecked] = useControllableState<boolean>({
     value: checked,
@@ -114,9 +139,12 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
     if (node) node.indeterminate = indeterminate;
   }, [indeterminate, isChecked]);
 
+  // A Field label is an accepted name: the input adopts the Field's id above,
+  // so the Field's `<label for>` resolves to it.
   if (
     import.meta.env?.DEV &&
     children == null &&
+    field.id === undefined &&
     !rest['aria-label'] &&
     !rest['aria-labelledby']
   ) {
@@ -129,13 +157,14 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
   const hasText = children != null || description != null;
 
   return (
-    <span
+    <label
+      htmlFor={inputId}
       data-stratum="checkbox"
       data-size={size}
       data-state={state}
       data-invalid={invalid || undefined}
       data-disabled={disabled || undefined}
-      data-block={description != null || undefined}
+      data-has-text={hasText || undefined}
       className={clsx('stratum-checkbox', className)}
       style={style}
     >
@@ -148,12 +177,23 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
           className="stratum-checkbox__input"
           checked={isChecked}
           disabled={disabled}
+          required={required}
+          aria-required={ariaRequired}
           aria-checked={indeterminate ? 'mixed' : undefined}
           // Merged, not assigned: written after `{...rest}`, where a bare
           // `undefined` would delete a consumer's own `aria-invalid`.
           aria-invalid={rest['aria-invalid'] ?? (invalid || undefined)}
           aria-describedby={
-            clsx(rest['aria-describedby'], description != null && descriptionId) || undefined
+            clsx(
+              field.describedBy,
+              rest['aria-describedby'],
+              description != null && descriptionId,
+            ) || undefined
+          }
+          // See THE WHOLE ROW IS THE LABEL above.
+          aria-labelledby={
+            rest['aria-labelledby'] ??
+            (children != null && description != null ? labelId : undefined)
           }
           onChange={(event: ChangeEvent<HTMLInputElement>) => {
             setChecked(event.target.checked);
@@ -179,9 +219,9 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
       {hasText && (
         <span className="stratum-checkbox__text">
           {children != null && (
-            <label className="stratum-checkbox__label" htmlFor={inputId}>
+            <span className="stratum-checkbox__label" id={labelId}>
               {children}
-            </label>
+            </span>
           )}
           {description != null && (
             <span className="stratum-checkbox__description" id={descriptionId}>
@@ -190,6 +230,6 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
           )}
         </span>
       )}
-    </span>
+    </label>
   );
 });

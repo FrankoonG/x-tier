@@ -10,6 +10,7 @@ import {
 } from 'react';
 import clsx from 'clsx';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import { getInitials } from './getInitials';
 import './Avatar.css';
 
 export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
@@ -36,29 +37,9 @@ export interface AvatarProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'chil
   shape?: AvatarShape;
 }
 
-/**
- * Derives up to two initials from a display name.
- *
- * Iterates code points rather than UTF-16 units, so a name beginning with an
- * astral-plane character (an emoji, or many CJK extension characters) yields
- * that whole character instead of a lone surrogate half, which renders as a
- * replacement glyph.
- */
-export function getInitials(name: string, max = 2): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '';
-
-  if (parts.length === 1) {
-    const only = parts[0] ?? '';
-    return Array.from(only).slice(0, max).join('').toLocaleUpperCase();
-  }
-
-  const first = Array.from(parts[0] ?? '')[0] ?? '';
-  const last = Array.from(parts[parts.length - 1] ?? '')[0] ?? '';
-  // Sliced as code points, not as UTF-16 units: `'🎩h'.slice(0, 2)` keeps only
-  // the emoji, because it alone occupies both units.
-  return [first, last].slice(0, max).join('').toLocaleUpperCase();
-}
+// Kept in its own module so the rules can be tested without rendering, and
+// re-exported here because this is where the package has always exposed it.
+export { getInitials };
 
 /**
  * A compact identity chip: image with an initials fallback.
@@ -205,9 +186,17 @@ export const AvatarGroup = forwardRef<HTMLDivElement, AvatarGroupProps>(function
 
   const context = useMemo<AvatarGroupContextValue>(() => ({ size, shape }), [size, shape]);
 
+  // A plain <div> is `generic`, which ARIA forbids from carrying a name, so an
+  // `aria-label` passed to the group ("Reviewers") was silently dropped. A named
+  // group becomes a real `group`; an unnamed one stays generic, because an
+  // anonymous grouping is a level of the tree that says nothing.
+  const named = rest['aria-label'] != null || rest['aria-labelledby'] != null;
+
   return (
     <AvatarGroupContext.Provider value={context}>
       <div
+        // Before the spread, so a consumer-supplied role still wins.
+        role={named ? 'group' : undefined}
         {...rest}
         ref={ref}
         data-stratum="avatar-group"

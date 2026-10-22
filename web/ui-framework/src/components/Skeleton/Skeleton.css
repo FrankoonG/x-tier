@@ -89,6 +89,18 @@
     }
   }
 
+  /* Stopped when the surface around it starts to leave. A sheen still running
+   * on a dialog or drawer that is fading out reads as something that has not
+   * noticed it is going, and an infinite animation never reports finished,
+   * which is why `usePresence` does not wait on loops at all. The exiting
+   * ancestor is pinned to a framework surface (`data-stratum`) so a consumer's
+   * own `data-state` vocabulary cannot stop the sheen on a skeleton that is
+   * staying put. */
+  [data-stratum][data-state='exiting'] .stratum-skeleton[data-animation='shimmer']::after,
+  [data-stratum][data-state='exiting'] .stratum-skeleton[data-animation='pulse'] {
+    animation: none;
+  }
+
   /* Forced colours discard the fill entirely, which would leave an invisible
    * placeholder occupying real space. A border restores the silhouette. */
   @media (forced-colors: active) {

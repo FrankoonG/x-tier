@@ -19,6 +19,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
+import { useFieldControl } from '../Field/Field';
 import './Radio.css';
 
 export type RadioSize = 'sm' | 'md' | 'lg';
@@ -117,8 +118,8 @@ export const RadioGroup = forwardRef<HTMLDivElement, RadioGroupProps>(function R
     onValueChange,
     name,
     disabled = false,
-    required = false,
-    invalid = false,
+    required: requiredProp,
+    invalid: invalidProp,
     size = 'md',
     orientation = 'vertical',
     label,
@@ -131,6 +132,22 @@ export const RadioGroup = forwardRef<HTMLDivElement, RadioGroupProps>(function R
   },
   ref,
 ) {
+  // Inside a single-control Field the group takes the Field's wiring. A
+  // `<label for>` cannot name a `role="radiogroup"` div — it is not a labelable
+  // element — so the Field's label is referenced through `aria-labelledby`
+  // instead, and only when the group has no name of its own. In a Field's
+  // `group` mode `field.id` is undefined: the Field's own `role="group"`
+  // already carries the label and description, and repeating them here would
+  // announce both twice.
+  const field = useFieldControl();
+  const inSingleField = field.id !== undefined;
+  const fieldLabelId = inSingleField ? field.labelId : undefined;
+  // `required` arms the native attribute on every option; a Field's
+  // `required` is announced as `aria-required` on the group only, so the UA's
+  // validation bubble never competes with the Field's own error region.
+  const required = requiredProp ?? false;
+  const ariaRequired = required || field.required;
+  const invalid = invalidProp ?? field.invalid;
   const generatedId = useId();
   const groupName = name ?? `${generatedId}-radio-group`;
   const labelId = `${generatedId}-label`;
@@ -261,12 +278,9 @@ export const RadioGroup = forwardRef<HTMLDivElement, RadioGroupProps>(function R
     [groupName, selected, select, disabled, required, invalid, size, rovingValue, syncOrder],
   );
 
-  if (
-    import.meta.env?.DEV &&
-    label == null &&
-    !rest['aria-label'] &&
-    !rest['aria-labelledby']
-  ) {
+  const hasOwnName = label != null || Boolean(rest['aria-label']) || Boolean(rest['aria-labelledby']);
+
+  if (import.meta.env?.DEV && !hasOwnName && fieldLabelId === undefined) {
     console.error(
       '[stratum] <RadioGroup> requires `label`, `aria-label` or `aria-labelledby`. `role="radiogroup"` without a name is announced as a bare "radio group".',
     );
@@ -283,13 +297,23 @@ export const RadioGroup = forwardRef<HTMLDivElement, RadioGroupProps>(function R
       data-invalid={invalid || undefined}
       data-disabled={disabled || undefined}
       className={clsx('stratum-radio-group', className)}
-      aria-labelledby={clsx(rest['aria-labelledby'], label != null && labelId) || undefined}
+      aria-labelledby={
+        clsx(
+          rest['aria-labelledby'],
+          label != null && labelId,
+          !hasOwnName && fieldLabelId,
+        ) || undefined
+      }
       aria-describedby={
-        clsx(rest['aria-describedby'], description != null && descriptionId) || undefined
+        clsx(
+          inSingleField && field.describedBy,
+          rest['aria-describedby'],
+          description != null && descriptionId,
+        ) || undefined
       }
       // Merged, not assigned: these are written after `{...rest}`, where a bare
       // `undefined` would delete a consumer's own value.
-      aria-required={rest['aria-required'] ?? (required || undefined)}
+      aria-required={rest['aria-required'] ?? (ariaRequired || undefined)}
       aria-invalid={rest['aria-invalid'] ?? (invalid || undefined)}
       aria-disabled={rest['aria-disabled'] ?? (disabled || undefined)}
       aria-orientation={orientation}
@@ -367,7 +391,9 @@ export const Radio = forwardRef<HTMLInputElement, RadioProps>(function Radio(
 
   const generatedId = useId();
   const inputId = id ?? `${generatedId}-input`;
+  const labelId = `${generatedId}-label`;
   const descriptionId = `${generatedId}-description`;
+  const hasText = children != null || description != null;
 
   const isDisabled = disabled || group.disabled;
   const isInvalid = invalid ?? group.invalid;
@@ -392,14 +418,21 @@ export const Radio = forwardRef<HTMLInputElement, RadioProps>(function Radio(
     console.error('[stratum] <Radio> without children requires `aria-label` or `aria-labelledby`.');
   }
 
+  // The root is a `<label for>`, so the dial, the gap beside it, the label and
+  // the description are one pointer target, as they look — with only the text
+  // as the label, a click in the gap or on the description did nothing. The
+  // description then sits inside the label, so whenever there is one the
+  // option is named by its label text alone through `aria-labelledby`;
+  // otherwise the implicit name would read the description out with it.
   return (
-    <span
+    <label
+      htmlFor={inputId}
       data-stratum="radio"
       data-size={resolvedSize}
       data-state={checked ? 'checked' : 'unchecked'}
       data-invalid={isInvalid || undefined}
       data-disabled={isDisabled || undefined}
-      data-block={description != null || undefined}
+      data-has-text={hasText || undefined}
       className={clsx('stratum-radio', className)}
       style={style}
     >
@@ -421,6 +454,10 @@ export const Radio = forwardRef<HTMLInputElement, RadioProps>(function Radio(
           aria-describedby={
             clsx(rest['aria-describedby'], description != null && descriptionId) || undefined
           }
+          aria-labelledby={
+            rest['aria-labelledby'] ??
+            (children != null && description != null ? labelId : undefined)
+          }
           // Exactly one radio per group is reachable with Tab; arrows move
           // within the group from there.
           tabIndex={group.rovingValue === value ? 0 : -1}
@@ -432,12 +469,12 @@ export const Radio = forwardRef<HTMLInputElement, RadioProps>(function Radio(
         <span className="stratum-radio__dot" aria-hidden="true" />
       </span>
 
-      {(children != null || description != null) && (
+      {hasText && (
         <span className="stratum-radio__text">
           {children != null && (
-            <label className="stratum-radio__label" htmlFor={inputId}>
+            <span className="stratum-radio__label" id={labelId}>
               {children}
-            </label>
+            </span>
           )}
           {description != null && (
             <span className="stratum-radio__description" id={descriptionId}>
@@ -446,6 +483,6 @@ export const Radio = forwardRef<HTMLInputElement, RadioProps>(function Radio(
           )}
         </span>
       )}
-    </span>
+    </label>
   );
 });

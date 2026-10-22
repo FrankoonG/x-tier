@@ -134,7 +134,18 @@ const ContextMenuRoot = forwardRef<HTMLDivElement, ContextMenuProps>(function Co
   const { refs, floatingStyles, context } = useFloating<HTMLElement>({
     nodeId,
     open: isOpen,
-    onOpenChange: setIsOpen,
+    onOpenChange(next, event, reason) {
+      setIsOpen(next);
+      // Dismissal does not bubble (see `useDismiss` below), so collapse any
+      // open submenus here — Escape anywhere in the stack, or a press that
+      // lands outside every menu surface. Same rule as Menu.
+      if (next || !tree) return;
+      const target = event?.target;
+      const inAMenu = target instanceof Element && target.closest('[data-stratum="menu"]') != null;
+      if (reason === 'escape-key' || (reason === 'outside-press' && !inAMenu)) {
+        tree.events.emit(EVENT_CLOSE_ALL);
+      }
+    },
     placement: 'bottom-start',
     strategy: 'fixed',
     // Position with top/left, not a transform. Floating UI's default writes
@@ -165,7 +176,10 @@ const ContextMenuRoot = forwardRef<HTMLDivElement, ContextMenuProps>(function Co
   });
 
   const role = useRole(context, { role: 'menu' });
-  const dismiss = useDismiss(context, { bubbles: true });
+  // Non-bubbling, so the menu consumes its own Escape. A bubbling Escape went
+  // on through the React tree to a Dialog or Drawer the region sits in, and
+  // closed that too.
+  const dismiss = useDismiss(context, { bubbles: { escapeKey: false, outsidePress: false } });
   const listNavigation = useListNavigation(context, {
     listRef: elementsRef,
     activeIndex,

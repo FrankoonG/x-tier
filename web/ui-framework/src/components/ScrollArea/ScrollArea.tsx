@@ -88,10 +88,20 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
     className,
     style,
     children,
+    onScroll,
+    'aria-label': ariaLabel,
+    'aria-labelledby': ariaLabelledBy,
     ...rest
   },
   ref,
 ) {
+  // A name passed as a raw ARIA attribute is honoured as `label` /
+  // `labelledBy`. Left in the spread it landed on the root — a wrapper that is
+  // never focused — while the tab stop inside stayed unnamed, and the
+  // development warning below was silenced by the very attribute that failed
+  // to name it.
+  const nameFrom = labelledBy ?? ariaLabelledBy;
+  const nameText = label ?? ariaLabel;
   // State rather than a ref: the effect below must re-run when the node
   // mounts, and a ref never triggers that.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
@@ -165,19 +175,13 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
   }
 
   const isTabbable = edges.scrollable || focusable;
-  const isNamed = Boolean(labelledBy) || Boolean(label);
+  const isNamed = Boolean(nameFrom) || Boolean(nameText);
 
   // The tab stop is added exactly when the region can be scrolled, and an
   // unnamed tab stop is announced as nothing at all. The prop doc calls this
   // mandatory; nothing enforced it, so it is enforced here the way Button and
   // Radio enforce theirs.
-  if (
-    import.meta.env?.DEV &&
-    isTabbable &&
-    !isNamed &&
-    !rest['aria-label'] &&
-    !rest['aria-labelledby']
-  ) {
+  if (import.meta.env?.DEV && isTabbable && !isNamed) {
     console.error(
       '[stratum] <ScrollArea> that can scroll requires `label` or `labelledBy`. ' +
         'It becomes a tab stop (SC 2.1.1) and an unnamed one is unusable.',
@@ -203,10 +207,13 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
         data-stratum="scroll-area-viewport"
         className={clsx('stratum-scroll-area__viewport', 'stratum-focus-inset', viewportClassName)}
         style={viewportStyle}
+        // Here rather than in the root spread: React does not bubble `scroll`,
+        // so a handler on the wrapper — which never scrolls — never fires.
+        onScroll={onScroll}
         tabIndex={isTabbable ? 0 : undefined}
         role={isTabbable && isNamed ? 'region' : undefined}
-        aria-labelledby={isTabbable && labelledBy ? labelledBy : undefined}
-        aria-label={isTabbable && !labelledBy && label ? label : undefined}
+        aria-labelledby={isTabbable && nameFrom ? nameFrom : undefined}
+        aria-label={isTabbable && !nameFrom && nameText ? nameText : undefined}
       >
         <div className="stratum-scroll-area__content">{children}</div>
       </div>

@@ -22,6 +22,18 @@
    * legible against BOTH a light surface and a saturated accent fill — a
    * single-colour ring disappears on one or the other.
    */
+
+  /* At rest a framework element already carries the ring, with no width and
+   * no colour. Controls that transition `outline-color` (Input and Textarea
+   * use --stratum-transition-focus) otherwise start from the initial
+   * `currentColor`, so the ring flashed in the TEXT colour — near-black on the
+   * light theme — before fading to the ring colour. From `transparent` it
+   * simply fades in. Declared before the focus rule so the two tie on
+   * specificity and the focus rule wins by source order. */
+  [data-stratum] {
+    outline: 0 solid transparent;
+  }
+
   :focus-visible {
     outline: var(--stratum-focus-ring-width) solid var(--stratum-focus-ring);
     outline-offset: var(--stratum-focus-ring-offset);

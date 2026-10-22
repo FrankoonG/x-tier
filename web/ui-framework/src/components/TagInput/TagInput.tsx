@@ -567,7 +567,11 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(function Tag
     if (disabled) return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
-    if (target.closest('button, a, input, select, textarea, [tabindex]')) return;
+    // Only operable elements inside the shell keep their click. `closest` walks
+    // past the shell, so without the containment test a TagInput inside a link,
+    // a label or a focusable row would treat every click as one on a control.
+    const operable = target.closest('button, a, input, select, textarea, [tabindex]');
+    if (operable && event.currentTarget.contains(operable)) return;
     event.preventDefault();
     innerRef.current?.focus();
   };

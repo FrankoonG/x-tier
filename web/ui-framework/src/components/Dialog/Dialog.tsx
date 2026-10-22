@@ -36,12 +36,11 @@ import {
   useIsomorphicLayoutEffect,
 } from '../Popover/overlayFocus';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import { recentActivationPoint } from '../_shared/activationOrigin';
+import { isPressInLayerAbove } from '../_shared/modalLayers';
 import './Dialog.css';
 
 export type DialogSize = 'sm' | 'md' | 'lg' | 'xl' | 'full';
-
-/** The full-viewport wrappers a modal layer portals into, in stacking order. */
-const LAYER_SELECTOR = '.stratum-dialog__overlay, .stratum-drawer__overlay';
 
 /**
  * Dispatched on a single layer's overlay to ask that layer to close.
@@ -235,8 +234,10 @@ export interface DialogProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title
    * The control the dialog should appear to grow out of. Its centre is measured
    * once, at the moment the dialog opens.
    *
-   * Worth passing: the fallback is the focused element, and clicking a button
-   * does not focus it in Safari or Firefox on macOS.
+   * Worth passing for opens that land more than a moment after the click —
+   * after a request resolves, say. Without it the dialog uses the control the
+   * user activated within the last second, measured before its handler ran,
+   * and then the focused element.
    */
   originRef?: { current: HTMLElement | null };
   /** An explicit origin point, for opening from a pointer position or a canvas hit. */
@@ -269,13 +270,13 @@ function rectCentre(element: Element | null | undefined): DialogOrigin | null {
 }
 
 /**
- * The element that most likely opened the dialog, used only as a last resort so
- * the origin-zoom does something sensible with no wiring at all.
+ * The focused element, used only as a last resort for a programmatic open that
+ * no recent activation explains.
  *
- * It is a fallback rather than the mechanism because clicking a `<button>` does
- * not focus it in Safari or in Firefox on macOS — there the active element is
- * still `<body>` and this returns null, which is why `originRef` exists and is
- * what a consumer should actually pass.
+ * It is not the primary mechanism because it is wrong exactly when it matters:
+ * clicking a `<button>` does not focus it in Safari or in Firefox on macOS, and
+ * a handler that blurs or unmounts its own button leaves focus on `<body>`.
+ * `recentActivationPoint()` covers those, measured before the handler ran.
  */
 function activeTrigger(): Element | null {
   const active = document.activeElement;
@@ -294,7 +295,11 @@ function captureOrigin(
   anchor: { current: HTMLElement | null } | undefined,
 ): OriginDelta | null {
   if (typeof window === 'undefined') return null;
-  const point = explicit ?? rectCentre(anchor?.current) ?? rectCentre(activeTrigger());
+  const point =
+    explicit ??
+    rectCentre(anchor?.current) ??
+    recentActivationPoint() ??
+    rectCentre(activeTrigger());
   if (!point) return null;
   return {
     dx: Math.round(point.x - window.innerWidth / 2),
@@ -433,16 +438,9 @@ const DialogImpl = forwardRef<HTMLDivElement, DialogProps>(function DialogImpl(
      * Deliberately one-directional. A press on the OUTER panel while an inner
      * dialog is open still dismisses the inner one, because the outer overlay
      * precedes it — which is the behaviour you want, and what a blanket "ignore
-     * presses in other overlays" rule would have broken. */
-    outsidePress: (event) => {
-      const target = event.target as Element | null;
-      if (!target?.closest) return true;
-      const own = panelRef.current?.closest(LAYER_SELECTOR) ?? null;
-      const hit = target.closest(LAYER_SELECTOR);
-      if (!own || !hit || hit === own) return true;
-      const stackedAbove = own.compareDocumentPosition(hit) & Node.DOCUMENT_POSITION_FOLLOWING;
-      return !stackedAbove;
-    },
+     * presses in other overlays" rule would have broken. Drawer shares the
+     * rule; see `_shared/modalLayers`. */
+    outsidePress: (event) => !isPressInLayerAbove(panelRef.current, event),
     // Deciding on mousedown means a selection drag that starts on the panel and
     // finishes on the scrim is not mistaken for "clicked outside".
     outsidePressEvent: 'mousedown',
@@ -492,9 +490,16 @@ const DialogImpl = forwardRef<HTMLDivElement, DialogProps>(function DialogImpl(
   // exiting subtree and content updates still land. Only the box stops changing
   // shape once it has started to leave, which is the rule you would state out
   // loud anyway — a thing on its way out does not resize.
+  //
+  // Keyed on `open`, not on `presence.state`. The presence state only becomes
+  // `exiting` in an effect, one render AFTER `open` goes false — and that
+  // render is precisely the one carrying the reverted `size`, so a latch gated
+  // on the state recorded the wrong value on the way out and the snap
+  // happened anyway. `open` is false on that very render. The write is
+  // idempotent, so a render React discards cannot leave a wrong value behind.
   const lastOpenSize = useRef(size);
-  if (presence.state !== 'exiting') lastOpenSize.current = size;
-  const renderedSize = presence.state === 'exiting' ? lastOpenSize.current : size;
+  if (open) lastOpenSize.current = size;
+  const renderedSize = open ? size : lastOpenSize.current;
 
   /* -- Auto-resize ---------------------------------------------------------
    * The panel's height is driven from a measurement of its own content, and
@@ -544,7 +549,8 @@ const DialogImpl = forwardRef<HTMLDivElement, DialogProps>(function DialogImpl(
   // whole `min()` invalid and `height` falls back to `auto`, which is the right
   // size by construction.
   if (!presence.isPresent) lastOpenHeight.current = null;
-  else if (presence.state !== 'exiting' && naturalHeight != null) {
+  // `open` rather than the presence state, for the one-render lag noted above.
+  else if (open && naturalHeight != null) {
     lastOpenHeight.current = naturalHeight;
   }
   const renderedHeight = lastOpenHeight.current;

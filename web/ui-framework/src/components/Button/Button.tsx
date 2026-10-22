@@ -1,5 +1,6 @@
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { Slot, Slottable } from '../../primitives/Slot';
 import { Spinner } from '../Spinner/Spinner';
 import './Button.css';
 
@@ -32,6 +33,12 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   fullWidth?: boolean;
   /** Renders at icon-only proportions. `aria-label` becomes mandatory. */
   iconOnly?: boolean;
+  /**
+   * Renders onto the single child element instead of a `<button>` — for a
+   * navigation action that must be a real link (`<a href>`, a router link)
+   * while looking like a button.
+   */
+  asChild?: boolean;
 }
 
 /**
@@ -49,6 +56,13 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
  *   tooling, and a `title` attribute does not reliably fix it: several screen
  *   readers ignore `title` when other naming is absent, and it never appears
  *   for touch users at all.
+ * - `asChild` exists because navigation dressed as a button is a different
+ *   control from an action. A `<button onClick={go}>` cannot be opened in a new
+ *   tab, has no URL to copy or preview, and is announced as a button where the
+ *   user is about to change page. Rendering onto the consumer's own `<a>` keeps
+ *   every one of those native link behaviours. An anchor has no `disabled`, so
+ *   a disabled slotted button reports `aria-disabled` and swallows activation
+ *   in the same handler `loading` uses.
  */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   {
@@ -60,6 +74,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     loadingLabel,
     fullWidth = false,
     iconOnly = false,
+    asChild = false,
     disabled = false,
     className,
     children,
@@ -77,24 +92,29 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   }
 
   const inert = disabled || loading;
+  const Component = asChild ? Slot : 'button';
 
   return (
-    <button
+    <Component
       {...rest}
       ref={ref}
-      type={type}
+      // `type` and `disabled` mean nothing on an anchor, and `type` means
+      // something else entirely (a MIME hint), so neither reaches a slotted
+      // child.
+      {...(asChild ? {} : { type, disabled })}
       data-stratum="button"
       data-variant={variant}
       data-size={size}
       data-loading={loading || undefined}
       data-icon-only={iconOnly || undefined}
       data-full-width={fullWidth || undefined}
+      data-slotted={asChild || undefined}
       className={clsx('stratum-button', className)}
-      // `disabled` only when genuinely disabled — see the note above.
-      disabled={disabled}
-      aria-disabled={loading || undefined}
+      // `disabled` only when genuinely disabled — see the note above. A slotted
+      // child cannot be natively disabled, so it carries the ARIA state instead.
+      aria-disabled={loading || (asChild && disabled) || undefined}
       aria-busy={loading || undefined}
-      onClick={(event) => {
+      onClick={(event: MouseEvent<HTMLButtonElement>) => {
         if (inert) {
           event.preventDefault();
           return;
@@ -116,8 +136,15 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         )
       )}
 
-      {children != null && children !== false && (
-        <span className="stratum-button__label">{children}</span>
+      {/* Under `asChild` the consumer's element is the root, so it is marked as
+        * the Slot target and the icon spans around it are moved inside it.
+        * Without the marker Slot would see up to three children and have no
+        * single element to merge onto. */}
+      {asChild ? (
+        <Slottable>{children}</Slottable>
+      ) : (
+        children != null &&
+        children !== false && <span className="stratum-button__label">{children}</span>
       )}
 
       {iconEnd && !loading && (
@@ -125,6 +152,6 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
           {iconEnd}
         </span>
       )}
-    </button>
+    </Component>
   );
 });
