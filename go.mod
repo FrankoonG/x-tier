@@ -8,7 +8,6 @@ replace github.com/xtls/xray-core => ./third_party/xray-core
 require (
 	filippo.io/age v1.3.2
 	github.com/FrankoonG/rendr/v2 v2.0.0
-	github.com/cloudflare/circl v1.6.3
 	github.com/huin/goupnp v1.3.0
 	github.com/pion/stun/v3 v3.1.7
 	github.com/sagernet/sing-shadowsocks v0.2.7
@@ -30,6 +29,7 @@ require (
 	filippo.io/hpke v0.4.0 // indirect
 	github.com/andybalholm/brotli v1.0.6 // indirect
 	github.com/apernet/quic-go v0.59.1-0.20260425001925-6c6cc9bcb716 // indirect
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/juju/ratelimit v1.0.2 // indirect
