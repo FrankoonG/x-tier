@@ -93,7 +93,7 @@ const isScreen = (v: string): v is ScreenKey => v in SCREENS;
  */
 const SUBROUTES: Partial<Record<ScreenKey, readonly string[]>> = {
   // Views: one functional area of a screen, linked from the console panel.
-  users: ['all', 'enabled', 'disabled', 'expired', 'sessions', 'new'],
+  users: ['sessions'],
   rules: ['list', 'test'],
   routes: ['list', 'bindings'],
   dns: ['policy', 'geodata', 'resolve'],

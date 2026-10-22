@@ -12,7 +12,7 @@ import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { reviewBulk } from '../components/bulkReview';
 import { UserDetail, UserStatus, type DetailTab } from './users/UserDetail';
-import { useNavigate, useScreenView } from '../shell/view';
+import { useScreenView } from '../shell/view';
 import { useTablePrefs } from '../state/useTablePrefs';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
@@ -41,7 +41,6 @@ export function Users() {
   const createdId = useRef<string | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
   const view = useScreenView();
-  const navigate = useNavigate();
 
   const showAccounts = view !== 'sessions';
   const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled' | 'expired'>>(new Set());
@@ -51,11 +50,6 @@ export function Users() {
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
   const accountPrefs = useTablePrefs('users');
   const sessionPrefs = useTablePrefs('user-sessions');
-  // A view from a link (#/users/enabled) starts the status facet there.
-  useEffect(() => {
-    if (view === 'enabled' || view === 'disabled' || view === 'expired') setStatusFacets(new Set([view]));
-    else if (view === 'all') setStatusFacets(new Set());
-  }, [view]);
   const showSessions = view === null || view === 'sessions';
   const users = read.data?.users ?? null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
@@ -107,15 +101,7 @@ export function Users() {
     if (selected && selected !== 'new' && users && !users.some((user) => user.id === selected)) setSelected(null);
   }, [users, selected]);
   const detailOpen = selected === 'new' || selectedUser !== null;
-  // #/users/new (the panel's Add) opens the add form once the catalogue is read.
-  useEffect(() => {
-    if (view === 'new' && read.data && current && selected !== 'new') select('new');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, read.data, current]);
-  const closeDetail = () => {
-    select(null);
-    if (view === 'new') navigate('users', 'all');
-  };
+  const closeDetail = () => select(null);
 
   const review = (spec: Parameters<typeof mutation.open>[0]) => { if (current) mutation.open(spec); };
   const reviewState = (user: PublicUser, enabled: boolean) => review({
@@ -340,7 +326,6 @@ export function Users() {
       }} onApplied={() => {
         // A created user stays selected, so the operator lands on what they made.
         if (selected === 'new') setSelected(createdId.current);
-        if (view === 'new') navigate('users', 'all');
         closeEditor(); setTab('overview'); setChecked(new Set()); void refresh(); void runtime.reload();
       }} />
     </Screen>
