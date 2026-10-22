@@ -350,8 +350,11 @@ func migrateSOCKSInbound(old inboundConfigV2, profile xrayProfileV1, in InboundC
 }
 
 // migrateCarrierInbound moves the protocol and transport of a carrier
-// profile onto the inbound that referenced it. The profile's own credential
-// and server key are not moved: node accounts are derived from realm keys.
+// profile onto the inbound that referenced it. The profile's shared account
+// credential and Shadowsocks server key are not moved: node accounts are
+// derived from realm keys. The inbound stream settings are moved whole, so a
+// REALITY inbound keeps its own server private key; like every native block
+// it stays private configuration and never enters a read view.
 func migrateCarrierInbound(old inboundConfigV2, profile carrierProfileV2, in InboundConfig) (InboundConfig, bool) {
 	if !slices.Contains(NodeInboundProtocols, profile.Protocol) || old.ID == "" || in.Purpose != "node" && in.Purpose != "both" {
 		return InboundConfig{}, false
