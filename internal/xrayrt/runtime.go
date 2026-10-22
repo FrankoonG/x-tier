@@ -389,7 +389,10 @@ func (r *Runtime) RetryCleanup() error {
 }
 
 // EquivalentInbounds compares two complete desired inbound sets using the
-// same canonical encoding that ReplaceInbounds uses for no-op detection.
+// same canonical encoding that ReplaceInbounds uses for no-op detection. Node
+// account changes count: the caller must still call ReplaceInbounds to apply
+// them, which swaps them in place (RetainedInbounds) rather than restarting
+// the listener.
 func EquivalentInbounds(left, right []*core.InboundHandlerConfig) (bool, error) {
 	leftWire, err := canonicalInboundWire(left)
 	if err != nil {
@@ -402,8 +405,11 @@ func EquivalentInbounds(left, right []*core.InboundHandlerConfig) (bool, error) 
 	return bytes.Equal(leftWire, rightWire), nil
 }
 
-// RetainedInbounds identifies listeners whose configuration is unchanged.
-// Callers can quiesce only the others before publishing new routing authority.
+// RetainedInbounds identifies listeners that keep their handler: those whose
+// configuration is unchanged, and those whose only change is in node accounts
+// (planAccountSwap), which ReplaceInbounds swaps in place. Callers can quiesce
+// only the others before publishing new routing authority. A retained entry
+// is the previous config, so quiescing does not yet change its accounts.
 func RetainedInbounds(previous, next []*core.InboundHandlerConfig) []*core.InboundHandlerConfig {
 	byTag := make(map[string]*core.InboundHandlerConfig, len(next))
 	for _, config := range next {
@@ -413,7 +419,13 @@ func RetainedInbounds(previous, next []*core.InboundHandlerConfig) []*core.Inbou
 	}
 	var result []*core.InboundHandlerConfig
 	for _, config := range previous {
-		if config != nil && proto.Equal(config, byTag[config.Tag]) {
+		if config == nil {
+			continue
+		}
+		following := byTag[config.Tag]
+		if proto.Equal(config, following) {
+			result = append(result, proto.Clone(config).(*core.InboundHandlerConfig))
+		} else if _, swappable := planAccountSwap(config, following); swappable {
 			result = append(result, proto.Clone(config).(*core.InboundHandlerConfig))
 		}
 	}
@@ -437,8 +449,12 @@ func (r *Runtime) DialFixed(ctx context.Context, outboundTag, address string) (n
 }
 
 // ReplaceInbounds installs a complete desired inbound set in the same Xray
-// instance. Unchanged listeners retain their handlers. Only changed/removed
-// listeners are stopped; rollback may rebuild the complete previous set.
+// instance. Unchanged listeners retain their handlers, and so do listeners
+// whose only change is in node accounts: those are swapped in place through
+// Xray's account manager, so a realm rotation does not drop the users of a
+// both listener (12 §12.3). A failed swap rebuilds that listener from its new
+// config. Only changed/removed listeners are stopped; rollback may rebuild the
+// complete previous set.
 func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHandlerConfig, options ...InboundOptions) error {
 	if r == nil || r.instance == nil || r.inbound == nil {
 		return ErrClosed
@@ -480,10 +496,18 @@ func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHa
 		actual[tag] = true
 	}
 	retained := make(map[string]bool)
+	swaps := make(map[string]accountSwap)
+	var swapped []*core.InboundHandlerConfig
 	var changed []*core.InboundHandlerConfig
 	for _, config := range configs {
-		if old := oldByTag[config.Tag]; actual[config.Tag] && old != nil && proto.Equal(old, config) && instanceTags[config.Tag] == r.inboundInstanceTags[config.Tag] {
+		old := oldByTag[config.Tag]
+		kept := actual[config.Tag] && old != nil && instanceTags[config.Tag] == r.inboundInstanceTags[config.Tag]
+		if kept && proto.Equal(old, config) {
 			retained[config.Tag] = true
+		} else if swap, ok := planAccountSwap(old, config); kept && ok {
+			retained[config.Tag] = true
+			swaps[config.Tag] = swap
+			swapped = append(swapped, config)
 		} else {
 			changed = append(changed, config)
 		}
@@ -517,6 +541,14 @@ func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHa
 			return errors.Join(r.restoreOrFailStopped(oldConfigs, allTags, oldInstanceTags, cause), disposeErr)
 		}
 		installed[handler.Tag()] = true
+	}
+	for _, config := range swapped {
+		if r.swapAccounts(ctx, config.Tag, swaps[config.Tag]) == nil {
+			continue
+		}
+		if err := r.rebuildInbound(ctx, config, instanceTags); err != nil {
+			return r.restoreOrFailStopped(oldConfigs, allTags, oldInstanceTags, fmt.Errorf("xrayrt: rebuild inbound %q after a failed account swap: %w", config.Tag, err))
+		}
 	}
 	r.inboundConfigs = cloneInboundConfigs(configs)
 	r.inboundWire = bytes.Clone(wire)
@@ -889,7 +921,7 @@ func canonicalInboundWire(configs []*core.InboundHandlerConfig) ([]byte, error) 
 func validateInboundTag(tag string) error {
 	if strings.HasPrefix(tag, "xtier-inbound/") {
 		parts := strings.Split(tag, "/")
-		if len(parts) != 3 || (parts[1] != "user" && parts[1] != "node") || len(parts[2]) == 0 || len(parts[2]) > 64 {
+		if len(parts) != 3 || (parts[1] != "user" && parts[1] != "node" && parts[1] != "both") || len(parts[2]) == 0 || len(parts[2]) > 64 {
 			return errors.New("invalid named inbound tag")
 		}
 		return validateGenerationTag(parts[2])
