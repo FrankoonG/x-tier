@@ -10,11 +10,11 @@ const (
 
 func init() {
 	registerDomainRoutes(
-		DomainRoute{Path: DomainRulesPath, Method: http.MethodGet},
-		DomainRoute{Path: DomainRulesPath, Method: http.MethodPut, Mutating: true},
-		DomainRoute{Path: DomainRulesPath, Method: http.MethodDelete, Mutating: true},
-		DomainRoute{Path: DomainRuleStatePath, Method: http.MethodPatch, Mutating: true},
-		DomainRoute{Path: DomainRulePreviewPath, Method: http.MethodPost},
+		DomainRoute{Path: DomainRulesPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRulesPath, Method: http.MethodPut, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRulesPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRuleStatePath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRulePreviewPath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 	)
 }
 

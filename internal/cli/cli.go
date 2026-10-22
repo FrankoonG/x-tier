@@ -190,6 +190,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 			g.stateStore = offlineStore
 		}
 	}
+	if rest[0] == "realm" && !daemon {
+		return ExecutionResult{ExitCode: runRealmClient(g, rest[1:], os.Stdin, stdout, stderr)}
+	}
 	if isWebCredentialShow(rest) {
 		if daemon {
 			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{
@@ -508,6 +511,8 @@ func dispatch(g globals, args []string, out io.Writer) error {
 	switch args[0] {
 	case "local":
 		return dispatchLocal(g, args[1:], out)
+	case "realm":
+		return dispatchRealmDaemon(g, args[1:], out)
 	case "config":
 		if len(args) > 1 && args[1] == "validate" {
 			cfg, err := loadConfig(g)

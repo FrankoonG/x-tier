@@ -2,8 +2,15 @@ package controlapi
 
 // registerDomainRoutes lets each feature declare its routes in its own file.
 // It runs from package init, before any server or bridge reads the table, so
-// the closed-route guarantee of DomainRoutes is unchanged at runtime.
+// the closed-route guarantee of DomainRoutes is unchanged at runtime. A route
+// that does not declare its exposure rules, or breaks them, is refused before
+// anything is added.
 func registerDomainRoutes(routes ...DomainRoute) {
+	for _, route := range routes {
+		if err := ValidateDomainRoute(route); err != nil {
+			panic(err.Error())
+		}
+	}
 	for _, route := range routes {
 		if _, ok := LookupDomainRoute(route.Path, route.Method); ok {
 			panic("controlapi: duplicate domain route " + route.Method + " " + route.Path)

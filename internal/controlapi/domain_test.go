@@ -111,4 +111,18 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/connectivity/mappings",
 	"PATCH /v1/domain/connectivity/mappings",
 	"DELETE /v1/domain/connectivity/mappings",
+	// Realms
+	"GET /v1/domain/realms",
+	"POST /v1/domain/realms/show",
+	"POST /v1/domain/realms/members",
+	"POST /v1/domain/realms/events",
+	"POST /v1/domain/realms/credentials",
+	"POST /v1/domain/realms/tree",
+	"POST /v1/domain/realms/create",
+	"POST /v1/domain/realms/rename",
+	"POST /v1/domain/realms/token",
+	"POST /v1/domain/realms/join",
+	"POST /v1/domain/realms/leave",
+	"POST /v1/domain/realms/kick",
+	"POST /v1/domain/realms/rotate",
 }

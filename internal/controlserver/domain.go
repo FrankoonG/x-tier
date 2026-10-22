@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -97,13 +98,18 @@ func (s *Server) registerDomainRoutes(mux *http.ServeMux) {
 
 func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request) {
 	s.domainIngress.Add(1)
-	if _, ok := controlapi.LookupDomainRoute(r.URL.Path, r.Method); !ok {
+	route, ok := controlapi.LookupDomainRoute(r.URL.Path, r.Method)
+	if !ok {
 		if controlapi.IsDomainPath(r.URL.Path) {
 			w.Header().Set("Allow", domainAllowedMethods(r.URL.Path))
 			writeDomainResult(w, domainErrorResult(domainFailure{code: "domain.method_not_allowed", err: fmt.Errorf("method %s is not allowed", r.Method)}, http.StatusMethodNotAllowed))
 			return
 		}
 		writeDomainResult(w, domainErrorResult(domainFailure{code: "domain.not_found", err: fmt.Errorf("resource is not available")}, http.StatusNotFound))
+		return
+	}
+	if len(r.Header.Values(controlapi.TargetNodeHeader)) != 0 {
+		writeDomainResult(w, remoteTargetRefusal(route))
 		return
 	}
 
@@ -121,6 +127,17 @@ func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.handleDomainMutation(w, r)
 	}
+}
+
+// remoteTargetRefusal answers a request addressed to another node. A route
+// that remote full control may not call is refused outright (11 §14.2); the
+// others wait for remote full control itself (14 WP2.10), which forwards them
+// instead of running them here.
+func remoteTargetRefusal(route controlapi.DomainRoute) domainResult {
+	if !route.RemoteCallable() {
+		return domainErrorResult(domainFailure{code: "domain.remote_forbidden", err: errors.New("this route cannot be called on another node")}, http.StatusForbidden)
+	}
+	return domainErrorResult(domainFailure{code: "domain.remote_unavailable", err: errors.New("remote full control is not available")}, http.StatusNotImplemented)
 }
 
 func domainAllowedMethods(path string) string {
@@ -164,6 +181,8 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 			"runtime":       map[string]any{"available": false, "source": "config_only"},
 			"inbounds":      configstore.PublicInboundViews(cfg.Inbounds),
 			"warnings":      s.domainMigrationWarnings(),
+			// The realm summary replaces the peer counts (16 §6.1).
+			"realms": configops.LocalRealms(s.realmRuntime()),
 		}
 	case controlapi.DomainIdentityPath:
 		identityStatus, err := s.inspectDomainIdentityView(cfg)
@@ -383,6 +402,13 @@ func (s *Server) executeCachedDomainMutation(w http.ResponseWriter, r *http.Requ
 	}
 	defer s.commands.Done()
 
+	// A route carrying a secret never enters the idempotency cache: neither
+	// the request fingerprint nor the response body is kept (11 §13.2). A
+	// lost response is retried as a new request.
+	if route, ok := controlapi.LookupDomainRoute(r.URL.Path, r.Method); !ok || route.CarriesSecret() {
+		writeDomainResult(w, executeDomainSafely(execute, !meta.DryRun))
+		return
+	}
 	if meta.DryRun {
 		result := executeDomainSafely(execute, false)
 		writeDomainResult(w, result)
@@ -1026,6 +1052,12 @@ func classifyDomainError(err error) (string, string) {
 
 func domainErrorStatus(code string) int {
 	switch {
+	case code == configops.CodeRealmUnknown:
+		return http.StatusNotFound
+	case code == configops.CodeRealmUnavailable, code == configops.CodeRealmSeedUnreachable, code == configops.CodeRealmNoMemberReachable:
+		return http.StatusServiceUnavailable
+	case code == configops.CodeRealmFailed, code == configops.CodeRealmStateCorrupt, code == configops.CodeRealmOutcomeUnknown:
+		return http.StatusInternalServerError
 	case code == "config.revision_conflict", code == "config.in_use", strings.HasSuffix(code, "_in_use"), code == "domain.request_id_conflict":
 		return http.StatusConflict
 	case strings.HasSuffix(code, "_unknown"), code == "domain.not_found":
@@ -1043,6 +1075,10 @@ func domainErrorStatus(code string) int {
 		return http.StatusBadRequest
 	case strings.HasPrefix(code, "service."):
 		return http.StatusServiceUnavailable
+	case strings.HasPrefix(code, "realm."):
+		// The realm's state does not allow the operation: kicked, behind,
+		// already a member, a pending rotation (14 WP2.7).
+		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
 	}
@@ -1053,6 +1089,10 @@ func sanitizeDomainError(code, _ string) string {
 }
 
 func writeDomainResult(w http.ResponseWriter, result domainResult) {
+	// No domain response is stored by a client or proxy; for the routes
+	// that carry a secret this is a rule (11 §13.2), for the rest a default.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(result.status)
 	_, _ = w.Write(result.body)

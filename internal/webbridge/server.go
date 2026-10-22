@@ -416,7 +416,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	domainRoute, domainRouteOK := controlapi.LookupDomainRoute(path, r.Method)
 	mutationRequest := domainRouteOK && domainRoute.Mutating
-	if !domainRouteOK && path != SessionPath && !isAccountPath(path) && !isCertificatePath(path) && isAPINamespace(path) && mutationMethod(r.Method) {
+	if !domainRouteOK && path != SessionPath && path != SessionReauthPath && !isAccountPath(path) && !isCertificatePath(path) && isAPINamespace(path) && mutationMethod(r.Method) {
 		mutationRequest = true
 	}
 	if !s.beginRequest() {
@@ -440,6 +440,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == SessionPath {
 		s.handleWebSession(w, r)
+		return
+	}
+	if path == SessionReauthPath {
+		s.handleSessionReauth(w, r)
 		return
 	}
 	if r.URL.RawQuery != "" && isAPINamespace(path) {
@@ -490,6 +494,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !requestProofValid(r, csrf) {
 		writeRouteSessionError(w, http.StatusForbidden, "webbridge.csrf_invalid", "The session check failed.", mutationRequest)
+		return
+	}
+	if domainRouteOK && len(r.Header.Values(controlapi.TargetNodeHeader)) != 0 {
+		// The bridge forwards no request to another node yet (14 WP2.10);
+		// a route remote full control may not call is refused for good.
+		if !domainRoute.RemoteCallable() {
+			writeRouteSessionError(w, http.StatusForbidden, "webbridge.remote_forbidden", "This action cannot be run on another node.", mutationRequest)
+			return
+		}
+		writeRouteSessionError(w, http.StatusNotImplemented, "webbridge.remote_unavailable", "Managing another node is not available.", mutationRequest)
 		return
 	}
 
@@ -753,6 +767,19 @@ func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, rout
 		writeDomainBridgeError(w, http.StatusForbidden, "webbridge.csrf_invalid", body, route.Mutating)
 		return
 	}
+	if route.CarriesSecret() {
+		// Best effort: the secret does not outlive the request here.
+		defer clearBytes(body)
+	}
+	if route.NeedsReauth(domainRouteDryRun(body)) {
+		s.authMu.Lock()
+		recent := s.recentlyReauthenticatedLocked(currentSession, s.now().UTC())
+		s.authMu.Unlock()
+		if !recent {
+			writeDomainBridgeError(w, http.StatusForbidden, "webbridge.reauth_required", body, route.Mutating)
+			return
+		}
+	}
 	budget := s.readUpstreamBudget
 	if route.Mutating {
 		budget = s.mutationUpstreamBudget
@@ -768,6 +795,9 @@ func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, rout
 	}
 	w.Header().Set(CSRFHeader, currentCSRF)
 	writeUpstreamResponse(w, status, response)
+	if route.Secret == controlapi.SecretResponse {
+		clearBytes(response)
+	}
 }
 
 func (s *Server) upstream(parent context.Context, budget time.Duration, method, path string, body []byte) (int, []byte, error) {
