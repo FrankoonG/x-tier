@@ -12,6 +12,13 @@
     gap: var(--_gap);
 
     min-block-size: var(--_h);
+    /* Without a cap the label's ellipsis below never fires: the label is
+     * nowrap, so the badge's min-content width is the whole text, and an id in
+     * a narrow table cell pushed straight out of the cell instead of
+     * truncating. Capped at its container, the label is what gives way. A
+     * percentage against a shrink-to-fit parent resolves to no cap, so a badge
+     * in an auto-sized column still sizes the column exactly as before. */
+    max-inline-size: 100%;
     padding-inline: var(--_px);
     font-size: var(--_fs);
     font-weight: var(--stratum-weight-medium);

@@ -2,9 +2,6 @@
   .stratum-avatar {
     --_size: 32px;
     --_fs: var(--stratum-text-xs);
-    /* The colour a group uses to separate overlapping avatars. Override it
-     * when the avatars sit on a surface other than the default one. */
-    --_ring: var(--stratum-surface);
 
     position: relative;
     display: inline-flex;
@@ -24,6 +21,17 @@
     color: var(--stratum-text-secondary);
     background: var(--stratum-surface-active);
     border-radius: var(--stratum-radius-full);
+
+    /* The separating ring of a group. `--_ring` and `--_ring-width` are read
+     * through fallbacks and declared on the GROUP, never here: a custom
+     * property declared on an element beats the same property inherited from
+     * an ancestor, so declaring `--_ring` on every avatar made `--_ring` set on
+     * the AvatarGroup — the natural place to say "this stack sits on a card" —
+     * silently do nothing. Reading them on every avatar, rather than only on a
+     * direct child of the group, also keeps the ring on an avatar the consumer
+     * wrapped in a tooltip trigger or a link, which the group's context already
+     * promises to support. Outside a group the width falls back to zero. */
+    box-shadow: 0 0 0 var(--_ring-width, 0px) var(--_ring, var(--stratum-surface));
   }
 
   .stratum-avatar[data-size='xs'] { --_size: 20px; --_fs: var(--stratum-text-2xs); }
@@ -65,6 +73,11 @@
    * rather than a border so it does not eat into the avatar's own box and
    * change the size between grouped and ungrouped use. */
   .stratum-avatar-group {
+    /* Override `--_ring` here (or on one avatar) when the stack sits on a
+     * surface other than the default one. */
+    --_ring: var(--stratum-surface);
+    --_ring-width: 2px;
+
     display: inline-flex;
     align-items: center;
     /* Deliberately NOT row-reverse. Reversing the visual order to control
@@ -75,11 +88,10 @@
     flex-direction: row;
   }
 
-  .stratum-avatar-group > .stratum-avatar {
-    box-shadow: 0 0 0 2px var(--_ring);
-  }
-
-  .stratum-avatar-group > .stratum-avatar:not(:first-child) {
+  /* Any child, not only a bare `.stratum-avatar`: an avatar wrapped in a
+   * tooltip trigger or a link used to lose its overlap and sit apart from the
+   * stack, even though it still took the group's size. */
+  .stratum-avatar-group > * + * {
     margin-inline-start: calc(-1 * var(--stratum-space-3));
   }
 
@@ -99,10 +111,10 @@
     /* The separating ring is a shadow, which the OS drops; the border above
      * takes over, and the overlap offset is widened so two adjacent borders
      * do not merge into one thick line. */
-    .stratum-avatar-group > .stratum-avatar {
+    .stratum-avatar-group .stratum-avatar {
       box-shadow: none;
     }
-    .stratum-avatar-group > .stratum-avatar:not(:first-child) {
+    .stratum-avatar-group > * + * {
       margin-inline-start: calc(-1 * var(--stratum-space-1));
     }
   }

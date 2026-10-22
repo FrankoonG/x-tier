@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useId,
   type HTMLAttributes,
   type KeyboardEvent,
   type MouseEvent,
@@ -33,9 +34,10 @@ export interface TagProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'onSelec
   /** Adds a remove control. Also enables Backspace/Delete on a selectable tag. */
   onRemove?: () => void;
   /**
-   * Accessible name for the remove control. Include the tag's own text —
-   * a page of buttons all called "Remove" is unusable from a list of
-   * controls. Default `'Remove'`.
+   * Full accessible name for the remove control, used as given. When omitted
+   * the control is named by the localised "Remove" followed by the tag's own
+   * text ("Remove eu-west"), so a row of chips never produces a list of
+   * identical "Remove" buttons.
    */
   removeLabel?: string;
   /** Replaces the default cross glyph. */
@@ -92,7 +94,7 @@ export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(props, ref
     dot = false,
     icon,
     onRemove,
-    removeLabel = strings.remove,
+    removeLabel,
     removeIcon,
     selectable = false,
     selected,
@@ -110,6 +112,18 @@ export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(props, ref
   });
 
   const removable = typeof onRemove === 'function';
+  const hasLabel = children != null && children !== false;
+
+  // A bare "Remove" on every chip gives a screen reader's control list a run
+  // of identical entries, and choosing between them means walking back to the
+  // chips to rebuild the context the names threw away. Unless the consumer
+  // named the control outright, it is labelled by itself (its own
+  // `aria-label`, the localised verb) followed by the visible label, which
+  // works for any `children` — a string or a node — without re-deriving text.
+  const reactId = useId();
+  const removeId = `${reactId}-remove`;
+  const labelId = `${reactId}-label`;
+  const composeRemoveName = removeLabel === undefined && hasLabel;
 
   const handleRemove = (event: MouseEvent<HTMLButtonElement>) => {
     // The tag frequently sits inside a clickable row; removing it must not
@@ -134,8 +148,10 @@ export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(props, ref
           {icon}
         </span>
       )}
-      {children != null && children !== false && (
-        <span className="stratum-badge__label">{children}</span>
+      {hasLabel && (
+        <span className="stratum-badge__label" id={composeRemoveName ? labelId : undefined}>
+          {children}
+        </span>
       )}
     </>
   );
@@ -173,8 +189,10 @@ export const Tag = forwardRef<HTMLSpanElement, TagProps>(function Tag(props, ref
       {removable && (
         <button
           type="button"
+          id={composeRemoveName ? removeId : undefined}
           className="stratum-tag__remove"
-          aria-label={removeLabel}
+          aria-label={removeLabel ?? strings.remove}
+          aria-labelledby={composeRemoveName ? `${removeId} ${labelId}` : undefined}
           disabled={disabled}
           onClick={handleRemove}
         >
