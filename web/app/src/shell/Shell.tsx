@@ -95,10 +95,11 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
   const activeEntry = navEntries.find((entry) => entry.screen === screen && entry.view === view)
     ?? navEntries.find((entry) => entry.screen === screen && entry.view === null);
 
+  // Ids are namespaced: the Settings rail page and its limits screen share the key 'settings'.
   const crumbs = [
-    { id: page.key, label: page.title, onClick: () => go(page.screens[0]!, page.view ?? null) },
+    { id: `page:${page.key}`, label: page.title, onClick: () => go(page.screens[0]!, page.view ?? null) },
     // The panel entry names where you are; a screen outside the panel names itself.
-    ...((activeEntry?.label ?? screenTitle) !== page.title ? [{ id: screen, label: activeEntry?.label ?? screenTitle }] : []),
+    ...((activeEntry?.label ?? screenTitle) !== page.title ? [{ id: `screen:${screen}`, label: activeEntry?.label ?? screenTitle }] : []),
   ];
 
   return (
