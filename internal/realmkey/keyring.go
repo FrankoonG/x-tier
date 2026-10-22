@@ -55,10 +55,25 @@ func (r *KeyRing) At(id realm.RealmID, epoch realm.Epoch) (EpochKey, bool) {
 	return EpochKey{}, false
 }
 
+// Epochs returns every key held for id, newest first: the current epoch and
+// the superseded ones still inside the catch-up window. The compiler uses it
+// to emit the stale accounts of 12 §9.1 (old realm accounts, and old grant
+// accounts of each recognised descendant's past epochs).
+func (r *KeyRing) Epochs(id realm.RealmID) []EpochKey { return nil }
+
 // Install records the key of id at epoch, superseding the current one at
 // time at. It refuses an epoch not newer than the current one; restoring an
 // older epoch goes through ImportKeyRing and leaves the realm behind.
 func (r *KeyRing) Install(id realm.RealmID, epoch realm.Epoch, key Key, at time.Time) error {
+	return errors.ErrUnsupported
+}
+
+// ReplaceCurrent swaps the key of id's current epoch for the one chosen by
+// concurrent-rotation resolution (11 §10.5 rule 6), when this node had
+// already moved to that epoch on a record that lost. It refuses any epoch
+// other than the current one, so it cannot roll an epoch back or skip one.
+// Grants derived from the replaced key become invalid and are dropped.
+func (r *KeyRing) ReplaceCurrent(id realm.RealmID, epoch realm.Epoch, key Key) error {
 	return errors.ErrUnsupported
 }
 

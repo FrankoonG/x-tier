@@ -46,6 +46,13 @@ type TokenSeed struct {
 
 // SeedInbound is the public description of a seed member's inbound, including
 // the server pin without which the first connection cannot be verified.
+//
+// Open (11 §11.1 vs 12 §2.2): the token payload names no transport, flow or
+// uTLS fingerprint, which inbound_locator carries and a ws, grpc or xhttp
+// inbound needs to be dialed at all. Until the owner settles the payload,
+// WP2.1 encodes exactly these fields and the token generator offers only seed
+// inbounds on the default transport (raw TCP); extending the payload later is
+// a token v1 change and lands before 2.0 ships.
 type SeedInbound struct {
 	InboundID string
 	Protocol  Protocol
