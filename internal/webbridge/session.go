@@ -34,6 +34,9 @@ type webSessionRecord struct {
 	expires   time.Time
 	sequence  uint64
 	proofHash [sha256.Size]byte
+	// reauthAt is when this session last confirmed the password at
+	// SessionReauthPath; zero if never.
+	reauthAt time.Time
 }
 
 type loginAttemptState struct {
