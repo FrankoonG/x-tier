@@ -284,7 +284,7 @@ export function Users() {
       onRowClick={(user) => select(user.id === selected ? null : user.id)}
       activeRowKey={selected && selected !== 'new' ? selected : null}
       loading={read.pristine && read.loading} aria-label={t('users.caption')}
-      emptyState={<EmptyState headingLevel={3}
+      emptyState={<EmptyState headingLevel={2}
         title={t(users === null ? 'users.empty.notRead' : users.length ? 'users.empty.noMatch' : 'users.empty.none')}
         description={t(users === null ? 'users.empty.unknown' : users.length ? 'users.empty.tryOther'
           : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')}

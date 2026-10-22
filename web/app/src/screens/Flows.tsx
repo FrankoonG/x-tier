@@ -125,7 +125,7 @@ export function Flows() {
         * page controls below move the read, not a slice of it. */}
       <DataTable data={page?.items ?? []} columns={columns} rowKey={(flow) => `${flow.direction}:${flow.id}`} {...prefs} stackBelow={720}
         pagination={false} loading={read.pristine && read.loading} aria-label={t('flows.table')}
-        emptyState={<EmptyState headingLevel={3} size="sm"
+        emptyState={<EmptyState headingLevel={2} size="sm"
           title={t(page ? 'flows.empty.none' : 'flows.notObserved')}
           description={page ? t('flows.empty.nothing')
             : notObserved ?? (daemonError ? t('flows.why.unreachable') : read.failure?.title ?? t('flows.empty.notReadYet'))} />} />

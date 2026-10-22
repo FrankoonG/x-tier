@@ -183,7 +183,7 @@ export function Rules() {
           resetPageKey={`${query}|${[...statusFacets].join()}|${[...actionFacets].join()}`}
           onRowClick={(rule) => openEditor(rule)} activeRowKey={editing?.existing?.id ?? null}
           loading={read.pristine && read.loading} aria-label={t('rules.table')}
-          emptyState={<EmptyState headingLevel={3}
+          emptyState={<EmptyState headingLevel={2}
             title={t(rules === null ? 'rules.empty.notRead' : rules.length ? 'rules.empty.noMatch' : 'rules.empty.none')}
             description={t(rules === null ? 'rules.empty.unknown' : rules.length ? 'rules.empty.tryOther' : 'rules.empty.inboundRoute')}
             actions={rules !== null && !rules.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('rules.add')}</Button> : undefined} />} />

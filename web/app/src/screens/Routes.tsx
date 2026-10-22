@@ -243,7 +243,7 @@ export function Routes() {
           resetPageKey={`${query}|${[...statusFacets].join()}`}
           onRowClick={(route) => openEditor(route)} activeRowKey={editing?.existing?.id ?? null}
           loading={read.pristine && read.loading} aria-label={t('routes.caption')}
-          emptyState={<EmptyState headingLevel={3}
+          emptyState={<EmptyState headingLevel={2}
             title={t(routes === null ? 'routes.empty.notRead' : routes.length ? 'routes.empty.noMatch' : 'routes.empty.none')}
             description={t(routes === null ? 'routes.empty.unknown' : routes.length ? 'routes.empty.tryOther'
               : read.data?.peers.some((peer) => peer.can_dial_outbound) ? 'routes.empty.add' : 'routes.empty.needPeer')}

@@ -289,7 +289,7 @@ export function Certificates() {
       <DataTable data={visible} columns={columns} rowKey={(cert) => cert.id} {...prefs} stackBelow={720} toolbar={toolbar}
         resetPageKey={`${query}|${[...facets].join()}`}
         loading={!inventory && loading} aria-label={t('certificates.caption')}
-        emptyState={<EmptyState headingLevel={3}
+        emptyState={<EmptyState headingLevel={2}
           title={t(!certificates ? 'certificates.empty.notRead' : certificates.length ? 'certificates.empty.noMatch' : 'certificates.empty.none')}
           description={t(!certificates ? 'certificates.empty.notReadHelp' : certificates.length ? 'certificates.empty.tryOther' : 'certificates.empty.noneHelp')} />} />
       <Card variant="outlined">

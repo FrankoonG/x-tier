@@ -208,7 +208,7 @@ export function Inbounds() {
         onRowClick={(row) => openEditor(row)}
         activeRowKey={editing?.existing ? inboundID(editing.existing) : null}
         loading={read.pristine && read.loading} aria-label={t('inbounds.caption')}
-        emptyState={<EmptyState headingLevel={3} title={rows === null ? t('inbounds.empty.notRead') : rows.length ? t('inbounds.empty.noMatch') : t('inbounds.empty.none')}
+        emptyState={<EmptyState headingLevel={2} title={rows === null ? t('inbounds.empty.notRead') : rows.length ? t('inbounds.empty.noMatch') : t('inbounds.empty.none')}
           description={rows === null ? t('inbounds.empty.notReadHelp') : rows.length ? t('inbounds.empty.noMatchHelp') : t('inbounds.empty.noneHelp')}
           actions={rows !== null && !rows.length ? <Button variant="primary" disabled={!current || !protocolReady} onClick={() => openEditor(null)}>{t('inbounds.add')}</Button> : undefined} />} />
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
