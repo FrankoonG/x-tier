@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, Drawer, EmptyState, Field, FormActions, IconMore, IconPlus, IconRefresh,
-  InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, PasswordInput, Row, Screen, SegmentedControl, Select, Spinner,
-  StateMatrix, Switch, Table, Tag, Timestamp,
+  Badge, Button, Card, CardBody, CardHeader, Code, DataTable, Drawer, EmptyState, FacetMenu, Field, FormActions, IconMore, IconPlus,
+  IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, PasswordInput, Row, Screen, SearchInput, SegmentedControl, Select,
+  SelectionActions, Spinner, StateMatrix, Switch, Table, Tag, Timestamp,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
+import type { DataTableColumn } from '@stratum/ui';
 import {
   getVPN, getVPNCapabilities, getVPNStatus, vpnMutations, type VPNCapabilitiesResponse, type VPNProtocol, type VPNResponse,
   type VPNService, type VPNStatusResponse,
@@ -20,6 +20,8 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { CREDENTIAL_KEY, VPNEditor } from './vpn/VPNEditor';
 import {
   PROTOCOL_LABEL, buildVPNInput, credentialProblem, credentialState, isIPsec, newVPNDraft, userWithCredential,
@@ -54,6 +56,12 @@ export function VPN() {
   const [credential, setCredential] = useState<Credential | null>(null);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [protocolFacets, setProtocolFacets] = useState<Set<VPNProtocol>>(new Set());
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled'>>(new Set());
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const prefs = useTablePrefs('vpn');
   const afterApply = useRef<'editor' | 'credential' | null>(null);
   const rebase = useRef(false);
   const current = isVersionedReadCurrent(revisionRead, revision, read);
@@ -118,6 +126,20 @@ export function VPN() {
     summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'id'))]]} />,
   });
 
+  type Bulk = 'enable' | 'disable' | 'delete';
+  const checkedServices = (services ?? []).filter((service) => checked.has(service.id));
+  const bulkTargets = (kind: Bulk) => kind === 'enable' ? checkedServices.filter((service) => !service.enabled)
+    : kind === 'disable' ? checkedServices.filter((service) => service.enabled) : checkedServices;
+  const bulk = (kind: Bulk) => reviewBulk({
+    targets: bulkTargets(kind), label: (service) => service.id, expectedRevision: read.data?.revision, destructive: kind === 'delete',
+    operation: (service) => kind === 'delete' ? vpnMutations.remove(service.id) : vpnMutations.state(service.id, kind === 'enable'),
+    single: (service) => kind === 'delete' ? reviewRemove(service) : reviewState(service, kind === 'enable'),
+    title: (count) => t(`vpn.bulk.${kind}`, { count }),
+    confirmLabel: t(kind === 'enable' ? 'net.enable' : kind === 'disable' ? 'net.disable' : 'vpn.delete'),
+    help: t(kind === 'enable' ? 'vpn.enableDesc' : kind === 'disable' ? 'vpn.disableDesc'
+      : bulkTargets(kind).some((service) => service.users.length) ? 'vpn.deleteInUse' : 'vpn.deleteDesc'),
+  }, review, t);
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!editing || !editorCurrent || !read.data) return;
@@ -171,14 +193,16 @@ export function VPN() {
   };
 
   const statusOf = (id: string) => statuses.data?.get(id) ?? null;
-  const columns: TableColumn<VPNService>[] = [
-    { key: 'service', header: t('vpn.col.service'), cell: (service) => <Stack main={<strong>{service.id}</strong>} detail={PROTOCOL_LABEL[service.protocol]} /> },
-    { key: 'listen', header: t('vpn.col.listen'), cell: (service) => isIPsec(service.protocol)
+  const columns: DataTableColumn<VPNService>[] = [
+    { key: 'service', header: t('vpn.col.service'), value: (service) => service.id, hideable: false,
+      cell: (service) => <Stack main={<strong>{service.id}</strong>} detail={PROTOCOL_LABEL[service.protocol]} /> },
+    { key: 'listen', header: t('vpn.col.listen'), value: (service) => isIPsec(service.protocol) ? service.listen ?? null : null, cell: (service) => isIPsec(service.protocol)
       ? <Code variant="plain">{service.listen}</Code>
       : <Muted>{t('vpn.inboundRef', { id: service.id })}</Muted> },
-    { key: 'pool', header: t('vpn.col.pool'), width: 150, cell: (service) => service.pool ? <Code variant="plain">{service.pool}</Code> : <Muted>—</Muted> },
-    { key: 'users', header: t('vpn.col.users'), width: 80, align: 'end', cell: (service) => service.users.length },
-    { key: 'runtime', header: t('vpn.col.runtime'), width: 180, cell: (service) => {
+    { key: 'pool', header: t('vpn.col.pool'), width: 150, value: (service) => service.pool ?? null,
+      cell: (service) => service.pool ? <Code variant="plain">{service.pool}</Code> : <Muted>—</Muted> },
+    { key: 'users', header: t('vpn.col.users'), width: 80, align: 'end', value: (service) => service.users.length, cell: (service) => service.users.length },
+    { key: 'runtime', header: t('vpn.col.runtime'), width: 180, value: (service) => statusOf(service.id)?.data?.status.state ?? null, cell: (service) => {
       const entry = statusOf(service.id);
       if (!entry) return statuses.loading ? <Spinner size="sm" /> : <NotObserved />;
       if (!entry.data) return <NotObserved failure={entry.failure} />;
@@ -190,9 +214,9 @@ export function VPN() {
           : count !== undefined && status.state !== 'disabled' && <Small>{t(status.sessions ? 'vpn.sessionCount' : 'vpn.flowCount', { count })}</Small>}
       </Row>;
     } },
-    { key: 'enabled', header: t('net.enabled'), width: 90, cell: (service) => <Switch checked={service.enabled} aria-label={t('net.enableAria', { name: service.id })}
+    { key: 'enabled', header: t('net.enabled'), width: 90, hideable: false, cell: (service) => <Switch checked={service.enabled} aria-label={t('net.enableAria', { name: service.id })}
       disabled={!current} onCheckedChange={(enabled) => reviewState(service, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('vpn.actions'), width: 58, align: 'end', cell: (service) => (
+    { key: 'actions', header: '', headerLabel: t('vpn.actions'), width: 58, align: 'end', hideable: false, cell: (service) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: service.id })} />}>
         <MenuItem disabled={!current} onSelect={() => openEditor(service)}>{t('vpn.edit')}</MenuItem>
         <MenuItem onSelect={() => setInspecting(service.id)}>{t('vpn.statusAction')}</MenuItem>
@@ -203,6 +227,34 @@ export function VPN() {
   ];
 
   const total = services?.length ?? 0;
+  const enabledCount = (services ?? []).filter((service) => service.enabled).length;
+  const visible = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return (services ?? []).filter((service) => {
+      if (protocolFacets.size && !protocolFacets.has(service.protocol)) return false;
+      if (statusFacets.size && !statusFacets.has(service.enabled ? 'enabled' : 'disabled')) return false;
+      return !search || [service.id, service.listen ?? '', service.pool ?? ''].some((value) => value.toLowerCase().includes(search));
+    });
+  }, [services, query, protocolFacets, statusFacets]);
+  const filtering = protocolFacets.size > 0 || statusFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('vpn.filterPlaceholder')} aria-label={t('vpn.filter')} />
+      <FacetMenu label={t('vpn.protocol')} value={[...protocolFacets]} onChange={(next) => setProtocolFacets(new Set(next))}
+        options={PROTOCOLS.map((protocol) => ({
+          value: protocol, label: PROTOCOL_LABEL[protocol],
+          count: services ? services.filter((service) => service.protocol === protocol).length : null,
+        }))} />
+      <FacetMenu label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
+        { value: 'enabled', label: t('net.enabled'), count: services ? enabledCount : null },
+        { value: 'disabled', label: t('net.disabled'), count: services ? total - enabledCount : null },
+      ]} />
+      {filtering && (
+        <Button size="sm" variant="ghost" onClick={() => { setProtocolFacets(new Set()); setStatusFacets(new Set()); setQuery(''); }}>{t('console.clearFilters')}</Button>
+      )}
+    </>
+  );
   const inspected = services?.find((service) => service.id === inspecting) ?? null;
   const credentialUser = credential ? userList.find((user) => user.id === credential.draft.userId) : undefined;
   const credentialSaved = credential ? credentialState(credentialUser, credential.draft.protocol) : null;
@@ -213,27 +265,26 @@ export function VPN() {
   return (
     <Screen header={<PageHeader title={t('nav.vpn')} description={t('vpn.description')}
       meta={services ? <Badge size="sm">{total === 1 ? t('vpn.countOne') : t('vpn.count', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
-      actions={<Row gap="var(--stratum-space-4)">
+      actions={<>
+        <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+          <Button size="sm" disabled={!current || !bulkTargets('enable').length} onClick={() => bulk('enable')}>{t('net.enable')}</Button>
+          <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => bulk('disable')}>{t('net.disable')}</Button>
+          <Button size="sm" variant="danger-subtle" disabled={!current || !bulkTargets('delete').length} onClick={() => bulk('delete')}>{t('vpn.delete')}</Button>
+        </SelectionActions>
         <Button variant="default" size="sm" disabled={!usersCurrent || !userList.length} onClick={() => openCredential('', 'l2tp', false)}>{t('vpn.setCredential')}</Button>
         <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('vpn.addService')}</Button>
-      </Row>} />}>
+      </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
+      {daemonError && services?.length ? <InlineMessage variant="warning">{t('vpn.runtimeUnanswered')}</InlineMessage> : null}
 
-      <Card variant="outlined" padding="none">
-        <CardHeader title={t('vpn.services')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
-          loading={read.loading || statuses.loading} onClick={() => { void read.reload(); void statuses.reload(); void refresh(); }}>{t('shell.refresh')}</Button>} />
-        {daemonError && services?.length ? <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
-          <InlineMessage variant="warning">{t('vpn.runtimeUnanswered')}</InlineMessage>
-        </div> : null}
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={services ?? []} columns={columns} rowKey={(service) => service.id} stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('vpn.caption')}
-            emptyState={<EmptyState headingLevel={3}
-              title={services === null ? t('vpn.notReadTitle') : t('vpn.emptyTitle')}
-              description={services === null ? t('net.listUnknown') : t('vpn.emptyBody')}
-              actions={services !== null && !services.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('vpn.addService')}</Button> : undefined} />} />
-        </CardBody>
-      </Card>
+      <DataTable data={visible} columns={columns} rowKey={(service) => service.id} {...prefs} stackBelow={720} toolbar={toolbar}
+        selected={checked} onSelectedChange={setChecked} labelSelectRow={(service) => t('vpn.selectNamed', { name: service.id })}
+        resetPageKey={`${query}|${[...protocolFacets].join()}|${[...statusFacets].join()}`}
+        loading={read.pristine && read.loading} aria-label={t('vpn.caption')}
+        emptyState={<EmptyState headingLevel={3}
+          title={services === null ? t('vpn.notReadTitle') : services.length ? t('vpn.empty.noMatch') : t('vpn.emptyTitle')}
+          description={services === null ? t('net.listUnknown') : services.length ? t('vpn.empty.tryOther') : t('vpn.emptyBody')}
+          actions={services !== null && !services.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('vpn.addService')}</Button> : undefined} />} />
 
       <Drawer open={editing !== null && mutation.spec === null && credential === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? t('net.editTitle', { name: editing.existing.id }) : t('vpn.addTitle')}
@@ -305,6 +356,7 @@ export function VPN() {
           setCredential(null);
           setFormError(null);
         } else closeEditor();
+        setChecked(new Set());
         void refresh();
       }} />
     </Screen>

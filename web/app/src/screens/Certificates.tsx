@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, Combobox, Dialog, Drawer, EmptyState,
-  Field, FormActions, IconMore, IconPlus, IconRefresh, InlineMessage, Input, Menu,
-  MenuItem, NumberInput, PageHeader, Row, Screen, SegmentedControl, Table, Tag, TagInput, Textarea, toast,
+  Badge, Button, Card, CardBody, CardHeader, Code, Combobox, DataTable, Dialog, Drawer, EmptyState, FacetMenu,
+  Field, FormActions, IconMore, IconPlus, InlineMessage, Input, Menu,
+  MenuItem, NumberInput, PageHeader, Row, Screen, SearchInput, SegmentedControl, Tag, TagInput, Textarea, toast,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
+import type { DataTableColumn } from '@stratum/ui';
 import {
   CertificateFailure, changeCertificate, getCertificates,
   type CertificateInfo, type CertificateInventory, type CertificateOperation,
@@ -12,6 +12,8 @@ import {
 import { isHTTPS } from '../auth/secureTransport.ts';
 import { SecureConnectionRequired } from '../auth/SecureConnectionRequired.tsx';
 import { useT } from '../i18n';
+import { useControl } from '../state/store';
+import { useTablePrefs } from '../state/useTablePrefs';
 
 type Review = {
   title: string;
@@ -24,8 +26,18 @@ type Review = {
 
 const MAX_PEM_FILE = 128 * 1024;
 
+type Facet = 'inUse' | 'unused' | 'trust' | 'expired';
+const expired = (cert: CertificateInfo) => Date.parse(cert.not_after) <= Date.now();
+const FACETS: Record<Facet, (cert: CertificateInfo) => boolean> = {
+  inUse: (cert) => cert.in_use_by.length > 0,
+  unused: (cert) => !cert.in_use_by.length && cert.has_private_key,
+  trust: (cert) => !cert.in_use_by.length && !cert.has_private_key,
+  expired,
+};
+
 export function Certificates() {
   const { t } = useT();
+  const { epoch } = useControl();
   // Read through a ref so `reload` stays stable: its effect's cleanup wipes the
   // draft, and a language switch must not do that.
   const translate = useRef(t);
@@ -54,6 +66,9 @@ export function Certificates() {
   const live = useRef(true);
   const fileReads = useRef(0);
   const applying = useRef(false);
+  const [query, setQuery] = useState('');
+  const [facets, setFacets] = useState<Set<Facet>>(new Set());
+  const prefs = useTablePrefs('certificates');
 
   const reload = useCallback(async () => {
     if (!isHTTPS()) return;
@@ -74,7 +89,6 @@ export function Certificates() {
 
   useEffect(() => {
     live.current = true;
-    void reload();
     return () => {
       live.current = false;
       request.current?.abort();
@@ -83,6 +97,8 @@ export function Certificates() {
       ++draftTicket.current;
     };
   }, [reload]);
+  // Re-read when the panel re-reads; apart from the lifecycle above, so the draft survives it.
+  useEffect(() => { void reload(); }, [reload, epoch]);
 
   const clearDraft = () => {
     ++draftTicket.current;
@@ -218,20 +234,20 @@ export function Certificates() {
   }
 
   const ready = inventory !== null && !loading && failure === null;
-  const columns: TableColumn<CertificateInfo>[] = [
-    { key: 'name', header: t('certificates.col.name'), cell: (cert) => <div><strong>{cert.name}</strong><div><Code variant="plain">{cert.id}</Code></div></div> },
-    { key: 'domains', header: t('certificates.col.domains'), cell: (cert) => <Row gap="var(--stratum-space-2)">{cert.domains.map((domain) => <Tag key={domain} size="sm">{domain}</Tag>)}</Row> },
-    { key: 'issuer', header: t('certificates.col.issuer'), cell: (cert) => <>{cert.issuer}{cert.self_signed && <div><Badge variant="warning" size="sm">{t('certificates.selfSigned')}</Badge></div>}</> },
-    { key: 'expiry', header: t('certificates.col.expires'), width: 150, cell: (cert) => {
+  const columns: DataTableColumn<CertificateInfo>[] = [
+    { key: 'name', header: t('certificates.col.name'), value: (cert) => cert.name, hideable: false, cell: (cert) => <div><strong>{cert.name}</strong><div><Code variant="plain">{cert.id}</Code></div></div> },
+    { key: 'domains', header: t('certificates.col.domains'), value: (cert) => cert.domains.join(', '), cell: (cert) => <Row gap="var(--stratum-space-2)">{cert.domains.map((domain) => <Tag key={domain} size="sm">{domain}</Tag>)}</Row> },
+    { key: 'issuer', header: t('certificates.col.issuer'), value: (cert) => cert.issuer, cell: (cert) => <>{cert.issuer}{cert.self_signed && <div><Badge variant="warning" size="sm">{t('certificates.selfSigned')}</Badge></div>}</> },
+    { key: 'expiry', header: t('certificates.col.expires'), width: 150, value: (cert) => Number.isFinite(Date.parse(cert.not_after)) ? Date.parse(cert.not_after) : null, cell: (cert) => {
       const at = Date.parse(cert.not_after);
       return Number.isFinite(at) ? <div>{new Date(at).toLocaleDateString()}{at <= Date.now() && <div><Badge variant="danger" size="sm">{t('certificates.expired')}</Badge></div>}</div> : t('certificates.unknown');
     } },
-    { key: 'usage', header: t('certificates.col.usedBy'), cell: (cert) => cert.in_use_by.length ? <div style={{ display: 'grid', gap: 'var(--stratum-space-2)' }}>{cert.in_use_by.map((usage) => (
+    { key: 'usage', header: t('certificates.col.usedBy'), value: (cert) => cert.in_use_by.length, cell: (cert) => cert.in_use_by.length ? <div style={{ display: 'grid', gap: 'var(--stratum-space-2)' }}>{cert.in_use_by.map((usage) => (
       <span key={usage}>{usage.startsWith('inbound:') ? <a href="#/inbounds">{t('certificates.usage.inbound', { id: usage.slice(8) })}</a>
         : usage.startsWith('profile:') ? <a href="#/profiles">{t('certificates.usage.profile', { id: usage.slice(8).replace(/:trust$/, '') })}</a>
           : usage.startsWith('last-known-good:') ? t('certificates.usage.recovery') : usage === 'panel' ? t('certificates.panelHttps') : usage}</span>
     ))}</div> : <span style={{ color: 'var(--stratum-text-muted)' }}>{cert.has_private_key ? t('certificates.unused') : t('certificates.trustCert')}</span> },
-    { key: 'actions', header: '', headerLabel: t('certificates.col.actions'), width: 60, cell: (cert) => (
+    { key: 'actions', header: '', headerLabel: t('certificates.col.actions'), width: 60, hideable: false, cell: (cert) => (
       <Menu trigger={<Button variant="ghost" size="sm" iconOnly icon={<IconMore />} aria-label={t('certificates.actionsFor', { name: cert.name })} />}>
         <MenuItem onSelect={() => download(cert)}>{t('certificates.download')}</MenuItem>
         <MenuItem disabled={!ready || cert.in_use_by.length > 0} onSelect={() => void beginReview(
@@ -241,13 +257,42 @@ export function Certificates() {
     ) },
   ];
 
+  const certificates = inventory?.certificates ?? null;
+  const visible = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return (certificates ?? []).filter((cert) => {
+      if (facets.size && ![...facets].some((facet) => FACETS[facet](cert))) return false;
+      return !search || [cert.name, cert.id, cert.issuer, ...cert.domains].some((value) => value.toLowerCase().includes(search));
+    });
+  }, [certificates, query, facets]);
+  const count = (facet: Facet) => certificates ? certificates.filter(FACETS[facet]).length : null;
+  const filtering = facets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('certificates.filterPlaceholder')} aria-label={t('certificates.filter')} />
+      <FacetMenu label={t('console.facet.status')} value={[...facets]} onChange={(next) => setFacets(new Set(next))} options={[
+        { value: 'inUse', label: t('certificates.inUse'), count: count('inUse') },
+        { value: 'unused', label: t('certificates.unused'), count: count('unused') },
+        { value: 'trust', label: t('certificates.trustCert'), count: count('trust') },
+        { value: 'expired', label: t('certificates.expired'), count: count('expired') },
+      ]} />
+      {filtering && <Button size="sm" variant="ghost" onClick={() => { setFacets(new Set()); setQuery(''); }}>{t('console.clearFilters')}</Button>}
+    </>
+  );
+
   if (!isHTTPS()) return <SecureConnectionRequired />;
   return (
-    <Screen fill header={<PageHeader title={t('nav.certificates')} description={t('certificates.description')}
+    <Screen header={<PageHeader title={t('nav.certificates')} description={t('certificates.description')}
       meta={inventory ? <Badge size="sm">{inventory.certificates.length === 1 ? t('certificates.count.one') : t('certificates.count.other', { count: inventory.certificates.length })}</Badge> : <Badge variant="unknown" size="sm">{t('certificates.notRead')}</Badge>}
-      actions={<Row><Button size="sm" variant="default" icon={<IconRefresh />} loading={loading} onClick={() => void reload()}>{t('certificates.refresh')}</Button>
-        <Button size="sm" variant="primary" icon={<IconPlus />} disabled={!ready} onClick={startDraft}>{t('certificates.add')}</Button></Row>} />}>
+      actions={<Button size="sm" variant="primary" icon={<IconPlus />} disabled={!ready} onClick={startDraft}>{t('certificates.add')}</Button>} />}>
       {failure && <InlineMessage variant="warning">{failure}</InlineMessage>}
+      <DataTable data={visible} columns={columns} rowKey={(cert) => cert.id} {...prefs} stackBelow={720} toolbar={toolbar}
+        resetPageKey={`${query}|${[...facets].join()}`}
+        loading={!inventory && loading} aria-label={t('certificates.caption')}
+        emptyState={<EmptyState headingLevel={3}
+          title={t(!certificates ? 'certificates.empty.notRead' : certificates.length ? 'certificates.empty.noMatch' : 'certificates.empty.none')}
+          description={t(!certificates ? 'certificates.empty.notReadHelp' : certificates.length ? 'certificates.empty.tryOther' : 'certificates.empty.noneHelp')} />} />
       <Card variant="outlined">
         <CardHeader title={t('certificates.panelHttps')} headingLevel={2} />
         <CardBody>
@@ -262,15 +307,6 @@ export function Certificates() {
               onClick={() => void beginReview({ action: 'bind', usage: 'panel', certificate_id: panelID },
                 t('certificates.bind.title'), t('certificates.bind.description', { name: inventory?.certificates.find((cert) => cert.id === panelID)?.name ?? panelID }))}>{t('certificates.review')}</Button>
           </Row>
-        </CardBody>
-      </Card>
-      <Card variant="outlined" padding="none" fill style={{ flex: 1 }}>
-        <CardHeader padding="sm" title={t('certificates.stored')} headingLevel={2} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={inventory?.certificates ?? []} columns={columns} rowKey={(cert) => cert.id}
-            stickyHeader loading={!inventory && loading} captionHidden caption={t('certificates.caption')}
-            emptyState={<EmptyState title={inventory ? t('certificates.empty.none') : t('certificates.empty.notRead')}
-              description={inventory ? t('certificates.empty.noneHelp') : t('certificates.empty.notReadHelp')} />} />
         </CardBody>
       </Card>
       <Drawer open={editing !== null && review === null} onOpenChange={(open) => !open && clearDraft()} title={t('certificates.add')} side="right" size="lg"
