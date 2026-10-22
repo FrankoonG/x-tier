@@ -14,7 +14,7 @@ import (
 
 // batchableDomainMutations are the item operations a batch may carry: state
 // changes, removals and counter resets of one listed item each. Creating and
-// editing items, identity, settings, address books and runtime actions stay
+// editing items, identity, settings and runtime actions stay
 // single requests, each with its own review.
 var batchableDomainMutations = map[string]bool{
 	domainRouteKey(http.MethodPatch, controlapi.DomainUserStatePath):        true,

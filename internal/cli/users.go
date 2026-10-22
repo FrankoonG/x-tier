@@ -25,7 +25,7 @@ func userKickCommand(args []string) bool {
 	return len(args) >= 4 && args[0] == "local" && args[1] == "user" && args[2] == "kick"
 }
 func runtimeSideEffectCommand(args []string) bool {
-	return bootstrapExchangeCommand(args) || userKickCommand(args) || bookSyncCommand(args) || connectivityMutationCommand(args)
+	return userKickCommand(args) || connectivityMutationCommand(args)
 }
 func connectivityMutationCommand(args []string) bool {
 	return len(args) >= 4 && args[0] == "local" && args[1] == "connectivity" && args[2] == "mapping" && (args[3] == "add" || args[3] == "renew" || args[3] == "remove")

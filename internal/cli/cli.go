@@ -267,7 +267,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 	}
 	if err := dispatch(g, rest, stdout); err != nil {
 		result := ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, err)}
-		if errorCode(err) == "book.bootstrap_commit_unknown" || errorCode(err) == "user.kick_outcome_unknown" || errorCode(err) == "connectivity.outcome_uncertain" {
+		if errorCode(err) == "user.kick_outcome_unknown" || errorCode(err) == "connectivity.outcome_uncertain" {
 			result.ExitCode = controlapi.IndeterminateExitCode
 			result.Outcome = controlapi.MutationOutcomeIndeterminate
 		}
@@ -567,8 +567,6 @@ func dispatchLocal(g globals, args []string, out io.Writer) error {
 		return localStatus(g, out)
 	case "identity":
 		return localIdentity(g, args[1:], out)
-	case "book":
-		return localBook(g, args[1:], out)
 	case "route":
 		return localRoute(g, args[1:], out)
 	case "user":
@@ -1791,32 +1789,6 @@ func commandMutates(args []string) bool {
 		return action == "put" || action == "apply" || action == "unbind" || action == "enable" || action == "disable" || action == "remove"
 	case "identity":
 		return action == "init" || action == "rename"
-	case "book":
-		if action == "auth" && len(args) >= 4 {
-			return args[3] == "publish" || args[3] == "rotate"
-		}
-		if action == "history" && len(args) >= 4 {
-			return args[3] == "apply" || args[3] == "renew-member" || args[3] == "renew-admission"
-		}
-		if action == "directory" && len(args) >= 4 {
-			return args[3] == "apply"
-		}
-		if action == "presence" && len(args) >= 4 {
-			return args[3] == "publish"
-		}
-		if action == "sync" && len(args) >= 4 {
-			return args[3] == "pull"
-		}
-		if action == "invite" && len(args) >= 4 {
-			return args[3] == "issue" || args[3] == "revoke"
-		}
-		if action == "enrollment" && len(args) >= 4 {
-			return args[3] == "prepare" || args[3] == "cancel" || args[3] == "accept"
-		}
-		if action == "governance" && len(args) >= 4 {
-			return args[3] == "init" || args[3] == "publish" || args[3] == "checkpoint" || args[3] == "apply" || args[3] == "trust-publish"
-		}
-		return action == "init" || action == "publish-profile" || action == "rotate-keys"
 	case "settings":
 		return action == "set"
 	case "config":

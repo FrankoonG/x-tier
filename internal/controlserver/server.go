@@ -117,14 +117,6 @@ type CommittedRevisionReconciler interface {
 	ReconcileCommittedRevision(context.Context, int64) (controlapi.ReconcileStatus, error)
 }
 
-// BookSecurityLifecycle is a separate barrier from configuration revisions.
-// Pause cancels and joins live book protocol work before local signed state is
-// changed; Resume rebuilds admission only from the resulting protected state.
-type BookSecurityLifecycle interface {
-	PauseBookSecurity(context.Context) error
-	ResumeBookSecurity(context.Context) error
-}
-
 func Start(ctx context.Context, addr, configPath string, providers ...StatusProvider) (*Server, error) {
 	return start(ctx, addr, configPath, "", nil, providers...)
 }
@@ -231,20 +223,11 @@ func start(ctx context.Context, addr, configPath, ownershipKey string, store *st
 			if runtime, ok := statusProvider.(cli.ConnectivityRuntime); ok {
 				ctx = cli.WithConnectivityRuntime(ctx, runtime)
 			}
-			if runtime, ok := statusProvider.(cli.BookPresenceRuntime); ok {
-				ctx = cli.WithBookPresenceRuntime(ctx, runtime)
-			}
-			if runtime, ok := statusProvider.(cli.BookSyncRuntime); ok {
-				ctx = cli.WithBookSyncRuntime(ctx, runtime)
-			}
 			if runtime, ok := statusProvider.(cli.UserRuntime); ok {
 				ctx = cli.WithUserRuntime(ctx, runtime)
 			}
 			if runtime, ok := statusProvider.(cli.RouteRuntime); ok {
 				ctx = cli.WithRouteRuntime(ctx, runtime)
-			}
-			if runtime, ok := statusProvider.(cli.BootstrapRuntime); ok {
-				ctx = cli.WithBootstrapRuntime(ctx, runtime)
 			}
 			if store != nil {
 				return cli.RunOwnedDaemonStoreContext(ctx, args, ownershipKey, store, stdout, stderr)
@@ -493,7 +476,7 @@ func (s *Server) executeCommand(req controlapi.Request) controlapi.Response {
 	mutates := cli.CommandMutates(req.Args) && !req.DryRun
 	if !mutates {
 		if isRuntimeSideEffectCommand(req.Args) && !req.DryRun {
-			return s.executeBootstrapExchange(req)
+			return s.executeRuntimeSideEffect(req)
 		}
 		if isRuntimeReloadCommand(req.Args) {
 			if reloader, ok := s.status.(RuntimeReloader); ok {
@@ -559,25 +542,22 @@ func (s *Server) executeCommand(req controlapi.Request) controlapi.Response {
 	}
 }
 
-// Bootstrap changes the sponsor's durable state but must not hold the local
-// mutation gates: enrollment cancellation needs those gates while the network
-// exchange is running. It still requires one execution per request ID, a bounded
-// worker, and an indeterminate result if that worker does not return reliably.
-func isBootstrapExchangeCommand(args []string) bool {
-	return len(args) >= 4 && args[0] == "local" && args[1] == "book" && args[2] == "bootstrap" && args[3] == "exchange"
-}
+// Runtime side effects (user kick, connectivity mappings) change live state
+// but must not hold the local mutation gates. They still require one execution
+// per request ID, a bounded worker, and an indeterminate result if that worker
+// does not return reliably.
 func isRuntimeSideEffectCommand(args []string) bool {
 	if len(args) >= 4 && args[0] == "local" && args[1] == "connectivity" && args[2] == "mapping" && (args[3] == "add" || args[3] == "renew" || args[3] == "remove") {
 		return true
 	}
-	return isBootstrapExchangeCommand(args) || len(args) >= 4 && args[0] == "local" && (args[1] == "user" && args[2] == "kick" || args[1] == "book" && args[2] == "sync" && args[3] == "pull")
+	return len(args) >= 4 && args[0] == "local" && args[1] == "user" && args[2] == "kick"
 }
 
 func commandHasSideEffects(req controlapi.Request) bool {
 	return !req.DryRun && (cli.CommandMutates(req.Args) || isRuntimeSideEffectCommand(req.Args))
 }
 
-func (s *Server) executeBootstrapExchange(req controlapi.Request) controlapi.Response {
+func (s *Server) executeRuntimeSideEffect(req controlapi.Request) controlapi.Response {
 	executionCtx, cancel := s.mutationContext()
 	defer cancel()
 	done := make(chan controlapi.Response, 1)
@@ -598,36 +578,13 @@ func (s *Server) executeBootstrapExchange(req controlapi.Request) controlapi.Res
 		return response
 	case <-executionCtx.Done():
 		s.pinRequestExecution(req.RequestID, executionDone)
-		if !isBootstrapExchangeCommand(req.Args) {
-			return indeterminateCommandResponse(req, "control.runtime_operation_timeout", "runtime operation did not return; read back its current state before retry")
-		}
-		return indeterminateCommandResponse(req, "control.bootstrap_timeout", "bootstrap execution did not return; sponsor consumption requires reconciliation")
+		return indeterminateCommandResponse(req, "control.runtime_operation_timeout", "runtime operation did not return; read back its current state before retry")
 	}
 }
 
-func (s *Server) executeConfigCLICommand(ctx context.Context, req controlapi.Request) (response controlapi.Response) {
-	if cli.BookResourceCommand(req.Args) && cli.CommandMutates(req.Args) && !cli.BookPresenceCommand(req.Args) && !cli.BookSyncCommand(req.Args) && !req.DryRun {
-		if lifecycle, ok := s.status.(BookSecurityLifecycle); ok {
-			if err := lifecycle.PauseBookSecurity(ctx); err != nil {
-				return runtimeCommandErrorResponse(req.JSON, publicerr.Errorf("service.book_security_pause_failed", "live book sessions could not be stopped before mutation"))
-			}
-			defer func() {
-				recovery, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if err := lifecycle.ResumeBookSecurity(recovery); err != nil {
-					failed := runtimeCommandErrorResponse(req.JSON, publicerr.Errorf("service.book_security_resume_failed", "book state was handled but protocol admission remains stopped"))
-					response = withMutationOutcome(failed, response.Applied, response.Outcome)
-				}
-			}()
-		}
-	}
-	response = s.executeCLICommand(ctx, req)
+func (s *Server) executeConfigCLICommand(ctx context.Context, req controlapi.Request) controlapi.Response {
+	response := s.executeCLICommand(ctx, req)
 	if !response.Applied || response.Outcome != controlapi.MutationOutcomeApplied {
-		return response
-	}
-	if cli.BookResourceCommand(req.Args) {
-		// Books have a separate CAS inventory. Its committed revision must not
-		// be mistaken for a new configuration generation to install in Xray.
 		return response
 	}
 	if req.Revision == math.MaxInt64 {
@@ -690,39 +647,10 @@ func (s *Server) executeCLICommand(ctx context.Context, req controlapi.Request) 
 	}, result.Applied, result.Outcome)
 }
 
-// Only this exact read-only operation carries a bounded public proof as
-// base64url. Prefix matches, extra arguments and malformed book IDs keep the
-// ordinary cap. Stderr is never eligible for the larger allowance.
+// Only this exact read-only listing may exceed the ordinary stdout cap.
+// Stderr is never eligible for the larger allowance.
 func commandStdoutLimit(args []string) int {
 	if len(args) >= 3 && args[0] == "local" && args[1] == "flow" && args[2] == "list" {
-		return maxProofExportOutputBytes
-	}
-	if len(args) >= 5 && args[0] == "local" && args[1] == "book" && args[2] == "history" && args[3] == "export" && validAuthorizationDigest(args[4]) {
-		return maxProofExportOutputBytes
-	}
-	// The directory has a 1 MiB signed bundle cap. Readable plus exact-wire
-	// export fits the 3 MiB command cap and existing 4 MiB response envelope.
-	if len(args) >= 5 && args[0] == "local" && args[1] == "book" && args[2] == "directory" && validAuthorizationDigest(args[4]) {
-		switch args[3] {
-		case "list", "export":
-			if len(args) == 5 {
-				return maxProofExportOutputBytes
-			}
-		case "show":
-			if len(args) == 6 {
-				return maxProofExportOutputBytes
-			}
-		case "apply":
-			return maxProofExportOutputBytes
-		}
-	}
-
-	if len(args) == 6 && args[0] == "local" && args[1] == "book" && args[2] == "invite" && args[3] == "result" && validAuthorizationDigest(args[4]) && len(args[5]) == 32 && !cli.CommandMutates(args) {
-		if _, err := hex.DecodeString(args[5]); err == nil && strings.ToLower(args[5]) == args[5] {
-			return 192 << 10
-		}
-	}
-	if len(args) == 5 && args[0] == "local" && args[1] == "book" && args[2] == "governance" && args[3] == "proof-export" && validAuthorizationDigest(args[4]) && !cli.CommandMutates(args) {
 		return maxProofExportOutputBytes
 	}
 	return maxCommandOutputBytes

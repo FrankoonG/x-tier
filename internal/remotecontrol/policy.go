@@ -190,45 +190,6 @@ func Classify(args []string) (Operation, error) {
 		default:
 			return op, ErrCommand
 		}
-	case "book":
-		if action == "bootstrap" {
-			return op, ErrCommand
-		}
-		switch action {
-		case "list", "show", "export":
-			op.Scope = "book.read"
-		case "init", "publish-profile", "rotate-keys":
-			op.Scope = "book.write"
-			op.Mutation = true
-		case "sync":
-			if len(args) < 4 {
-				return op, ErrCommand
-			}
-			switch args[3] {
-			case "status":
-				op.Scope = "book.read"
-			case "pull":
-				op.Scope = "book.write"
-				op.Mutation = true
-			default:
-				return op, ErrCommand
-			}
-		case "governance", "enrollment", "invite", "directory", "presence", "auth", "history":
-			if len(args) < 4 {
-				return op, ErrCommand
-			}
-			switch args[3] {
-			case "list", "show", "result", "export", "proof-export", "proof-check", "explain":
-				op.Scope = "book.read"
-			case "init", "publish", "checkpoint", "apply", "trust-publish", "prepare", "cancel", "accept", "issue", "revoke", "rotate", "renew-member", "renew-admission":
-				op.Scope = "book.write"
-				op.Mutation = true
-			default:
-				return op, ErrCommand
-			}
-		default:
-			return op, ErrCommand
-		}
 	case "certificate":
 		switch action {
 		case "list", "show":
