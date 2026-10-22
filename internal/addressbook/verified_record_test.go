@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 func TestVerifyRecordHighSequenceIsNotVersionAcceptance(t *testing.T) {
@@ -66,7 +67,7 @@ func TestVerifyRecordRejectsWrongBookWriterPurposeAndTampering(t *testing.T) {
 	f := newFixture(t)
 	header := f.header(t, BookCheckpoint, "", 42, Digest(strings.Repeat("b", 64)))
 	signed := f.sign(t, header, `{"name":"checkpoint"}`)
-	if _, err := VerifyRecord(context.Background(), BookID(strings.Repeat("c", 64)), signed.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrAuthority) {
+	if _, err := VerifyRecord(context.Background(), realm.RealmID(strings.Repeat("c", 64)), signed.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrAuthority) {
 		t.Fatal("trusted authorizer bypassed explicit expected book", err)
 	}
 	if _, err := VerifyRecord(context.Background(), "", signed.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrAuthority) {
@@ -93,7 +94,7 @@ func TestVerifyRecordRejectsWrongBookWriterPurposeAndTampering(t *testing.T) {
 			case "key":
 				value.SignerKeyID = "untrusted-key"
 			case "epoch":
-				value.KeyEpoch++
+				value.RealmEpoch++
 			case "purpose":
 				value.Purpose = "identity-proof"
 			case "payload":
@@ -147,7 +148,7 @@ func TestVerifyRecordRequiresSchemaLimitsAndLiveContext(t *testing.T) {
 	if _, err := VerifyRecord(context.Background(), f.book, badSchema.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrSchema) {
 		t.Fatal("invalid business schema accepted", err)
 	}
-	for _, wire := range [][]byte{nil, bytes.Repeat([]byte("x"), f.limits.MaxEnvelopeBytes+1), append(signed.Bytes(), '\n'), append([]byte(`{"book_id":"duplicate",`), signed.Bytes()[1:]...)} {
+	for _, wire := range [][]byte{nil, bytes.Repeat([]byte("x"), f.limits.MaxEnvelopeBytes+1), append(signed.Bytes(), '\n'), append([]byte(`{"realm_id":"duplicate",`), signed.Bytes()[1:]...)} {
 		if _, err := VerifyRecord(context.Background(), f.book, wire, f.auth(), fixtureSchema(), f.now, f.limits); err == nil {
 			t.Fatal("oversize/noncanonical/duplicate wire accepted")
 		}
@@ -199,8 +200,8 @@ func TestVerifiedRecordDetachedViewsAndOpaqueDecoder(t *testing.T) {
 	header := verified.Header()
 	header.Sequence = 1
 	scope := verified.SigningScope()
-	scope.BookID = ""
-	if verified.Header() != signed.Header() || verified.SigningScope().BookID != f.book || verified.Digest() != signed.Digest() || !bytes.Equal(verified.Bytes(), signed.Bytes()) || !bytes.Equal(verified.Payload(), []byte(`{"name":"checkpoint"}`)) {
+	scope.RealmID = ""
+	if verified.Header() != signed.Header() || verified.SigningScope().RealmID != f.book || verified.Digest() != signed.Digest() || !bytes.Equal(verified.Bytes(), signed.Bytes()) || !bytes.Equal(verified.Payload(), []byte(`{"name":"checkpoint"}`)) {
 		t.Fatal("caller or validator modified retained verification evidence")
 	}
 	var forged VerifiedRecord

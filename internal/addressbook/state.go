@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 // State is immutable to callers. Apply clones the index before changing a
 // record; all payload/evidence accessors return detached copies.
 type State struct {
-	book     BookID
+	book     realm.RealmID
 	revision uint64
 	records  map[Digest]entry
 }
@@ -60,15 +61,15 @@ type RecordView struct {
 	Tombstone, Stale, Quarantined, Fork bool
 }
 
-func NewState(book BookID) (State, error) {
+func NewState(book realm.RealmID) (State, error) {
 	if !validDigest(string(book)) {
 		return State{}, ErrSchema
 	}
 	return State{book: book, records: make(map[Digest]entry)}, nil
 }
-func (s State) BookID() BookID   { return s.book }
-func (s State) Revision() uint64 { return s.revision }
-func (s State) Len() int         { return len(s.records) }
+func (s State) RealmID() realm.RealmID { return s.book }
+func (s State) Revision() uint64       { return s.revision }
+func (s State) Len() int               { return len(s.records) }
 
 // HeadWire returns a detached copy of the stored signed head. It grants no
 // visibility or admission: export callers must enforce their own evaluator
@@ -118,7 +119,7 @@ func isolationFor(kind Kind) Isolation {
 	}
 }
 func (s State) quarantined(scope SigningScope) bool {
-	stream, _ := StreamID(scope.BookID, scope.Kind, scope.LogicalOwner, scope.ResourceID)
+	stream, _ := StreamID(scope.RealmID, scope.Kind, scope.LogicalOwner, scope.ResourceID)
 	for id, record := range s.records {
 		if !record.hasFork() {
 			continue
@@ -160,7 +161,7 @@ func Apply(ctx context.Context, state State, wire []byte, authorizer Authorizer,
 		return fail(err)
 	}
 	h := incoming.envelope.Header
-	if h.BookID != state.book {
+	if h.RealmID != state.book {
 		return fail(ErrAuthority)
 	}
 	if state.quarantined(incoming.scope) {
@@ -169,10 +170,10 @@ func Apply(ctx context.Context, state State, wire []byte, authorizer Authorizer,
 	previous, exists := state.records[h.StreamID]
 	if exists {
 		old := previous.head.envelope.Header
-		if h.KeyEpoch < old.KeyEpoch || h.KeyEpoch == old.KeyEpoch && h.Sequence < old.Sequence {
+		if h.RealmEpoch < old.RealmEpoch || h.RealmEpoch == old.RealmEpoch && h.Sequence < old.Sequence {
 			return fail(ErrStale)
 		}
-		if h.KeyEpoch == old.KeyEpoch && h.Sequence == old.Sequence {
+		if h.RealmEpoch == old.RealmEpoch && h.Sequence == old.Sequence {
 			if incoming.digest == previous.head.digest {
 				return state, Result{Outcome: Duplicate, StreamID: h.StreamID, Digest: incoming.digest, Revision: state.revision}, nil
 			}
@@ -196,7 +197,7 @@ func Apply(ctx context.Context, state State, wire []byte, authorizer Authorizer,
 		if !incoming.acceptedSnapshot && !incoming.ownerSnapshot && (h.Sequence != 1 || h.PreviousDigest != "") {
 			return fail(ErrPredecessor)
 		}
-		if !incoming.acceptedSnapshot && incoming.ownerSnapshot && h.KeyEpoch == 1 && h.Sequence == 1 && h.PreviousDigest != "" {
+		if !incoming.acceptedSnapshot && incoming.ownerSnapshot && h.RealmEpoch == 1 && h.Sequence == 1 && h.PreviousDigest != "" {
 			return fail(ErrPredecessor)
 		}
 		if len(state.records) >= limits.MaxStreams {
@@ -216,13 +217,13 @@ func Apply(ctx context.Context, state State, wire []byte, authorizer Authorizer,
 		}
 	} else {
 		old := previous.head.envelope.Header
-		if !incoming.acceptedSnapshot && incoming.ownerSnapshot && h.KeyEpoch != old.KeyEpoch && h.Sequence > incoming.maxAdvance {
+		if !incoming.acceptedSnapshot && incoming.ownerSnapshot && h.RealmEpoch != old.RealmEpoch && h.Sequence > incoming.maxAdvance {
 			return fail(ErrSequenceJump)
 		}
 		if previous.head.tombstone && !incoming.tombstone {
 			return fail(ErrTombstoned)
 		}
-		if !incoming.acceptedSnapshot && h.KeyEpoch == old.KeyEpoch {
+		if !incoming.acceptedSnapshot && h.RealmEpoch == old.RealmEpoch {
 			if h.Sequence-old.Sequence > incoming.maxAdvance {
 				return fail(ErrSequenceJump)
 			}
@@ -232,7 +233,7 @@ func Apply(ctx context.Context, state State, wire []byte, authorizer Authorizer,
 		} else if !incoming.acceptedSnapshot && h.Sequence != 1 && !incoming.ownerSnapshot {
 			return fail(ErrPredecessor)
 		}
-		if !incoming.acceptedSnapshot && h.PreviousDigest != previous.head.digest && (!incoming.ownerSnapshot || h.KeyEpoch == old.KeyEpoch && h.Sequence == old.Sequence+1) {
+		if !incoming.acceptedSnapshot && h.PreviousDigest != previous.head.digest && (!incoming.ownerSnapshot || h.RealmEpoch == old.RealmEpoch && h.Sequence == old.Sequence+1) {
 			return fail(ErrPredecessor)
 		}
 	}
@@ -255,9 +256,9 @@ func finishTransition(old, next State, record verifiedRecord, outcome Outcome, i
 // Keeping it beside an attacker-replaceable snapshot alone is not rollback
 // protection. A previously initialized missing object must not become Genesis.
 type Fence struct {
-	BookID   BookID `json:"book_id"`
-	Revision uint64 `json:"revision"`
-	Digest   Digest `json:"digest"`
+	RealmID  realm.RealmID `json:"realm_id"`
+	Revision uint64        `json:"revision"`
+	Digest   Digest        `json:"digest"`
 }
 type Snapshot struct {
 	Data  []byte
@@ -278,7 +279,7 @@ type storedForkPair struct {
 }
 type stateDocument struct {
 	Version  uint32                 `json:"version"`
-	BookID   BookID                 `json:"book_id"`
+	RealmID  realm.RealmID          `json:"realm_id"`
 	Revision uint64                 `json:"revision"`
 	Records  map[Digest]storedEntry `json:"records"`
 }
@@ -300,7 +301,7 @@ func encodeSnapshot(state State, limits Limits, reserveEvidence bool) (Snapshot,
 	if !limits.valid() || state.records == nil || !validDigest(string(state.book)) || len(state.records) > limits.MaxStreams {
 		return Snapshot{}, ErrSnapshot
 	}
-	document := stateDocument{Version: Version, BookID: state.book, Revision: state.revision, Records: make(map[Digest]storedEntry, len(state.records))}
+	document := stateDocument{Version: Version, RealmID: state.book, Revision: state.revision, Records: make(map[Digest]storedEntry, len(state.records))}
 	for id, record := range state.records {
 		entry := storedEntry{Head: witness(record.head)}
 		if record.fork != nil {
@@ -340,14 +341,14 @@ func encodeSnapshot(state State, limits Limits, reserveEvidence bool) (Snapshot,
 	if reserveEvidence && len(data)+reserved > limits.MaxSnapshotBytes {
 		return Snapshot{}, ErrLimit
 	}
-	return Snapshot{Data: data, Fence: Fence{BookID: state.book, Revision: state.revision, Digest: snapshotDigest(data)}}, nil
+	return Snapshot{Data: data, Fence: Fence{RealmID: state.book, Revision: state.revision, Digest: snapshotDigest(data)}}, nil
 }
 
 // RestoreSnapshot validates framing/signatures and an exact trusted fence.
 // Historical signing keys are kept for evidence verification, not admitted as
 // current authorities. Every subsequent Apply calls Authorizer again.
 func RestoreSnapshot(snapshot Snapshot, limits Limits) (State, error) {
-	if !limits.valid() || !validDigest(string(snapshot.Fence.BookID)) || !validDigest(string(snapshot.Fence.Digest)) ||
+	if !limits.valid() || !validDigest(string(snapshot.Fence.RealmID)) || !validDigest(string(snapshot.Fence.Digest)) ||
 		snapshotDigest(snapshot.Data) != snapshot.Fence.Digest {
 		return State{}, ErrRollback
 	}
@@ -355,25 +356,25 @@ func RestoreSnapshot(snapshot Snapshot, limits Limits) (State, error) {
 		return State{}, ErrSnapshot
 	}
 	var document stateDocument
-	if strictDecode(snapshot.Data, &document) != nil || document.Version != Version || document.BookID != snapshot.Fence.BookID ||
+	if strictDecode(snapshot.Data, &document) != nil || document.Version != Version || document.RealmID != snapshot.Fence.RealmID ||
 		document.Revision != snapshot.Fence.Revision || document.Records == nil || len(document.Records) > limits.MaxStreams ||
 		document.Revision < uint64(len(document.Records)) {
 		return State{}, ErrSnapshot
 	}
-	state := State{book: document.BookID, revision: document.Revision, records: make(map[Digest]entry, len(document.Records))}
+	state := State{book: document.RealmID, revision: document.Revision, records: make(map[Digest]entry, len(document.Records))}
 	owners, signers := map[string]int{}, map[string]int{}
 	minimumRevision := uint64(len(document.Records))
 	for id, saved := range document.Records {
 		head, err := restoreWitness(saved.Head, limits)
-		if err != nil || head.envelope.StreamID != id || head.scope.BookID != state.book {
+		if err != nil || head.envelope.StreamID != id || head.scope.RealmID != state.book {
 			return State{}, ErrSnapshot
 		}
 		value := entry{head: head}
 		if saved.Fork != nil {
 			minimumRevision++
 			fork, err := restoreWitness(*saved.Fork, limits)
-			if err != nil || fork.envelope.StreamID != id || fork.scope.BookID != state.book ||
-				fork.envelope.KeyEpoch != head.envelope.KeyEpoch || fork.envelope.Sequence != head.envelope.Sequence ||
+			if err != nil || fork.envelope.StreamID != id || fork.scope.RealmID != state.book ||
+				fork.envelope.RealmEpoch != head.envelope.RealmEpoch || fork.envelope.Sequence != head.envelope.Sequence ||
 				fork.digest == head.digest {
 				return State{}, ErrSnapshot
 			}
@@ -388,7 +389,7 @@ func RestoreSnapshot(snapshot Snapshot, limits Limits) (State, error) {
 				return State{}, ErrSnapshot
 			}
 			second, err := restoreWitness(saved.HistoricalFork.Second, limits)
-			if err != nil || !sameOwnerFork(first, second) || first.envelope.StreamID != id || first.scope.BookID != state.book || first.scope.LogicalOwner != head.scope.LogicalOwner {
+			if err != nil || !sameOwnerFork(first, second) || first.envelope.StreamID != id || first.scope.RealmID != state.book || first.scope.LogicalOwner != head.scope.LogicalOwner {
 				return State{}, ErrSnapshot
 			}
 			value.historicalFork = &verifiedForkPair{first: first, second: second}
@@ -432,7 +433,7 @@ func restoreWitness(saved storedWitness, limits Limits) (verifiedRecord, error) 
 	if err != nil {
 		return verifiedRecord{}, err
 	}
-	id, err := StreamID(scope.BookID, scope.Kind, scope.LogicalOwner, scope.ResourceID)
+	id, err := StreamID(scope.RealmID, scope.Kind, scope.LogicalOwner, scope.ResourceID)
 	if err != nil || id != e.StreamID {
 		return verifiedRecord{}, ErrSchema
 	}

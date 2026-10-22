@@ -158,7 +158,7 @@ func TestOwnerEvidenceRejectsMismatchedForgedOrUnapprovedInputs(t *testing.T) {
 		},
 		"unaccepted-epoch": func() ([]byte, []byte, Authorizer) {
 			h := second.Header()
-			h.KeyEpoch = 2
+			h.RealmEpoch = 2
 			r := f.sign(t, h, `{"name":"unaccepted key"}`)
 			return first.Bytes(), r.Bytes(), ownerSnapshotAuthority(f)
 		},
