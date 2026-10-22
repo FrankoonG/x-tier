@@ -31,9 +31,9 @@
 
   /* Heights match Button so a Select and a Button sit on the same baseline in
    * a toolbar. Kept in step with Button.css deliberately. */
-  .stratum-select[data-size='sm'] { --_h: 26px; --_px: var(--stratum-space-5); --_fs: var(--stratum-text-xs); }
-  .stratum-select[data-size='md'] { --_h: 32px; --_px: var(--stratum-space-6); --_fs: var(--stratum-text-sm); }
-  .stratum-select[data-size='lg'] { --_h: 38px; --_px: var(--stratum-space-8); --_fs: var(--stratum-text-md); }
+  .stratum-select[data-size='sm'] { --_h: var(--stratum-control-sm); --_px: var(--stratum-space-5); --_fs: var(--stratum-text-xs); }
+  .stratum-select[data-size='md'] { --_h: var(--stratum-control-md); --_px: var(--stratum-space-6); --_fs: var(--stratum-text-sm); }
+  .stratum-select[data-size='lg'] { --_h: var(--stratum-control-lg); --_px: var(--stratum-space-8); --_fs: var(--stratum-text-md); }
 
   .stratum-select[data-full-width] {
     display: flex;

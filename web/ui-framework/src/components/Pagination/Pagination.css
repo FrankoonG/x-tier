@@ -1,6 +1,6 @@
 @layer stratum.components {
   .stratum-pagination {
-    --_h: 30px;
+    --_h: 34px;
     --_fs: var(--stratum-text-sm);
     --_gap: var(--stratum-space-2);
     /* Same height, published under a name the nested <Select> does not define
@@ -17,7 +17,7 @@
   }
 
   .stratum-pagination[data-size='sm'] {
-    --_h: 24px;
+    --_h: 28px;
     --_fs: var(--stratum-text-xs);
     --_gap: var(--stratum-space-1);
   }
@@ -130,8 +130,8 @@
     color: var(--stratum-text-muted);
   }
   .stratum-pagination__button--step > svg {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
   }
   /* The step glyphs point along the reading direction. The list mirrors under
    * RTL, so "previous" moves to the right-hand end — and a chevron still

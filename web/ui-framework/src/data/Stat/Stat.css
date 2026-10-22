@@ -51,9 +51,7 @@
    * number is the content. */
   .stratum-stat__label {
     color: var(--stratum-text-subtle);
-    font-size: var(--stratum-text-2xs);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-size: var(--stratum-text-xs);
   }
 
   /* -- Value ---------------------------------------------------------------- */

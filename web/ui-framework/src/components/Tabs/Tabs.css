@@ -265,9 +265,9 @@
     transition: var(--stratum-transition-control);
   }
 
-  .stratum-tab[data-size='sm'] { --_h: 28px; --_px: var(--stratum-space-5); --_fs: var(--stratum-text-xs); }
-  .stratum-tab[data-size='md'] { --_h: 34px; --_px: var(--stratum-space-6); --_fs: var(--stratum-text-sm); }
-  .stratum-tab[data-size='lg'] { --_h: 40px; --_px: var(--stratum-space-8); --_fs: var(--stratum-text-md); }
+  .stratum-tab[data-size='sm'] { --_h: 32px; --_px: var(--stratum-space-5); --_fs: var(--stratum-text-xs); }
+  .stratum-tab[data-size='md'] { --_h: 38px; --_px: var(--stratum-space-6); --_fs: var(--stratum-text-sm); }
+  .stratum-tab[data-size='lg'] { --_h: 44px; --_px: var(--stratum-space-8); --_fs: var(--stratum-text-md); }
 
   .stratum-tab[data-orientation='vertical'] {
     justify-content: flex-start;

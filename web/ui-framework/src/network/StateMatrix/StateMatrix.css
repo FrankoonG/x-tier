@@ -128,9 +128,7 @@
     color: var(--stratum-text-subtle);
     /* Axis names are chrome; the value is the content. Uppercase micro-label
      * keeps them scannable without competing for attention. */
-    font-size: var(--stratum-text-2xs);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-size: var(--stratum-text-xs);
   }
 
   .stratum-state-matrix__value {

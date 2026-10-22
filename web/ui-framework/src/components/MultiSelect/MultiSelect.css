@@ -27,9 +27,9 @@
     transition: var(--stratum-transition-control);
   }
 
-  .stratum-multiselect[data-size='sm'] { --_h: 26px; --_px: var(--stratum-space-3); --_fs: var(--stratum-text-xs); }
-  .stratum-multiselect[data-size='md'] { --_h: 32px; --_px: var(--stratum-space-4); --_fs: var(--stratum-text-sm); }
-  .stratum-multiselect[data-size='lg'] { --_h: 38px; --_px: var(--stratum-space-5); --_fs: var(--stratum-text-md); }
+  .stratum-multiselect[data-size='sm'] { --_h: var(--stratum-control-sm); --_px: var(--stratum-space-3); --_fs: var(--stratum-text-xs); }
+  .stratum-multiselect[data-size='md'] { --_h: var(--stratum-control-md); --_px: var(--stratum-space-4); --_fs: var(--stratum-text-sm); }
+  .stratum-multiselect[data-size='lg'] { --_h: var(--stratum-control-lg); --_px: var(--stratum-space-5); --_fs: var(--stratum-text-md); }
 
   .stratum-multiselect[data-full-width] {
     display: flex;

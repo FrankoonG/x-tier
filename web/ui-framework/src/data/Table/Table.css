@@ -114,10 +114,8 @@
     background: var(--_head-bg);
     border-block-end: 1px solid var(--stratum-border);
     color: var(--stratum-text-muted);
-    font-size: var(--stratum-text-2xs);
+    font-size: var(--stratum-text-xs);
     font-weight: var(--stratum-weight-medium);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     text-align: start;
     white-space: nowrap;
     vertical-align: middle;

@@ -69,9 +69,9 @@
     width: 100%;
     /* 30px tall: dense enough for a dozen destinations without scrolling,
      * still clear of the 24px minimum target. */
-    min-height: 30px;
+    min-height: 34px;
     padding: 0 var(--stratum-space-4);
-    font-size: var(--stratum-text-xs);
+    font-size: var(--stratum-text-sm);
     color: var(--stratum-text-secondary);
     text-align: start;
     border-radius: var(--stratum-radius-md);
@@ -100,8 +100,8 @@
     flex-shrink: 0;
     align-items: center;
     justify-content: center;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     opacity: 0.85;
   }
   .stratum-sidebar__item[aria-current='page'] .stratum-sidebar__icon {
