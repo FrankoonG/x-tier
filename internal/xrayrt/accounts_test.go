@@ -356,7 +356,9 @@ func TestRetainedInboundsSwapsOnlyNodeAccounts(t *testing.T) {
 		want bool
 	}{
 		"node account rotated": {accountInbound(t, "vless", tag, address[0], user, testAccount{newNodeEmail, newNodeID}), true},
-		"node account rekeyed": {accountInbound(t, "vless", tag, address[0], user, testAccount{oldNodeEmail, newNodeID}), true},
+		// The key of an epoch was replaced (11 §10.5 rule 6): the listener
+		// must stop before the data plane publishes the new table.
+		"node account rekeyed": {accountInbound(t, "vless", tag, address[0], user, testAccount{oldNodeEmail, newNodeID}), false},
 		"node account added":   {accountInbound(t, "vless", tag, address[0], user, testAccount{oldNodeEmail, oldNodeID}, testAccount{newNodeEmail, newNodeID}), true},
 		"user account changed": {accountInbound(t, "vless", tag, address[0], testAccount{testUserEmail, newNodeID}, testAccount{oldNodeEmail, oldNodeID}), false},
 		"user account removed": {accountInbound(t, "vless", tag, address[0], testAccount{oldNodeEmail, oldNodeID}), false},

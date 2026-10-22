@@ -74,7 +74,9 @@ type accountSwap struct {
 // planAccountSwap reports whether next differs from previous only in node
 // accounts (NodeAccountHandle), and how. Everything else, the other accounts
 // in their order included, must be identical; a listener whose node accounts
-// did not change is not a swap (proto.Equal already retains it).
+// did not change is not a swap (proto.Equal already retains it). A node
+// account whose handle stays but whose credential changes is not a swap
+// either: the listener is rebuilt.
 func planAccountSwap(previous, next *core.InboundHandlerConfig) (accountSwap, bool) {
 	if previous == nil || next == nil || previous.Tag != next.Tag {
 		return accountSwap{}, false
@@ -105,7 +107,18 @@ func planAccountSwap(previous, next *core.InboundHandlerConfig) (accountSwap, bo
 		if !NodeAccountHandle(user.Email) {
 			continue
 		}
-		if kept, ok := nextNode[strings.ToLower(user.Email)]; !ok || !proto.Equal(kept, user) {
+		kept, ok := nextNode[strings.ToLower(user.Email)]
+		if ok && !proto.Equal(kept, user) {
+			// The same handle with another credential: the key of that
+			// epoch was replaced (11 §10.5 rule 6). The data plane can
+			// tell the two keys apart only by when a connection was
+			// admitted, so the listener must stop before the new
+			// principal table is published, which only a rebuild does: an
+			// in-place swap would admit the losing key's connections
+			// under the new table until the swap lands.
+			return accountSwap{}, false
+		}
+		if !ok {
 			swap.remove = append(swap.remove, user.Email)
 		}
 	}
