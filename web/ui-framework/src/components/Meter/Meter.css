@@ -74,6 +74,13 @@
       background-color var(--stratum-duration-md) var(--stratum-ease-out);
   }
 
+  /* `transform-origin` is physical, so in a right-to-left document the fill
+   * grew from the wrong end — while the threshold ticks below, placed with
+   * `inset-inline-start`, did mirror, and the two stopped agreeing. */
+  .stratum-meter:dir(rtl) .stratum-meter__fill {
+    transform-origin: 100% 50%;
+  }
+
   /* -- Thresholds -----------------------------------------------------------
    * Drawn as hairlines through the track. They are what makes "amber" mean
    * something specific — the reader can see WHERE the band starts rather than

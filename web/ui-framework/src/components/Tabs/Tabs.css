@@ -28,6 +28,11 @@
     --_indicator-radius: var(--stratum-radius-full);
 
     position: relative; /* makes this element the tabs' offsetParent */
+    /* The tabs (z-index 1) and the underline (z-index 2) are positioned with
+     * their own stacking order. Without a stacking context here those numbers
+     * compete with the PAGE: a sticky bar with `z-index: auto` that the list
+     * scrolls beneath gets painted over by the tab labels and the bar. */
+    isolation: isolate;
     display: flex;
     flex-direction: row;
     align-items: stretch;

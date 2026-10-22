@@ -133,6 +133,13 @@
     width: 16px;
     height: 16px;
   }
+  /* The step glyphs point along the reading direction. The list mirrors under
+   * RTL, so "previous" moves to the right-hand end — and a chevron still
+   * pointing left there points at "next". Only the built-in glyphs are
+   * flipped; a consumer's own icon may be an arrow that already knows. */
+  .stratum-pagination__button--step:dir(rtl) > .stratum-pagination__step-icon {
+    scale: -1 1;
+  }
 
   /* Unavailable, but still focusable — see the component doc comment. */
   .stratum-pagination__button[aria-disabled='true'] {

@@ -73,6 +73,12 @@
     transition: transform var(--stratum-duration-lg) var(--stratum-ease-out);
   }
 
+  /* `transform-origin` is physical, so in a right-to-left document the bar
+   * grew from the end of the line toward its start. */
+  .stratum-progress:dir(rtl) .stratum-progress__fill {
+    transform-origin: 100% 50%;
+  }
+
   /* -- Indeterminate --------------------------------------------------------
    * A fixed-width lozenge sweeping the track. It is a genuine anomaly signal
    * (something is running and cannot be quantified), which is the only case
@@ -93,6 +99,22 @@
   @keyframes stratum-progress-sweep {
     from { transform: translateX(-100%); }
     to   { transform: translateX(250%); }
+  }
+
+  /* In a right-to-left document the lozenge starts at the right edge of the
+   * track, so the left-to-right sweep began mid-track and ran off the end,
+   * never visiting the first fifth of the bar. Mirrored, it travels from the
+   * start of the line to its end as it does in left-to-right. Only where the
+   * sweep runs at all, so it cannot outrank the reduced-motion stop below. */
+  @media (prefers-reduced-motion: no-preference) {
+    .stratum-progress[data-indeterminate]:dir(rtl) .stratum-progress__fill {
+      animation-name: stratum-progress-sweep-rtl;
+    }
+  }
+
+  @keyframes stratum-progress-sweep-rtl {
+    from { transform: translateX(100%); }
+    to   { transform: translateX(-250%); }
   }
 
   /* Stopped when the surface around it starts to leave. A sweep still running

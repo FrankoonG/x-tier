@@ -46,6 +46,13 @@
     width: 1em;
     height: 1em;
   }
+  /* The trail runs right-to-left under RTL, so the default chevron has to turn
+   * round with it or every separator points back at the crumb it follows.
+   * Keyed on the built-in glyph's class: a consumer's `separator` may be a
+   * slash or an arrow that is already correct, and mirroring it would not be. */
+  .stratum-breadcrumb__separator:dir(rtl) > .stratum-breadcrumb__chevron {
+    scale: -1 1;
+  }
 
   .stratum-breadcrumb__link {
     display: inline-flex;

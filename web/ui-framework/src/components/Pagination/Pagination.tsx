@@ -125,7 +125,14 @@ export function buildPaginationRange(
  * `svg { fill: currentColor }` and author CSS beats a presentational attribute
  * on the <svg> root, which would otherwise flood these stroked glyphs. */
 const StepIcon = ({ d }: { d: string }) => (
-  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+  <svg
+    className="stratum-pagination__step-icon"
+    viewBox="0 0 16 16"
+    width="16"
+    height="16"
+    aria-hidden="true"
+    focusable="false"
+  >
     <path
       d={d}
       fill="none"
@@ -218,11 +225,15 @@ export const Pagination = forwardRef<HTMLElement, PaginationProps>(function Pagi
     onChange: onPageChange,
   });
 
-  const current = Math.min(Math.max(1, page), Math.max(total, 1));
+  // A page parsed from a URL or computed from an empty result can arrive as
+  // NaN or a fraction. Clamping alone keeps NaN as NaN, which matches no slot:
+  // no button is marked current and both arrows stay live. Whole pages only.
+  const requested = Number.isFinite(page) ? Math.floor(page) : 1;
+  const current = Math.min(Math.max(1, requested), Math.max(total, 1));
 
   const goTo = (next: number) => {
     if (disabled) return;
-    const clamped = Math.min(Math.max(1, next), Math.max(total, 1));
+    const clamped = Math.min(Math.max(1, Math.floor(next)), Math.max(total, 1));
     if (clamped === current) return;
     setPage(clamped);
   };
