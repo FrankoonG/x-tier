@@ -1,0 +1,300 @@
+package realmsync
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+)
+
+func members(t *testing.T, node *testNode, id realm.RealmID) []identity.NodeID {
+	t.Helper()
+	list, err := node.store.Members(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []identity.NodeID
+	for _, m := range list {
+		out = append(out, m.Node)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func ids(nodes ...*testNode) []identity.NodeID {
+	var out []identity.NodeID
+	for _, node := range nodes {
+		out = append(out, node.id())
+	}
+	slices.Sort(out)
+	return out
+}
+
+// threeMembers builds realm R with members a, b, c that all see each other.
+func threeMembers(t *testing.T) (*network, realm.RealmID, *testNode, *testNode, *testNode) {
+	t.Helper()
+	n := newNetwork(t)
+	a, b, c := n.node("a"), n.node("b"), n.node("c")
+	created, err := a.svc.Create("R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	join(t, a, b, created.ID)
+	join(t, a, c, created.ID)
+	n.syncAll(a, b, c)
+	for _, node := range []*testNode{a, b, c} {
+		if got := members(t, node, created.ID); !slices.Equal(got, ids(a, b, c)) {
+			t.Fatalf("%s sees roster %v, want all three", node.name, got)
+		}
+	}
+	return n, created.ID, a, b, c
+}
+
+func TestJoinSyncsTheDirectoryBothWays(t *testing.T) {
+	n := newNetwork(t)
+	a, b := n.node("a"), n.node("b")
+	created, err := a.svc.Create("R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.keys != 1 {
+		t.Fatalf("create reported %d keyring changes, want 1", a.keys)
+	}
+	info := join(t, a, b, created.ID)
+	if info.Epoch != realm.FirstEpoch || info.Status != realmstate.StatusCurrent || b.keys != 1 {
+		t.Fatalf("joined at %+v with %d keyring changes", info, b.keys)
+	}
+	// The joiner pushed its card on the seed connection: the seed knows it
+	// without a pull.
+	if got := members(t, a, created.ID); !slices.Equal(got, ids(a, b)) {
+		t.Fatalf("seed roster %v, want both", got)
+	}
+	view, err := b.svc.View(realm.TreeOf(created.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv, ok := view.Realm(created.ID)
+	if !ok || rv.DisplayName != "R" || len(rv.Members) != 2 {
+		t.Fatalf("joiner view %+v", rv)
+	}
+	for _, m := range rv.Members {
+		if m.Node == a.id() && len(m.Inbounds) != 1 {
+			t.Fatalf("joiner does not see the seed's inbound")
+		}
+	}
+}
+
+func TestJoinDryRunChangesNothing(t *testing.T) {
+	n := newNetwork(t)
+	a, b := n.node("a"), n.node("b")
+	created, _ := a.svc.Create("R")
+	text, err := a.svc.Token(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := mustParse(t, text.Bytes())
+	result, err := b.svc.Join(context.Background(), token, true)
+	if err != nil || result.Info != nil || result.Preview.Realm != created.ID || result.Preview.Members != 2 {
+		t.Fatalf("dry run %+v, %v", result, err)
+	}
+	if _, ok := b.store.Realm(created.ID); ok || len(b.svc.Trees()) != 0 || b.keys != 0 {
+		t.Fatal("dry run changed the joiner")
+	}
+}
+
+func TestJoinWithASupersededTokenIsRefused(t *testing.T) {
+	n := newNetwork(t)
+	a, b := n.node("a"), n.node("b")
+	created, _ := a.svc.Create("R")
+	text, err := a.svc.Token(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := mustParse(t, text.Bytes())
+	if _, err := a.svc.Rotate(created.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if _, err := b.svc.Join(context.Background(), token, false); err == nil {
+		t.Fatal("a token of a rotated realm still joined")
+	}
+	if _, ok := b.store.Realm(created.ID); ok {
+		t.Fatal("refused join left state behind")
+	}
+}
+
+func TestKickPushesTheRotationAndTheKickedNodeLearnsIt(t *testing.T) {
+	n, id, a, b, c := threeMembers(t)
+	// c holds a connection to a, opened as a realm account before the kick.
+	held := openWith(t, c, a, id, realm.FirstEpoch)
+	n.clock.Advance(SummaryInterval * 2)
+	var summary SummaryResponse
+	if err := held.call(context.Background(), PathSummary, SummaryRequest{View: id}, &summary); err != nil {
+		t.Fatalf("summary before the kick: %v", err)
+	}
+	info, err := a.svc.Kick(id, []identity.NodeID{c.id()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if info.Epoch != 2 {
+		t.Fatalf("kicker at epoch %d", info.Epoch)
+	}
+	// b was online: the push moved it at once.
+	if got := b.info(t, id); got.Epoch != 2 || got.Status != realmstate.StatusCurrent {
+		t.Fatalf("b after the push: %+v", got)
+	}
+	if got := members(t, b, id); !slices.Equal(got, ids(a, b)) {
+		t.Fatalf("b roster %v", got)
+	}
+	// The principal is read again for every request (12 §10.3): on the
+	// connection opened before the kick, c is now stale and reaches only
+	// catchup, which shows it the record that removed it.
+	n.clock.Advance(SummaryInterval * 2)
+	if err := held.call(context.Background(), PathSummary, SummaryRequest{View: id}, &summary); !IsForbidden(err) {
+		t.Fatalf("summary on a held connection after the kick: %v", err)
+	}
+	var push PushResponse
+	if err := held.call(context.Background(), PathPush, PushRequest{}, &push); !IsForbidden(err) {
+		t.Fatalf("push on a held connection after the kick: %v", err)
+	}
+	var chain CatchupResponse
+	if err := held.call(context.Background(), PathCatchup, struct{}{}, &chain); err != nil || len(chain.Records) != 1 || chain.Epoch != 2 {
+		t.Fatalf("stale catchup: %d records at %d, %v", len(chain.Records), chain.Epoch, err)
+	}
+	// c's records were dropped, so the push skipped it; its next pull is
+	// refused at the new epoch and it catches up from both remaining
+	// members through its stale account, and sees who kicked it.
+	c.svc.SyncNow(context.Background())
+	c.wait()
+	got := c.info(t, id)
+	if got.Status != realmstate.StatusKicked || !slices.Equal(got.RemovedBy, []identity.NodeID{a.id()}) {
+		t.Fatalf("c after catch-up: %+v", got)
+	}
+	if c.keys == 0 {
+		t.Fatal("the kicked node did not rebuild its inbounds")
+	}
+	if slices.Contains(c.svc.NodeRealms().Realms, id) {
+		t.Fatal("the kicked node still compiles accounts for the realm")
+	}
+}
+
+func TestOfflineMemberCatchesUpAndRepublishes(t *testing.T) {
+	n, id, a, b, c := threeMembers(t)
+	c.offline = true
+	if _, err := a.svc.Rotate(id); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	c.offline = false
+	if got := c.info(t, id); got.Epoch != 1 {
+		t.Fatalf("offline member moved: %+v", got)
+	}
+	n.clock.Advance(SummaryInterval * 2)
+	c.svc.SyncNow(context.Background()) // refused at epoch 1: behind
+	c.wait()
+	if got := c.info(t, id); got.Status != realmstate.StatusBehind && got.Epoch != 2 {
+		t.Fatalf("c did not notice the rotation: %+v", got)
+	}
+	c.svc.SyncNow(context.Background()) // catch up if not done yet
+	c.wait()
+	if got := c.info(t, id); got.Epoch != 2 || got.Status != realmstate.StatusCurrent {
+		t.Fatalf("c after catch-up: %+v", got)
+	}
+	n.syncAll(a, b, c)
+	// Everyone sees everyone at the new epoch again.
+	for _, node := range []*testNode{a, b, c} {
+		list, _ := node.store.Members(id)
+		for _, m := range list {
+			if m.Behind {
+				t.Fatalf("%s still sees %s behind", node.name, m.Node)
+			}
+		}
+	}
+}
+
+func TestLeaveIsExecutedByAnotherMember(t *testing.T) {
+	n, id, a, b, c := threeMembers(t)
+	result, err := c.svc.Leave(context.Background(), id, false)
+	if err != nil || !result.Requested {
+		t.Fatalf("leave: %+v %v", result, err)
+	}
+	for _, node := range []*testNode{a, b, c} {
+		node.wait()
+	}
+	n.clock.Advance(SummaryInterval * 2)
+	c.svc.SyncNow(context.Background())
+	c.wait()
+	if got := c.info(t, id); got.Status != realmstate.StatusLeft {
+		t.Fatalf("leaver: %+v", got)
+	}
+	for _, node := range []*testNode{a, b} {
+		if got := members(t, node, id); !slices.Equal(got, ids(a, b)) {
+			t.Fatalf("%s roster %v", node.name, got)
+		}
+	}
+	// Removing the record is a second leave, local only.
+	removed, err := c.svc.Leave(context.Background(), id, false)
+	if err != nil || !removed.Removed || len(c.svc.Trees()) != 0 {
+		t.Fatalf("remove record: %+v %v", removed, err)
+	}
+}
+
+func TestRotationDeliveryIsIdempotentAndOrdered(t *testing.T) {
+	_, id, a, b, _ := threeMembers(t)
+	first, err := a.store.Rotate(id, realmstate.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.svc.rotated(id, 1, first)
+	a.wait()
+	before := b.keys
+	// Delivered again (the push and a pull can both bring it): nothing.
+	applied, err := b.svc.applyRotation(context.Background(), first)
+	if err == nil && applied.KeysChanged {
+		t.Fatal("a duplicate rotation changed keys")
+	}
+	if b.keys != before {
+		t.Fatal("a duplicate rotation rebuilt the inbounds")
+	}
+	// A record two epochs ahead before the one between: behind, not
+	// applied.
+	second, err := a.store.Rotate(id, realmstate.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := a.store.Rotate(id, realmstate.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.svc.applyRotation(context.Background(), third); err != nil {
+		t.Fatalf("out-of-order record: %v", err)
+	}
+	if got := b.info(t, id); got.Epoch != 2 || got.Status != realmstate.StatusBehind {
+		t.Fatalf("b after an out-of-order record: %+v", got)
+	}
+	_ = second
+}
+
+func TestRestartKeepsTheDirectory(t *testing.T) {
+	n, id, a, _, _ := threeMembers(t)
+	before, err := a.svc.View(realm.TreeOf(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.svc.Close()
+	a.open()
+	after, err := a.svc.View(realm.TreeOf(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, _ := before.Realm(id)
+	ra, _ := after.Realm(id)
+	if len(ra.Members) != len(rb.Members) || ra.DisplayName != rb.DisplayName {
+		t.Fatalf("directory changed across a restart: %d vs %d members", len(ra.Members), len(rb.Members))
+	}
+	_ = n
+}

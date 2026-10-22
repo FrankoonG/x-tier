@@ -1,0 +1,226 @@
+package realmsync
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/FrankoonG/x-tier/internal/addressbook"
+	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmdir"
+)
+
+// Paths of the sync service calls.
+const (
+	PathSummary = "/v1/sync/summary"
+	PathFetch   = "/v1/sync/fetch"
+	PathPush    = "/v1/sync/push"
+	PathLeave   = "/v1/sync/leave"
+	PathCatchup = "/v1/sync/catchup"
+)
+
+// Wire limits. A request carries at most one directory batch
+// (realmdir.MaxBundleBytes) plus a few rotation records, each bounded by
+// realmstate.MaxRecordBytes; JSON escaping of the raw records roughly
+// doubles them in the worst case.
+const (
+	// MaxBodyBytes bounds one request or response body.
+	MaxBodyBytes = 4 << 20
+	// MaxHeaderBytes bounds the request line and headers of one request.
+	MaxHeaderBytes = 8 << 10
+	// MaxRotationsPerPush bounds the rotation records of one push.
+	MaxRotationsPerPush = 4
+	// MaxStreamsPerFetch bounds the streams one fetch may name.
+	MaxStreamsPerFetch = 4096
+)
+
+// Fixed error codes of the sync service. They never say why beyond the code
+// and never echo request bytes.
+const (
+	CodeForbidden   = "forbidden"
+	CodeNotFound    = "not_found"
+	CodeBadRequest  = "bad_request"
+	CodeRateLimited = "rate_limited"
+	CodeUnavailable = "unavailable"
+)
+
+// SummaryRequest asks for the heads of view_realm, which must be the serving
+// node's realm in the tree of the account used.
+type SummaryRequest struct {
+	View realm.RealmID `json:"view_realm"`
+}
+
+// SummaryResponse lists the heads the caller may receive, with the epoch the
+// serving node holds its realm at: a caller at an older epoch is behind.
+type SummaryResponse struct {
+	Realm realm.RealmID   `json:"realm_id"`
+	Epoch realm.Epoch     `json:"epoch"`
+	Heads []realmdir.Head `json:"heads"`
+}
+
+// FetchRequest names the streams the caller lacks or holds older.
+type FetchRequest struct {
+	Streams []addressbook.Digest `json:"streams"`
+}
+
+// FetchResponse carries the records of the requested streams the caller may
+// receive, at most realmdir.MaxBundleBytes.
+type FetchResponse struct {
+	Bundle realmdir.Bundle `json:"bundle"`
+}
+
+// PushRequest delivers records. Rotations are accepted only from a realm
+// account and only for the serving node's realm.
+type PushRequest struct {
+	Bundle    *realmdir.Bundle            `json:"bundle,omitempty"`
+	Rotations []realmstate.RotationRecord `json:"rotations,omitempty"`
+}
+
+// PushResponse counts what a push did. Skipped records are only counted.
+type PushResponse struct {
+	Applied   int         `json:"applied"`
+	Duplicate int         `json:"duplicate"`
+	Skipped   int         `json:"skipped"`
+	Rotations int         `json:"rotations"`
+	Epoch     realm.Epoch `json:"epoch"`
+}
+
+// LeaveDelivery carries a member's signed leave request (11 §10.2).
+type LeaveDelivery struct {
+	Request realmstate.LeaveRequest `json:"request"`
+}
+
+// LeaveResponse says that the serving member rotated the leaver out; the
+// rotation record follows the normal rotation push.
+type LeaveResponse struct {
+	Epoch realm.Epoch `json:"epoch"`
+}
+
+// CatchupResponse is the rotation chain the caller's principal may fetch
+// (realm.Principal.CatchupScope), forks included, and the epoch the serving
+// node holds that realm at.
+type CatchupResponse struct {
+	Realm   realm.RealmID               `json:"realm_id"`
+	Epoch   realm.Epoch                 `json:"epoch"`
+	Records []realmstate.RotationRecord `json:"records"`
+}
+
+type errorBody struct {
+	Error string `json:"error"`
+}
+
+// ErrRemote reports an error status from the peer; Code is one of the fixed
+// codes.
+type ErrRemote struct {
+	Status int
+	Code   string
+}
+
+func (e *ErrRemote) Error() string {
+	return "realmsync: peer refused the call: " + strconv.Itoa(e.Status) + " " + e.Code
+}
+
+// IsForbidden reports a refusal by principal class, which is how a peer that
+// has rotated past the caller's epoch answers anything but catchup.
+func IsForbidden(err error) bool {
+	var remote *ErrRemote
+	return errors.As(err, &remote) && remote.Status == http.StatusForbidden
+}
+
+var errWire = errors.New("realmsync: malformed message")
+
+// decodeStrict decodes exactly one JSON value with no unknown fields.
+func decodeStrict(data []byte, into any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(into) != nil {
+		return errWire
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return errWire
+	}
+	return nil
+}
+
+// readBody reads at most MaxBodyBytes of body.
+func readBody(body io.Reader, declared int64) ([]byte, error) {
+	if declared > MaxBodyBytes {
+		return nil, errWire
+	}
+	data, err := io.ReadAll(io.LimitReader(body, MaxBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxBodyBytes {
+		return nil, errWire
+	}
+	return data, nil
+}
+
+// writeRequest writes one request on the channel.
+func writeRequest(w *bufio.Writer, path string, body any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if len(payload) > MaxBodyBytes {
+		return fmt.Errorf("%w: request too large", errWire)
+	}
+	request, err := http.NewRequest(http.MethodPost, "http://sync.xtier.invalid"+path, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if err := request.Write(w); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+// readResponse reads one response and decodes its body into out.
+func readResponse(r *bufio.Reader, out any) error {
+	response, err := http.ReadResponse(r, nil)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	data, err := readBody(response.Body, response.ContentLength)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK {
+		var body errorBody
+		_ = json.Unmarshal(data, &body)
+		code := body.Error
+		switch code {
+		case CodeForbidden, CodeNotFound, CodeBadRequest, CodeRateLimited, CodeUnavailable:
+		default:
+			code = "unknown"
+		}
+		return &ErrRemote{Status: response.StatusCode, Code: code}
+	}
+	return decodeStrict(data, out)
+}
+
+// writeResponse writes one response with a JSON body.
+func writeResponse(w *bufio.Writer, status int, body any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		status, payload = http.StatusInternalServerError, []byte(`{"error":"unavailable"}`)
+	}
+	response := http.Response{
+		StatusCode: status, ProtoMajor: 1, ProtoMinor: 1,
+		Header:        http.Header{"Content-Type": {"application/json"}, "Cache-Control": {"no-store"}},
+		ContentLength: int64(len(payload)), Body: io.NopCloser(bytes.NewReader(payload)),
+	}
+	if err := response.Write(w); err != nil {
+		return err
+	}
+	return w.Flush()
+}

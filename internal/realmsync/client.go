@@ -1,0 +1,566 @@
+package realmsync
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/FrankoonG/x-tier/internal/addressbook"
+	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmdir"
+	"github.com/FrankoonG/x-tier/internal/realmkey"
+	"github.com/FrankoonG/x-tier/internal/xraybridge"
+)
+
+// session is one realm-channel connection this node opened. Requests go one
+// after another on it (HTTP/1.1 keep-alive).
+type session struct {
+	conn      net.Conn
+	reader    *bufio.Reader
+	writer    *bufio.Writer
+	principal realm.Principal
+	peer      identity.NodeID
+}
+
+func (c *session) Close() error { return c.conn.Close() }
+
+// call sends one request and decodes the response.
+func (c *session) call(ctx context.Context, path string, request, response any) error {
+	deadline := time.Now().Add(CallTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = c.conn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+	if err := writeRequest(c.writer, path, request); err != nil {
+		return err
+	}
+	return readResponse(c.reader, response)
+}
+
+// peer is one other node of a realm with the inbounds this node may dial.
+type peer struct {
+	node     identity.NodeID
+	inbounds []realmdir.InboundLocator
+}
+
+// rawPeers lists every other node with a live inbound locator in home,
+// newest record per inbound, whatever epoch it was written under. Rotation
+// pushes and catch-up need exactly that: they dial members with the
+// credential of the epoch the member still holds, and a member that has not
+// republished at this node's epoch yet is hidden from the view's inbounds.
+func rawPeers(dir realmdir.Directory, now time.Time, home realm.RealmID, self identity.NodeID) []peer {
+	state, ok := dir.State(home)
+	if !ok {
+		return nil
+	}
+	byNode := map[identity.NodeID][]realmdir.InboundLocator{}
+	for _, view := range state.Records(now) {
+		h := view.Header
+		signer := identity.NodeID(h.SignerNodeID)
+		if h.Kind != addressbook.InboundLocator || view.Tombstone || view.Stale || signer == self {
+			continue
+		}
+		var locator realmdir.InboundLocator
+		if json.Unmarshal(view.Payload, &locator) != nil || locator.NodeID != signer || !locator.Network.Stream {
+			continue
+		}
+		byNode[signer] = append(byNode[signer], locator)
+	}
+	out := make([]peer, 0, len(byNode))
+	for node, inbounds := range byNode {
+		slices.SortFunc(inbounds, func(a, b realmdir.InboundLocator) int { return cmp.Compare(a.InboundID, b.InboundID) })
+		out = append(out, peer{node: node, inbounds: inbounds})
+	}
+	slices.SortFunc(out, func(a, b peer) int { return cmp.Compare(a.node, b.node) })
+	return out
+}
+
+// memberPeers lists the roster members of home with a live inbound, in
+// random order, those whose card is at the realm's epoch first. Members
+// still behind are kept: right after a rotation every other member looks
+// behind until its republished card arrives, and the account of the new
+// epoch reaches it anyway.
+func (s *Service) memberPeers(dir realmdir.Directory, home realm.RealmID) []peer {
+	roster, err := s.store.Members(home)
+	if err != nil {
+		return nil
+	}
+	behind := map[identity.NodeID]bool{}
+	for _, m := range roster {
+		behind[m.Node] = m.Behind
+	}
+	var current, late []peer
+	for _, p := range rawPeers(dir, s.now(), home, s.Self()) {
+		lagging, member := behind[p.node]
+		switch {
+		case !member:
+		case lagging:
+			late = append(late, p)
+		default:
+			current = append(current, p)
+		}
+	}
+	rand.Shuffle(len(current), func(i, j int) { current[i], current[j] = current[j], current[i] })
+	rand.Shuffle(len(late), func(i, j int) { late[i], late[j] = late[j], late[i] })
+	return append(current, late...)
+}
+
+// viewPeers lists the current members of home with inbounds in view, for
+// the seeds of a token.
+func viewPeers(view realmdir.View, home realm.RealmID, self identity.NodeID) []peer {
+	rv, ok := view.Realm(home)
+	if !ok {
+		return nil
+	}
+	var out []peer
+	for _, m := range rv.Members {
+		if m.Node == self || m.Behind || len(m.Inbounds) == 0 {
+			continue
+		}
+		var inbounds []realmdir.InboundLocator
+		for _, in := range m.Inbounds {
+			if in.Network.Stream {
+				inbounds = append(inbounds, in)
+			}
+		}
+		if len(inbounds) > 0 {
+			out = append(out, peer{node: m.Node, inbounds: inbounds})
+		}
+	}
+	return out
+}
+
+// orderedAddresses returns a locator's addresses public first, then
+// private, keeping the published order within each group (13 §4.2).
+func orderedAddresses(locator realmdir.InboundLocator) []string {
+	var public, private []string
+	for _, l := range locator.Locators {
+		host, _, err := net.SplitHostPort(l.Address)
+		if err != nil {
+			continue
+		}
+		if ip, err := netip.ParseAddr(host); err == nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+			private = append(private, l.Address)
+		} else {
+			public = append(public, l.Address)
+		}
+	}
+	return append(public, private...)
+}
+
+// credential derives this node's account on one peer inbound from the key of
+// id at epoch.
+func (s *Service) credential(id realm.RealmID, epoch realm.Epoch, node identity.NodeID, locator realmdir.InboundLocator) (realmkey.InboundCredential, error) {
+	held, ok := s.store.KeyRing().At(id, epoch)
+	if !ok {
+		return realmkey.InboundCredential{}, ErrDial
+	}
+	root, err := realmkey.DeriveRoot(held.Key, id, epoch)
+	if err != nil {
+		return realmkey.InboundCredential{}, ErrDial
+	}
+	return realmkey.DeriveInboundCredential(root, realmkey.InboundTarget{Node: node, InboundID: locator.InboundID, Protocol: realmkey.Protocol(locator.Protocol)})
+}
+
+// open dials one of the peer's inbounds with the key of id at epoch.
+func (s *Service) open(ctx context.Context, id realm.RealmID, epoch realm.Epoch, p peer) (*session, error) {
+	if s.dialer == nil {
+		return nil, ErrDial
+	}
+	for _, locator := range p.inbounds {
+		credential, err := s.credential(id, epoch, p.node, locator)
+		if err != nil {
+			continue
+		}
+		for _, address := range orderedAddresses(locator) {
+			session, err := s.dial(ctx, Target{Node: p.node, Locator: locator, Address: address, Credential: credential})
+			if err == nil {
+				return session, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return nil, ErrDial
+}
+
+func (s *Service) dial(ctx context.Context, target Target) (*session, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, CallTimeout)
+	defer cancel()
+	conn, err := s.dialer.DialService(dialCtx, target, xraybridge.ServiceSync)
+	if err != nil {
+		return nil, err
+	}
+	return &session{conn: conn, reader: bufio.NewReaderSize(conn, 32<<10), writer: bufio.NewWriterSize(conn, 32<<10),
+		principal: target.Credential.Principal(), peer: target.Node}, nil
+}
+
+// position is a stream head's place in its stream.
+type position struct {
+	epoch    realm.Epoch
+	sequence uint64
+	digest   addressbook.Digest
+}
+
+func (p position) newer(than position) bool {
+	if p.epoch != than.epoch {
+		return p.epoch > than.epoch
+	}
+	return p.sequence > than.sequence
+}
+
+// localHeads returns every stored head of the directory.
+func localHeads(dir realmdir.Directory, now time.Time) map[addressbook.Digest]position {
+	out := map[addressbook.Digest]position{}
+	for _, id := range dir.Realms() {
+		state, _ := dir.State(id)
+		for _, view := range state.Records(now) {
+			h := view.Header
+			out[h.StreamID] = position{epoch: h.RealmEpoch, sequence: h.Sequence, digest: view.Digest}
+		}
+	}
+	return out
+}
+
+// exchange runs summary, fetch and push with a peer of the session's realm
+// (12 §5.2). The peer's epoch is returned so the caller can tell whether
+// this node is behind.
+func (s *Service) exchange(ctx context.Context, tree realm.TreeID, sess *session) (realm.Epoch, error) {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return 0, ErrUnknownRealm
+	}
+	home := dir.Self()
+	var summary SummaryResponse
+	if err := sess.call(ctx, PathSummary, SummaryRequest{View: home}, &summary); err != nil {
+		return 0, err
+	}
+	if summary.Realm != home {
+		return 0, errWire
+	}
+	if info, ok := s.store.Realm(home); ok && summary.Epoch > info.Epoch {
+		_ = s.store.ObserveEpoch(home, summary.Epoch)
+		return summary.Epoch, nil
+	}
+	theirs := map[addressbook.Digest]position{}
+	for _, head := range summary.Heads {
+		theirs[head.Stream] = position{epoch: head.Epoch, sequence: head.Sequence, digest: head.Digest}
+	}
+	source := realmdir.FromDialedPeer(sess.principal)
+	mine := localHeads(dir, s.now())
+	var want []addressbook.Digest
+	for _, head := range summary.Heads {
+		if own, ok := mine[head.Stream]; !ok || theirs[head.Stream].newer(own) {
+			want = append(want, head.Stream)
+		}
+	}
+	for len(want) > 0 {
+		batch := want[:min(len(want), MaxStreamsPerFetch)]
+		var fetched FetchResponse
+		if err := sess.call(ctx, PathFetch, FetchRequest{Streams: batch}, &fetched); err != nil {
+			return summary.Epoch, err
+		}
+		if len(fetched.Bundle.Records) == 0 {
+			break
+		}
+		if _, err := s.ingest(ctx, tree, source, fetched.Bundle); err != nil {
+			return summary.Epoch, err
+		}
+		// Ask again for what did not fit in the batch.
+		got := localHeads(s.mustDirectory(tree), s.now())
+		var rest []addressbook.Digest
+		for _, stream := range want {
+			if own, ok := got[stream]; !ok || theirs[stream].newer(own) {
+				rest = append(rest, stream)
+			}
+		}
+		if len(rest) >= len(want) {
+			break
+		}
+		want = rest
+	}
+	return summary.Epoch, s.pushDirectory(ctx, tree, sess, theirs)
+}
+
+func (s *Service) mustDirectory(tree realm.TreeID) realmdir.Directory {
+	dir, _ := s.directory(tree)
+	return dir
+}
+
+// pushDirectory pushes the heads the peer lacks or holds older, from what
+// this node may push to it (12 §5.3).
+func (s *Service) pushDirectory(ctx context.Context, tree realm.TreeID, sess *session, theirs map[addressbook.Digest]position) error {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return ErrUnknownRealm
+	}
+	env := s.env()
+	heads, err := dir.PushSet(env, sess.principal)
+	if err != nil {
+		return err
+	}
+	var streams []addressbook.Digest
+	for _, head := range heads {
+		mine := position{epoch: head.Epoch, sequence: head.Sequence, digest: head.Digest}
+		if other, ok := theirs[head.Stream]; !ok || mine.newer(other) {
+			streams = append(streams, head.Stream)
+		}
+	}
+	for len(streams) > 0 {
+		bundle, err := dir.PushBundle(env, sess.principal, streams)
+		if err != nil {
+			return err
+		}
+		if len(bundle.Records) == 0 {
+			return nil
+		}
+		var pushed PushResponse
+		if err := sess.call(ctx, PathPush, PushRequest{Bundle: &bundle}, &pushed); err != nil {
+			return err
+		}
+		// Records go in request order up to the batch limit; drop what was
+		// sent and continue with the rest.
+		streams = streams[min(len(bundle.Records), len(streams)):]
+	}
+	return nil
+}
+
+// syncTree pulls from, and pushes to, one random current member of this
+// node's realm in tree. It returns whether this node turned out to be
+// behind.
+func (s *Service) syncTree(ctx context.Context, tree realm.TreeID) bool {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return false
+	}
+	home := dir.Self()
+	info, ok := s.store.Realm(home)
+	if !ok || info.Role != realmstate.RoleMember {
+		return false
+	}
+	if info.Status == realmstate.StatusBehind {
+		return true
+	}
+	if info.Status != realmstate.StatusCurrent {
+		return false
+	}
+	for _, p := range s.memberPeers(dir, home) {
+		sess, err := s.open(ctx, home, info.Epoch, p)
+		if err != nil {
+			continue
+		}
+		epoch, err := s.exchange(ctx, tree, sess)
+		_ = sess.Close()
+		if epoch > info.Epoch || IsForbidden(err) {
+			// The peer rotated past this node's epoch: its account here is
+			// stale and only catchup answers (11 §10.6).
+			_ = s.store.ObserveEpoch(home, max(epoch, info.Epoch+1))
+			return true
+		}
+		if err == nil {
+			return false
+		}
+	}
+	return false
+}
+
+// pushTree pushes this node's view to up to PushFanout current members.
+func (s *Service) pushTree(ctx context.Context, tree realm.TreeID) {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return
+	}
+	home := dir.Self()
+	info, ok := s.store.Realm(home)
+	if !ok || info.Status != realmstate.StatusCurrent || info.Role != realmstate.RoleMember {
+		return
+	}
+	pushed := 0
+	for _, p := range s.memberPeers(dir, home) {
+		if pushed >= PushFanout {
+			return
+		}
+		sess, err := s.open(ctx, home, info.Epoch, p)
+		if err != nil {
+			continue
+		}
+		if _, err := s.exchange(ctx, tree, sess); err == nil {
+			pushed++
+		}
+		_ = sess.Close()
+	}
+}
+
+// catchupTree fetches the rotation chain of this node's realm in tree from
+// former members through the accounts they keep for this node's epoch
+// (stale on them, 11 §10.6) and applies it once two of them answered.
+func (s *Service) catchupTree(ctx context.Context, tree realm.TreeID) {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return
+	}
+	home := dir.Self()
+	info, ok := s.store.Realm(home)
+	if !ok || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusBehind {
+		return
+	}
+	// Only members that moved past this node's epoch count as sources: one
+	// still at it has nothing to tell and must not end the catch-up.
+	sources := map[identity.NodeID][]realmstate.RotationRecord{}
+	for _, p := range rawPeers(dir, s.now(), home, s.Self()) {
+		chain, err := s.fetchChain(ctx, home, info.Epoch, p)
+		if err != nil || chain.Epoch <= info.Epoch {
+			continue
+		}
+		sources[p.node] = chain.Records
+	}
+	if len(sources) == 0 {
+		return
+	}
+	before := info.Epoch
+	applied, err := s.store.Catchup(home, sources, realmstate.View{})
+	if err != nil {
+		return
+	}
+	s.afterApplied(ctx, home, before, applied)
+}
+
+// fetchChain calls catchup on a peer with the key of id at epoch.
+func (s *Service) fetchChain(ctx context.Context, id realm.RealmID, epoch realm.Epoch, p peer) (CatchupResponse, error) {
+	sess, err := s.open(ctx, id, epoch, p)
+	if err != nil {
+		return CatchupResponse{}, err
+	}
+	defer sess.Close()
+	var chain CatchupResponse
+	if err := sess.call(ctx, PathCatchup, struct{}{}, &chain); err != nil {
+		return CatchupResponse{}, err
+	}
+	if chain.Realm != id {
+		return CatchupResponse{}, errWire
+	}
+	return chain, nil
+}
+
+// probeForks looks for concurrent rotations of the epoch this node just
+// left (11 §10.5): members that adopted a different record hold a different
+// key for the new epoch, so the accounts of the new epoch do not meet, and
+// only the old epoch's accounts (stale on both sides) still reach catchup.
+// Every record found is applied as if pushed; the convergence rule settles
+// them inside the fork window.
+func (s *Service) probeForks(ctx context.Context, tree realm.TreeID) {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return
+	}
+	home := dir.Self()
+	info, ok := s.store.Realm(home)
+	if !ok || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusCurrent || info.LastRotation == nil {
+		return
+	}
+	from := info.LastRotation.FromEpoch
+	if info.LastRotation.ToEpoch != info.Epoch || !s.recentlyRotated(home, info.Epoch) {
+		return
+	}
+	known := map[string]bool{}
+	for _, record := range s.store.Chain(home, from) {
+		if digest, err := record.Digest(); err == nil {
+			known[digest] = true
+		}
+	}
+	for _, p := range rawPeers(dir, s.now(), home, s.Self()) {
+		chain, err := s.fetchChain(ctx, home, from, p)
+		if err != nil {
+			continue
+		}
+		for _, record := range chain.Records {
+			digest, err := record.Digest()
+			if err != nil || known[digest] || record.Header.Realm != home || record.Header.FromEpoch != from {
+				continue
+			}
+			known[digest] = true
+			s.applyRotation(ctx, record)
+		}
+	}
+}
+
+// pushRotation delivers a rotation record at once to every other node with
+// a live inbound in the realm's directory, with the credential of the
+// record's old epoch: the key holders that have not rotated yet still accept
+// it as their realm account (12 §5.3). Removed nodes whose records are gone
+// learn of it through catchup.
+func (s *Service) pushRotation(ctx context.Context, record realmstate.RotationRecord) {
+	id := record.Header.Realm
+	tree := realm.TreeOf(id)
+	dir, ok := s.directory(tree)
+	if !ok || dir.Self() != id {
+		return
+	}
+	peers := rawPeers(dir, s.now(), id, s.Self())
+	limit := make(chan struct{}, rotationFanout)
+	var wg sync.WaitGroup
+	for _, p := range peers {
+		wg.Add(1)
+		limit <- struct{}{}
+		go func(p peer) {
+			defer wg.Done()
+			defer func() { <-limit }()
+			sess, err := s.open(ctx, id, record.Header.FromEpoch, p)
+			if err != nil {
+				return
+			}
+			defer sess.Close()
+			var response PushResponse
+			_ = sess.call(ctx, PathPush, PushRequest{Rotations: []realmstate.RotationRecord{record}}, &response)
+		}(p)
+	}
+	wg.Wait()
+}
+
+// afterApplied finishes a change of a realm's keys: the directory follows
+// the rotation (12 §3.3, §3.4), this node republishes under the new epoch,
+// records written while settling are pushed, and the inbounds are rebuilt.
+func (s *Service) afterApplied(ctx context.Context, id realm.RealmID, before realm.Epoch, applied realmstate.Applied) {
+	if applied.KeysChanged {
+		s.followRotation(id, before)
+		s.keysChanged()
+	}
+	for _, record := range applied.Publish {
+		record := record
+		s.goWork(func(ctx context.Context) { s.pushRotation(ctx, record) })
+	}
+}
+
+// followRotation applies the realm's last adopted rotation to its
+// directory and republishes this node's records.
+func (s *Service) followRotation(id realm.RealmID, before realm.Epoch) {
+	info, ok := s.store.Realm(id)
+	tree := realm.TreeOf(id)
+	s.mu.Lock()
+	dir, held := s.dirs[tree]
+	if ok && held && info.LastRotation != nil && info.Epoch > before && info.LastRotation.ToEpoch == info.Epoch {
+		rotation := realmdir.Rotation{Realm: id, From: info.LastRotation.FromEpoch, To: info.LastRotation.ToEpoch,
+			Removed: slices.Clone(info.LastRotation.Removed)}
+		if next, err := dir.ApplyRotations(s.env(), []realmdir.Rotation{rotation}, s.now()); err == nil {
+			s.dirs[tree] = next
+			_ = s.saveLocked()
+		}
+	}
+	changed := s.publishLocked(tree)
+	s.mu.Unlock()
+	if changed {
+		s.schedulePush(tree)
+	}
+}

@@ -1,0 +1,379 @@
+package realmsync
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/FrankoonG/x-tier/internal/addressbook"
+	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmdir"
+	"github.com/FrankoonG/x-tier/internal/realmkey"
+	"github.com/FrankoonG/x-tier/internal/xrayconfig"
+)
+
+var (
+	// ErrInvalidConfig reports a Config the service cannot run with.
+	ErrInvalidConfig = errors.New("realmsync: invalid configuration")
+	// ErrClosed reports a call after Close.
+	ErrClosed = errors.New("realmsync: service is closed")
+	// ErrUnreachable reports that no member could be reached for a call
+	// that needs one (join, leave).
+	ErrUnreachable = errors.New("realmsync: no member of the realm could be reached")
+	// ErrNoSeedInbound reports a token request on a node with no node
+	// inbound a token can describe (raw TCP with TLS or REALITY).
+	ErrNoSeedInbound = errors.New("realmsync: no node inbound can seed a join token")
+	// ErrUnknownRealm reports a realm this node holds no record of.
+	ErrUnknownRealm = errors.New("realmsync: unknown realm")
+)
+
+// Default timings (12 §5.3, §2.1; default and changeable).
+const (
+	// PullInterval is how often each tree pulls from one member.
+	PullInterval = 60 * time.Second
+	// PushDebounce delays pushing local changes so bursts go together.
+	PushDebounce = 2 * time.Second
+	// PushFanout bounds the members an ordinary change is pushed to.
+	PushFanout = 3
+	// CallTimeout bounds one exchange with a peer.
+	CallTimeout = 20 * time.Second
+	// SummaryInterval is the least time between two summary calls of one
+	// principal (12 §6.2).
+	SummaryInterval = 10 * time.Second
+	// MaxStreamsPerPrincipal bounds concurrent sync connections of one
+	// principal from one source (12 §6.2).
+	MaxStreamsPerPrincipal = 4
+	// tickInterval is the period of the maintenance loop.
+	tickInterval = 15 * time.Second
+	// rotationFanout bounds concurrent dials of an immediate rotation push.
+	rotationFanout = 8
+)
+
+// Config opens a Service.
+type Config struct {
+	// Store is the realm state machine; the service owns the directory
+	// document stored beside its ledger.
+	Store *realmstate.Store
+	// Identity signs directory records.
+	Identity *identity.Identity
+	// Recipient is this node's key-delivery public key (11 §5.2),
+	// published in its member_profile.
+	Recipient realmkey.RecipientPublicKey
+	// Dialer reaches peers' node inbounds. Nil disables every outgoing
+	// call; the service then only serves.
+	Dialer Dialer
+	// OnKeysChanged is called after a committed change of the keyring (a
+	// new realm, epoch or key, or a dropped realm). The caller recompiles
+	// node accounts and routes (12 §12.2). It must not block.
+	OnKeysChanged func()
+	// Now defaults to time.Now.
+	Now func() time.Time
+}
+
+// Service is the realm channel of one node: the sync server, the sync
+// client and the realm operations built on them. It is safe for concurrent
+// use.
+type Service struct {
+	store     *realmstate.Store
+	node      *identity.Identity
+	signer    addressbook.RecordSigner
+	recipient realmkey.RecipientPublicKey
+	dialer    Dialer
+	onKeys    func()
+	now       func() time.Time
+
+	// mu guards the directories and the local description. Network calls
+	// never run under it.
+	mu    sync.Mutex
+	dirs  map[realm.TreeID]realmdir.Directory
+	local LocalInfo
+
+	limitMu   sync.Mutex
+	summaries map[streamKey]time.Time
+	streams   map[streamKey]int
+	rotatedAt map[realm.RealmID]time.Time
+	leaves    map[realm.RealmID]realmstate.LeaveRequest
+
+	pushMu      sync.Mutex
+	pushPending map[realm.TreeID]bool
+	pushTimer   *time.Timer
+
+	lifeMu  sync.Mutex
+	closed  bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
+}
+
+// Open loads the directories stored beside the realm ledger.
+func Open(config Config) (*Service, error) {
+	if config.Store == nil || config.Identity == nil {
+		return nil, ErrInvalidConfig
+	}
+	signer, err := addressbook.NewIdentitySigner(config.Identity)
+	if err != nil {
+		return nil, ErrInvalidConfig
+	}
+	now := config.Now
+	if now == nil {
+		now = time.Now
+	}
+	dirs, err := decodeDirectories(config.Store.Directory())
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Service{
+		store: config.Store, node: config.Identity, signer: signer, recipient: config.Recipient,
+		dialer: config.Dialer, onKeys: config.OnKeysChanged, now: now, dirs: dirs,
+		summaries: map[streamKey]time.Time{}, streams: map[streamKey]int{}, pushPending: map[realm.TreeID]bool{},
+		ctx: ctx, cancel: cancel,
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A realm whose ledger entry is gone (left, removed) has no directory;
+	// a held realm without one (state written by an older build) gets an
+	// empty one.
+	changed := false
+	held := map[realm.TreeID]realm.RealmID{}
+	for _, info := range s.store.Realms() {
+		if info.Role == realmstate.RoleMember {
+			held[info.Tree] = info.ID
+		}
+	}
+	for tree := range s.dirs {
+		if _, ok := held[tree]; !ok {
+			delete(s.dirs, tree)
+			changed = true
+		}
+	}
+	for tree, id := range held {
+		if dir, ok := s.dirs[tree]; !ok || dir.Self() != id {
+			fresh, err := realmdir.New(id)
+			if err != nil {
+				return nil, err
+			}
+			s.dirs[tree] = fresh
+			changed = true
+		}
+	}
+	if changed {
+		if err := s.saveLocked(); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// Close stops the background loop and every outgoing call. It does not
+// close the store.
+func (s *Service) Close() error {
+	s.lifeMu.Lock()
+	if s.closed {
+		s.lifeMu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.cancel()
+	s.lifeMu.Unlock()
+	s.pushMu.Lock()
+	if s.pushTimer != nil {
+		s.pushTimer.Stop()
+	}
+	s.pushMu.Unlock()
+	s.workers.Wait()
+	return nil
+}
+
+// goWork runs f in the background unless the service is closed.
+func (s *Service) goWork(f func(ctx context.Context)) {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if s.closed {
+		return
+	}
+	s.workers.Add(1)
+	go func() {
+		defer s.workers.Done()
+		f(s.ctx)
+	}()
+}
+
+// Self returns this node's NodeID.
+func (s *Service) Self() identity.NodeID { return s.node.NodeID() }
+
+// Store returns the realm state machine (read-only use by the API layer).
+func (s *Service) Store() *realmstate.Store { return s.store }
+
+func (s *Service) env() realmdir.Env {
+	return realmdir.Env{Keys: realmdir.KeyRingKeys{Ring: s.store.KeyRing(), Rosters: s.roster}, Now: s.now()}
+}
+
+// roster is the base roster the directory builds on: the members the realm
+// state fixed by rotations and verified profiles.
+func (s *Service) roster(id realm.RealmID) []identity.NodeID {
+	members, err := s.store.Members(id)
+	if err != nil {
+		return nil
+	}
+	out := make([]identity.NodeID, 0, len(members))
+	for _, m := range members {
+		out = append(out, m.Node)
+	}
+	return out
+}
+
+func (s *Service) keysChanged() {
+	if s.onKeys != nil {
+		s.onKeys()
+	}
+}
+
+// saveLocked commits the directories. The caller holds mu.
+func (s *Service) saveLocked() error {
+	data, err := encodeDirectories(s.dirs)
+	if err != nil {
+		return err
+	}
+	return s.store.SetDirectory(data)
+}
+
+// directory returns the directory of tree.
+func (s *Service) directory(tree realm.TreeID) (realmdir.Directory, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, ok := s.dirs[tree]
+	return dir, ok
+}
+
+// Trees lists the trees this node keeps a directory for.
+func (s *Service) Trees() []realm.TreeID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]realm.TreeID, 0, len(s.dirs))
+	for tree := range s.dirs {
+		out = append(out, tree)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// View returns the directory view of one tree (12 §4.1), for the API and
+// the route planner.
+func (s *Service) View(tree realm.TreeID) (realmdir.View, error) {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return realmdir.View{}, ErrUnknownRealm
+	}
+	return dir.View(s.env())
+}
+
+// DirectoryEvents returns the directory's local events of a realm.
+func (s *Service) DirectoryEvents(tree realm.TreeID, id realm.RealmID) []realmdir.Event {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return nil
+	}
+	return dir.Events(id)
+}
+
+// currentRealms lists this node's realms it acts for: current or behind
+// members that are not leaving. Kicked and departed realms are excluded.
+func (s *Service) currentRealms() []realm.RealmID {
+	var out []realm.RealmID
+	for _, info := range s.store.Realms() {
+		if info.Role != realmstate.RoleMember || info.Leaving {
+			continue
+		}
+		if info.Status == realmstate.StatusCurrent || info.Status == realmstate.StatusBehind {
+			out = append(out, info.ID)
+		}
+	}
+	return out
+}
+
+// NodeRealms is the realm input of an inbound compile (12 §9.1). The keyring
+// is the store's live one; nothing is copied.
+func (s *Service) NodeRealms() *xrayconfig.NodeRealms {
+	return &xrayconfig.NodeRealms{Node: s.Self(), Keys: s.store.KeyRing(), Realms: s.currentRealms()}
+}
+
+// RouteRealms is the realm input of a route compile (13 §3).
+func (s *Service) RouteRealms() *xrayconfig.RouteRealms {
+	routes := &xrayconfig.RouteRealms{Self: s.Self(), Keys: s.store.KeyRing()}
+	for _, tree := range s.Trees() {
+		if view, err := s.View(tree); err == nil {
+			routes.Trees = append(routes.Trees, view)
+		}
+	}
+	return routes
+}
+
+// KeyGeneration is the realm generation the reconcile key combines with the
+// config revision (12 §12.2).
+func (s *Service) KeyGeneration() uint64 { return s.store.KeyGeneration() }
+
+// observeLocked tells the realm state about the members the directory has
+// verified (12 §3.3) and the effective display name. The caller holds mu.
+func (s *Service) observeLocked(dir realmdir.Directory) {
+	view, err := dir.View(s.env())
+	if err != nil {
+		return
+	}
+	for _, rv := range view.Realms {
+		info, known := s.store.Realm(rv.ID)
+		if !rv.Held || !known || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusCurrent {
+			continue
+		}
+		for _, m := range rv.Members {
+			// This node's own card counts too: the roster shows it behind
+			// until its republished card is in the directory.
+			if m.Profile == nil || m.ProfileEpoch < realm.FirstEpoch {
+				continue
+			}
+			key, ok := decodeRecipient(m.Profile.KeyAgreementPublic)
+			if !ok {
+				continue
+			}
+			_ = s.store.ObserveMember(rv.ID, m.Node, key, m.ProfileEpoch)
+		}
+		if rv.DisplayName != "" && rv.DisplayName != info.Name {
+			_ = s.store.SetName(rv.ID, rv.DisplayName)
+		}
+	}
+}
+
+func decodeRecipient(text string) ([32]byte, bool) {
+	var key [32]byte
+	raw, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil || len(raw) != len(key) {
+		return key, false
+	}
+	copy(key[:], raw)
+	return key, true
+}
+
+// ingest applies a received batch to tree's directory and persists it.
+func (s *Service) ingest(ctx context.Context, tree realm.TreeID, source realmdir.Source, bundle realmdir.Bundle) (realmdir.IngestResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, ok := s.dirs[tree]
+	if !ok {
+		return realmdir.IngestResult{}, ErrUnknownRealm
+	}
+	next, result, err := dir.Ingest(ctx, s.env(), source, bundle)
+	if err != nil {
+		return result, err
+	}
+	if result.Applied == 0 && len(result.Pruned) == 0 {
+		return result, nil
+	}
+	s.dirs[tree] = next
+	s.observeLocked(next)
+	return result, s.saveLocked()
+}
