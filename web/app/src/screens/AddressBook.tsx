@@ -1,10 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Banner, Button, Card, CardBody, CardHeader, Code, CopyButton, Drawer, EmptyState, Field, FormActions, IconMore, IconRefresh,
-  InlineMessage, Input, Menu, MenuItem, MenuSeparator, NumberInput, PageHeader, Row, Screen, Select, Spinner, StateMatrix, Tab, TabList,
-  TabPanel, Table, Tabs, Tag, Timestamp, Tooltip,
+  Badge, Banner, Button, Card, CardBody, CardHeader, Code, CopyButton, DataTable, Drawer, EmptyState, FacetMenu, Field, FormActions, IconMore,
+  IconRefresh, InlineMessage, Input, Menu, MenuItem, MenuSeparator, NumberInput, PageHeader, Row, Screen, SearchInput, Select, Spinner, StateMatrix,
+  Tab, TabList, TabPanel, Table, Tabs, Tag, Timestamp, Tooltip,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
+import type { DataTableColumn, TableColumn } from '@stratum/ui';
 import {
   bookMutations, getBooks, getDirectory, getEnrollments, getGovernance, getInvites, getSyncStatus, type BookView, type BooksResponse,
   type DirectoryRecordView, type EnrollmentsResponse, type GovernanceHead, type HeadView, type InviteView, type JoinRequestView,
@@ -16,11 +16,12 @@ import type { FailureView } from '../api/errors';
 import { useT, type MessageKey } from '../i18n';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
 import {
   PRESENCE_MAX, PRESENCE_MIN, bookHealth, buildSyncPull, enrollmentCancellable, headFlags, inviteRevocable, presenceLifetimeProblem,
-  type SyncPullDraft,
+  type BookHealth, type SyncPullDraft,
 } from './books/booksView';
 import { canonicalAddrPort } from './network/address';
 import { Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, field, shortHex, shortNode, unixMs } from './network/common';
@@ -28,6 +29,11 @@ import { Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, fi
 type Action =
   | { kind: 'pull'; book: BookView; draft: SyncPullDraft }
   | { kind: 'presence'; book: BookView; lifetime: number | null };
+
+const HEALTH: BookHealth[] = ['ok', 'stale', 'quarantined', 'fork'];
+const HEALTH_LABEL: Record<BookHealth, MessageKey> = {
+  ok: 'book.health.ok', stale: 'book.health.stale', quarantined: 'book.health.quarantined', fork: 'book.health.fork',
+};
 
 const bookLabel = (book: BookView) => book.profile.display_name || book.name || shortHex(book.book_id, 12);
 
@@ -41,7 +47,7 @@ function unreadableReason(failure: FailureView | null): MessageKey | null {
 
 export function AddressBook() {
   const { t } = useT();
-  const { epoch, refresh, daemon, daemonError } = useControl();
+  const { epoch, daemon, daemonError } = useControl();
   const read = useDomainRead<BooksResponse>('books', getBooks, [epoch]);
   const enrollments = useDomainRead<EnrollmentsResponse>('books-enrollments', getEnrollments, [epoch]);
   const sync = useDomainRead<SyncStatusResponse>('books-sync', getSyncStatus, [epoch]);
@@ -51,6 +57,9 @@ export function AddressBook() {
   const [action, setAction] = useState<Action | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [detailKey, setDetailKey] = useState(0);
+  const [query, setQuery] = useState('');
+  const [healthFacets, setHealthFacets] = useState<Set<BookHealth>>(new Set());
+  const prefs = useTablePrefs('books');
   const books = read.data?.books ?? null;
   const booksRevision = read.data?.revision;
   const notReady = unreadableReason(read.failure);
@@ -135,15 +144,15 @@ export function AddressBook() {
     }
   };
 
-  const columns: TableColumn<BookView>[] = [
-    { key: 'book', header: t('book.col.book'), cell: (book) => <Stack main={<strong>{bookLabel(book)}</strong>}
+  const columns: DataTableColumn<BookView>[] = [
+    { key: 'book', header: t('book.col.book'), value: bookLabel, hideable: false, cell: (book) => <Stack main={<strong>{bookLabel(book)}</strong>}
       detail={<Tooltip trigger={<span tabIndex={0}>{shortHex(book.book_id, 16)}</span>}>{book.book_id}</Tooltip>} /> },
-    { key: 'health', header: t('book.col.heads'), width: 260, cell: (book) => <HeadSummary heads={book.heads} keysetStale={book.keyset_stale} /> },
-    { key: 'epoch', header: t('book.col.epoch'), width: 100, align: 'end', cell: (book) => book.key_epoch },
-    { key: 'keyset', header: t('book.col.keyset'), width: 150, cell: (book) => <Stack main={<Timestamp value={unixMs(book.keyset_expires_at)} display="relative" size="sm" />}
+    { key: 'health', header: t('book.col.heads'), width: 260, value: (book) => HEALTH.indexOf(bookHealth(book)), cell: (book) => <HeadSummary heads={book.heads} keysetStale={book.keyset_stale} /> },
+    { key: 'epoch', header: t('book.col.epoch'), width: 100, align: 'end', value: (book) => book.key_epoch, cell: (book) => book.key_epoch },
+    { key: 'keyset', header: t('book.col.keyset'), width: 150, value: (book) => book.keyset_expires_at, cell: (book) => <Stack main={<Timestamp value={unixMs(book.keyset_expires_at)} display="relative" size="sm" />}
       detail={book.keyset_stale ? t('book.stale') : undefined} /> },
-    { key: 'records', header: t('book.col.records'), width: 90, align: 'end', cell: (book) => book.record_revision },
-    { key: 'actions', header: '', headerLabel: t('book.actions'), width: 58, align: 'end', cell: (book) => (
+    { key: 'records', header: t('book.col.records'), width: 90, align: 'end', value: (book) => book.record_revision, cell: (book) => book.record_revision },
+    { key: 'actions', header: '', headerLabel: t('book.actions'), width: 58, align: 'end', hideable: false, cell: (book) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: bookLabel(book) })} />}>
         <MenuItem onSelect={() => setOpenBook(book.book_id)}>{t('book.open')}</MenuItem>
         <MenuSeparator />
@@ -166,26 +175,41 @@ export function AddressBook() {
   const total = books?.length ?? 0;
   const opened = books?.find((book) => book.book_id === openBook) ?? null;
   const syncView = sync.data?.sync;
+  const visible = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return (books ?? []).filter((book) => {
+      if (healthFacets.size && !healthFacets.has(bookHealth(book))) return false;
+      return !search || [bookLabel(book), book.name, book.book_id].some((value) => value.toLowerCase().includes(search));
+    });
+  }, [books, query, healthFacets]);
+  const filtering = healthFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('book.filterPlaceholder')} aria-label={t('book.filter')} />
+      <FacetMenu label={t('book.facet.health')} value={[...healthFacets]} onChange={(next) => setHealthFacets(new Set(next))}
+        options={HEALTH.map((health) => ({
+          value: health, label: t(HEALTH_LABEL[health]),
+          count: books ? books.filter((book) => bookHealth(book) === health).length : null,
+        }))} />
+      {filtering && <Button size="sm" variant="ghost" onClick={() => { setHealthFacets(new Set()); setQuery(''); }}>{t('console.clearFilters')}</Button>}
+    </>
+  );
 
   return (
     <Screen header={<PageHeader title={t('nav.addressBook')} description={t('book.description')}
       meta={books ? <Row gap="var(--stratum-space-3)"><Badge size="sm">{total === 1 ? t('book.countOne') : t('book.count', { count: total })}</Badge><Badge size="sm" variant="neutral">{t('book.revision', { revision: booksRevision ?? '' })}</Badge></Row>
-        : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
-      actions={<Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading || enrollments.loading}
-        onClick={() => { reloadAll(); void refresh(); }}>{t('shell.refresh')}</Button>} />}>
+        : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>} />}>
       {read.failure && !notReady && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
       <InlineMessage variant="info">{t('book.cliNote')}</InlineMessage>
 
-      <Card variant="outlined" padding="none">
-        <CardHeader title={t('book.books')} headingLevel={2} padding="sm" />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={books ?? []} columns={columns} rowKey={(book) => book.book_id} stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('book.caption')} onRowClick={(book) => setOpenBook(book.book_id)}
-            emptyState={<EmptyState headingLevel={3}
-              title={t(books === null ? (notReady ? 'book.notAvailable' : 'book.notReadTitle') : 'book.emptyTitle')}
-              description={t(books === null ? (notReady ?? 'net.listUnknown') : 'book.emptyBody')} />} />
-        </CardBody>
-      </Card>
+      <DataTable data={visible} columns={columns} rowKey={(book) => book.book_id} {...prefs} stackBelow={720} toolbar={toolbar}
+        resetPageKey={`${query}|${[...healthFacets].join()}`}
+        onRowClick={(book) => setOpenBook(book.book_id)} activeRowKey={openBook}
+        loading={read.pristine && read.loading} aria-label={t('book.caption')}
+        emptyState={<EmptyState headingLevel={3}
+          title={t(books === null ? (notReady ? 'book.notAvailable' : 'book.notReadTitle') : books.length ? 'book.empty.noMatch' : 'book.emptyTitle')}
+          description={t(books === null ? (notReady ?? 'net.listUnknown') : books.length ? 'book.empty.tryOther' : 'book.emptyBody')} />} />
 
       <Card variant="outlined" padding="none">
         <CardHeader title={t('book.requests')} headingLevel={2} padding="sm" description={t('book.requestsDesc')} />
