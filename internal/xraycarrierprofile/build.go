@@ -30,28 +30,29 @@ type OutboundOptions struct {
 }
 
 type Inbound struct {
-	Config *core.InboundHandlerConfig
-	realms map[string]Realm
+	Config  *core.InboundHandlerConfig
+	classes map[string]AccountClass
 }
 
-func (i *Inbound) Realm(handle string) (Realm, bool) {
+// Class returns the account class of handle on this listener.
+func (i *Inbound) Class(handle string) (AccountClass, bool) {
 	if i == nil {
 		return "", false
 	}
-	realm, ok := i.realms[handle]
-	return realm, ok
+	class, ok := i.classes[handle]
+	return class, ok
 }
-func (i *Inbound) Principals() map[string]Realm {
+func (i *Inbound) Principals() map[string]AccountClass {
 	if i == nil {
 		return nil
 	}
-	return maps.Clone(i.realms)
+	return maps.Clone(i.classes)
 }
 
 // BuildInbound keeps node and user credentials independent, with no anonymous
-// account or protocol fallback. Parent routing must use Realm(handle) together
-// with the exact listener generation and deny every unknown handle. Node realm
-// traffic still requires cryptographic NodeSession/HopSession proof.
+// account or protocol fallback. Parent routing must resolve a handle through
+// the compiled principal table of the exact listener generation and deny
+// every unknown handle; Class only says which list an account came from.
 func BuildInbound(p Profile, options InboundOptions) (result *Inbound, err error) {
 	defer func() {
 		if recover() != nil {
@@ -71,25 +72,25 @@ func BuildInbound(p Profile, options InboundOptions) (result *Inbound, err error
 	if count == 0 || count > MaxAccounts {
 		return nil, ErrAccount
 	}
-	if len(options.Nodes) > 0 && len(options.Users) > 0 && p.Protocol == "shadowsocks-2022" {
-		return nil, ErrMixedRealm
+	if len(options.Nodes) > 0 && !NodeProtocol(p.Protocol) {
+		return nil, ErrNodeProtocol
 	}
-	realms := map[string]Realm{}
+	classes := map[string]AccountClass{}
 	credentials := map[[32]byte]bool{}
 	accounts := make([]any, 0, count)
 	for _, group := range []struct {
-		realm    Realm
+		class    AccountClass
 		accounts []Account
-	}{{NodeRealm, options.Nodes}, {UserRealm, options.Users}} {
+	}{{NodeAccount, options.Nodes}, {UserAccount, options.Users}} {
 		for _, account := range group.accounts {
 			if ValidateAccount(p, account) != nil {
 				return nil, ErrAccount
 			}
 			fingerprint := sha256.Sum256([]byte(account.Secret))
-			if _, exists := realms[account.Handle]; exists || credentials[fingerprint] {
+			if _, exists := classes[account.Handle]; exists || credentials[fingerprint] {
 				return nil, ErrAccount
 			}
-			realms[account.Handle] = group.realm
+			classes[account.Handle] = group.class
 			credentials[fingerprint] = true
 			accounts = append(accounts, accountSettings(p.Protocol, account))
 		}
@@ -131,7 +132,7 @@ func BuildInbound(p Profile, options InboundOptions) (result *Inbound, err error
 	if e != nil {
 		return nil, ErrProfile
 	}
-	return &Inbound{Config: built, realms: realms}, nil
+	return &Inbound{Config: built, classes: classes}, nil
 }
 
 // BuildOutbound creates a true Xray ordered stream carrier. Hysteria carries a

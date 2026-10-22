@@ -48,26 +48,14 @@ func BuildManagedInbound(cfg configstore.Config, in configstore.InboundConfig, n
 	if json.Unmarshal(raw, &settings) != nil {
 		return configstore.InboundConfig{}, nil, errors.New("xrayconfig: invalid managed inbound settings")
 	}
-	ids := make([]string, 0, len(cfg.Users))
-	for id := range cfg.Users {
-		ids = append(ids, id)
+	managed, err := managedAccounts(cfg, in, protocol, now)
+	if err != nil {
+		return configstore.InboundConfig{}, nil, err
 	}
-	slices.Sort(ids)
 	accounts := []json.RawMessage{}
-	for _, id := range ids {
-		u := cfg.Users[id]
-		if !slices.Contains(u.InboundIDs, configstore.EffectiveInboundID(in)) || !configstore.UserEligible(u, protocol, now) {
-			continue
-		}
-		account, principal, err := configstore.ManagedUserAccount(u, protocol)
-		if err != nil {
-			return configstore.InboundConfig{}, nil, err
-		}
-		if _, exists := principals[principal]; exists {
-			return configstore.InboundConfig{}, nil, errors.New("xrayconfig: ambiguous managed-user principal")
-		}
-		principals[principal] = id
-		accounts = append(accounts, account)
+	for _, account := range managed {
+		principals[account.principal] = account.userID
+		accounts = append(accounts, account.entry)
 	}
 	if len(accounts) == 0 {
 		in.Enabled = false
@@ -96,4 +84,42 @@ func BuildManagedInbound(cfg configstore.Config, in configstore.InboundConfig, n
 		return configstore.InboundConfig{}, nil, err
 	}
 	return in, principals, nil
+}
+
+// managedAccount is one managed user's account on one inbound: its Xray
+// entry, principal (the Xray email), user ID, and the credential the
+// compiler checks node accounts against. It is never logged.
+type managedAccount struct {
+	entry             json.RawMessage
+	principal, userID string
+	secret            string
+}
+
+// managedAccounts lists the accounts of the users assigned to in that are
+// eligible for protocol at now, ordered by user ID. Two users with the same
+// principal are refused rather than letting Xray pick one.
+func managedAccounts(cfg configstore.Config, in configstore.InboundConfig, protocol string, now time.Time) ([]managedAccount, error) {
+	ids := make([]string, 0, len(cfg.Users))
+	for id := range cfg.Users {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	seen := map[string]bool{}
+	var accounts []managedAccount
+	for _, id := range ids {
+		u := cfg.Users[id]
+		if !slices.Contains(u.InboundIDs, configstore.EffectiveInboundID(in)) || !configstore.UserEligible(u, protocol, now) {
+			continue
+		}
+		entry, principal, err := configstore.ManagedUserAccount(u, protocol)
+		if err != nil {
+			return nil, err
+		}
+		if seen[principal] {
+			return nil, errors.New("xrayconfig: ambiguous managed-user principal")
+		}
+		seen[principal] = true
+		accounts = append(accounts, managedAccount{entry: entry, principal: principal, userID: id, secret: u.Credentials[protocol].Secret})
+	}
+	return accounts, nil
 }

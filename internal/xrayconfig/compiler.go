@@ -11,6 +11,7 @@ import (
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/geoassets"
+	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/routingpolicy"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 	"github.com/FrankoonG/x-tier/internal/xraynative"
@@ -26,14 +27,23 @@ const (
 	EgressOutboundTag  = "xtier-egress"
 	GenerationGuardTag = "xtier-generation-guard"
 	UserSOCKSTag       = "xtier-user-socks"
-	NodeVLESSTag       = "xtier-node-vless"
+	// NodeVLESSTag is the runtime tag of the historical node-vless listener
+	// (an inbound without an ID). It is compiled like any node inbound.
+	NodeVLESSTag = "xtier-node-vless"
 )
 
 type RouteKind string
 
 const (
-	RouteUser         RouteKind = "user"
-	RouteCarrier      RouteKind = "carrier"
+	RouteUser RouteKind = "user"
+	// RouteCarrier is the route of the removed per-peer carrier listeners.
+	// Nothing compiles it any more; node and both inbounds are RouteNode.
+	RouteCarrier RouteKind = "carrier"
+	// RouteNode is the route of every node and both inbound (12 §10.1): the
+	// data plane resolves the authenticated handle in NodePrincipals (node
+	// accounts) or ManagedPrincipals (users of a both inbound) and denies
+	// any other.
+	RouteNode         RouteKind = "node"
 	RouteNativeDirect RouteKind = "native-direct"
 	RouteNativePeer   RouteKind = "native-peer"
 	RouteManagedUser  RouteKind = "managed-user"
@@ -55,10 +65,22 @@ type Compiled struct {
 	Inbounds     []*core.InboundHandlerConfig
 	Outbound     xrayrt.GenerationConfig
 	Routes       map[string]InboundRoute
+	// CarrierPeers is the removed account -> peer NodeID table. It is always
+	// empty; it stays until its last reader in the data plane moves to
+	// NodePrincipals (14 WP2.5).
 	CarrierPeers map[string]string
-	// WaitingForRealm names enabled node and both inbounds. Their node
-	// accounts are derived from realm keys (M2); until then they carry no
-	// account and open no listener.
+	// NodePrincipals maps CarrierAccountKey(tag, handle) of every node
+	// account on a built node or both listener to its principal (12 §9.3):
+	// realm accounts, and stale accounts of superseded epochs that may only
+	// reach catchup. The data plane authorises by this table alone and must
+	// never parse a handle. It holds no secret.
+	NodePrincipals map[string]realm.Principal
+	// NodeInbounds describes every enabled node and both inbound by tag,
+	// without credentials.
+	NodeInbounds map[string]NodeInbound
+	// WaitingForRealm names enabled node and both inbounds that have no
+	// account at all: this node is in no realm (and, for both, no user is
+	// eligible). They open no listener.
 	WaitingForRealm   map[string]bool
 	Listeners         map[string]string
 	RequiredListeners map[string]bool
@@ -71,11 +93,35 @@ type Compiled struct {
 
 type CertificateSource = configstore.CertificateSource
 
+// CompileOptions are the inputs of a compile beyond the configuration.
+type CompileOptions struct {
+	Certificates CertificateSource
+	// Realms derives the node accounts of node and both inbounds. Nil means
+	// this node is in no realm: those inbounds carry user accounts only, or
+	// wait for a realm.
+	Realms *NodeRealms
+	// Now is the compile clock for user eligibility and the catch-up window;
+	// zero means time.Now().
+	Now time.Time
+}
+
 func Compile(cfg configstore.Config) (Compiled, error) {
 	return CompileWithCertificates(cfg, nil)
 }
 
 func CompileWithCertificates(cfg configstore.Config, certificates CertificateSource) (Compiled, error) {
+	return CompileWith(cfg, CompileOptions{Certificates: certificates})
+}
+
+// CompileWith compiles cfg with the given options. Node accounts exist only
+// in the returned Inbounds, which stay in memory and go to the in-process
+// Xray alone.
+func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, error) {
+	certificates := options.Certificates
+	now := options.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
 	if err := configstore.Validate(cfg); err != nil {
 		return Compiled{}, err
 	}
@@ -88,6 +134,8 @@ func CompileWithCertificates(cfg configstore.Config, certificates CertificateSou
 		Routes:            make(map[string]InboundRoute),
 		WaitingForRealm:   make(map[string]bool),
 		CarrierPeers:      make(map[string]string),
+		NodePrincipals:    make(map[string]realm.Principal),
+		NodeInbounds:      make(map[string]NodeInbound),
 		Listeners:         make(map[string]string),
 		RequiredListeners: make(map[string]bool),
 		RouteIntents:      make(map[string]DirectRouteBinding),
@@ -140,7 +188,7 @@ func CompileWithCertificates(cfg configstore.Config, certificates CertificateSou
 			principals := map[string]string{}
 			for _, assignment := range vpnService.Users {
 				user := cfg.Users[assignment.UserID]
-				if configstore.UserEligible(user, vpnService.Protocol, time.Now()) {
+				if configstore.UserEligible(user, vpnService.Protocol, now) {
 					principals[configstore.ManagedUserPrincipal(user, vpnService.Protocol)] = user.ID
 				}
 			}
@@ -152,8 +200,8 @@ func CompileWithCertificates(cfg configstore.Config, certificates CertificateSou
 			if len(principals) == 0 {
 				inbound.Enabled = false
 			}
-		} else if inbound.ManagedUsers {
-			derived, principals, err := BuildManagedInbound(cfg, inbound, time.Now().UTC())
+		} else if inbound.ManagedUsers && inbound.Purpose == "user" {
+			derived, principals, err := BuildManagedInbound(cfg, inbound, now.UTC())
 			if err != nil {
 				return Compiled{}, err
 			}
@@ -202,12 +250,38 @@ func CompileWithCertificates(cfg configstore.Config, certificates CertificateSou
 			}
 			return Compiled{}, fmt.Errorf("xrayconfig: user inbound %q has no native settings", configstore.EffectiveInboundID(inbound))
 		case "node", "both":
-			// Node accounts are derived from realm keys (M2). Until then a
-			// node inbound carries no account and no listener is opened; its
-			// state is reported as waiting for a realm, not as healthy.
-			result.Routes[tag] = InboundRoute{Kind: RouteCarrier, InboundTag: tag}
-			result.RequiredListeners[tag] = false
-			result.WaitingForRealm[tag] = true
+			route := InboundRoute{Kind: RouteNode, InboundTag: tag, RouteIntentID: inbound.RouteIntentID, ManagedUsers: inbound.Purpose == "both"}
+			if inbound.Purpose == "both" && inbound.RouteIntentID != "" {
+				binding, exists := result.RouteIntents[inbound.RouteIntentID]
+				if !exists {
+					outbound, resolved, err := compileRouteIntent(cfg, inbound.RouteIntentID, certificates)
+					if err != nil {
+						return Compiled{}, err
+					}
+					outbounds = append(outbounds, outbound...)
+					binding = resolved
+					result.RouteIntents[inbound.RouteIntentID] = binding
+				}
+				route.PeerTag = binding.OutboundTag
+			}
+			built, principals, users, status, err := compileNodeInbound(cfg, inbound, tag, certificates, options.Realms, now.UTC())
+			if err != nil {
+				return Compiled{}, err
+			}
+			result.Routes[tag] = route
+			result.NodeInbounds[tag] = status
+			if inbound.Purpose == "both" {
+				result.ManagedPrincipals[tag] = users
+			}
+			if built == nil {
+				result.RequiredListeners[tag] = false
+				result.WaitingForRealm[tag] = true
+				continue
+			}
+			result.Inbounds = append(result.Inbounds, built)
+			for handle, principal := range principals {
+				result.NodePrincipals[CarrierAccountKey(tag, handle)] = principal
+			}
 		default:
 			return Compiled{}, fmt.Errorf("xrayconfig: inbound %q has unsupported purpose %q", configstore.EffectiveInboundID(inbound), inbound.Purpose)
 		}
@@ -258,12 +332,10 @@ func BuildRoutingPolicy(ctx context.Context, cfg configstore.Config, source Cert
 	return routingpolicy.Build(ctx, cfg, options)
 }
 
-// Legacy handles retain their old key so existing sessions and snapshots keep
-// their identity. Named listeners scope the account to their inbound tag.
+// CarrierAccountKey scopes an account handle to its listener tag, the key of
+// NodePrincipals. The historical node-vless listener has no exception: its
+// old per-peer handles are gone with the peers (12 §9.3).
 func CarrierAccountKey(tag, account string) string {
-	if tag == NodeVLESSTag {
-		return account
-	}
 	return tag + "\x00" + account
 }
 

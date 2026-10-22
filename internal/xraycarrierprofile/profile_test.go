@@ -25,7 +25,7 @@ import (
 )
 
 func testProfile(protocol string) Profile {
-	p := Profile{Version: 1, Protocol: protocol, CredentialMode: "static", CertificateID: "server", InboundStreamSettings: json.RawMessage(`{"network":"tcp","security":"tls","tlsSettings":{}}`), OutboundStreamSettings: json.RawMessage(`{"network":"tcp","security":"tls","tlsSettings":{"serverName":"node.example.test"}}`)}
+	p := Profile{Version: Version, Protocol: protocol, CertificateID: "server", InboundStreamSettings: json.RawMessage(`{"network":"tcp","security":"tls","tlsSettings":{}}`), OutboundStreamSettings: json.RawMessage(`{"network":"tcp","security":"tls","tlsSettings":{"serverName":"node.example.test"}}`)}
 	if protocol == "hysteria" {
 		p.InboundStreamSettings = json.RawMessage(`{"network":"hysteria","security":"tls","tlsSettings":{"alpn":["h3"]},"hysteriaSettings":{"version":2}}`)
 		p.OutboundStreamSettings = json.RawMessage(`{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"node.example.test","alpn":["h3"]},"hysteriaSettings":{"version":2}}`)
@@ -39,21 +39,25 @@ func testProfile(protocol string) Profile {
 	}
 	return p
 }
-func testAccount(protocol, realm string) Account {
-	secret := "synthetic-" + realm + "-carrier-credential"
+func testAccount(protocol, class string) Account {
+	secret := "synthetic-" + class + "-carrier-credential"
 	switch protocol {
 	case "vless", "vmess":
 		secret = "00000000-0000-4000-8000-000000000001"
-		if realm == "user" {
+		if class == "user" {
 			secret = "00000000-0000-4000-8000-000000000002"
 		}
 	case "shadowsocks-2022":
 		secret = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
-		if realm == "user" {
+		if class == "user" {
 			secret = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
 		}
 	}
-	return Account{Handle: Handle(Realm(realm), "synthetic-owner", secret), Kind: CredentialKind(protocol), Secret: secret}
+	handle := "r:AAAAAAAAAAAAAAAAAAAAAAAAAA:m:1"
+	if class == "user" {
+		handle = "xtier-user-synthetic"
+	}
+	return Account{Handle: handle, Kind: CredentialKind(protocol), Secret: secret}
 }
 
 type testCertificates struct{ cert, key []byte }
@@ -87,7 +91,16 @@ func TestAllCarrierProtocolsBuildRealInboundOutboundMessages(t *testing.T) {
 			p := testProfile(protocol)
 			node := testAccount(protocol, "node")
 			before := Clone(p)
-			in, err := BuildInbound(p, InboundOptions{Tag: "xtier-inbound/node/carrier", Listen: "127.0.0.1:19443", Nodes: []Account{node}, Certificates: certs})
+			options := InboundOptions{Tag: "xtier-inbound/node/carrier", Listen: "127.0.0.1:19443", Nodes: []Account{node}, Certificates: certs}
+			class := NodeAccount
+			if protocol == "shadowsocks-2022" {
+				// Not a node protocol: only a user-only listener builds.
+				if _, err := BuildInbound(p, options); err != ErrNodeProtocol {
+					t.Fatal("SS2022 node account accepted", err)
+				}
+				options.Nodes, options.Users, class = nil, []Account{node}, UserAccount
+			}
+			in, err := BuildInbound(p, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,11 +108,11 @@ func TestAllCarrierProtocolsBuildRealInboundOutboundMessages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if realm, ok := in.Realm(node.Handle); !ok || realm != NodeRealm {
-				t.Fatal("lost node account realm")
+			if got, ok := in.Class(node.Handle); !ok || got != class {
+				t.Fatal("lost account class")
 			}
-			if _, ok := in.Realm("unknown"); ok {
-				t.Fatal("unknown principal gained a realm")
+			if _, ok := in.Class("unknown"); ok {
+				t.Fatal("unknown principal gained a class")
 			}
 			var wantIn, wantOut string
 			switch protocol {
@@ -128,7 +141,7 @@ func TestAllCarrierProtocolsBuildRealInboundOutboundMessages(t *testing.T) {
 		})
 	}
 }
-func TestMixedRealmsRejectCredentialOrPrincipalCollision(t *testing.T) {
+func TestMixedClassesRejectCredentialOrPrincipalCollision(t *testing.T) {
 	certs := certificates(t)
 	p := testProfile("trojan")
 	node, user := testAccount("trojan", "node"), testAccount("trojan", "user")
@@ -136,10 +149,10 @@ func TestMixedRealmsRejectCredentialOrPrincipalCollision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realms := in.Principals()
-	realms[node.Handle] = UserRealm
-	if r, _ := in.Realm(node.Handle); r != NodeRealm {
-		t.Fatal("public map changed immutable realm")
+	classes := in.Principals()
+	classes[node.Handle] = UserAccount
+	if c, _ := in.Class(node.Handle); c != NodeAccount {
+		t.Fatal("public map changed immutable class")
 	}
 	for _, collision := range []bool{false, true} {
 		other := user
@@ -149,12 +162,12 @@ func TestMixedRealmsRejectCredentialOrPrincipalCollision(t *testing.T) {
 			other.Secret = node.Secret
 		}
 		if _, err = BuildInbound(p, InboundOptions{Tag: "mixed", Listen: "127.0.0.1:19443", Nodes: []Account{node}, Users: []Account{other}, Certificates: certs}); err != ErrAccount {
-			t.Fatal("ambiguous realms accepted", err)
+			t.Fatal("ambiguous classes accepted", err)
 		}
 	}
 	ss := testProfile("shadowsocks-2022")
-	if _, err = BuildInbound(ss, InboundOptions{Tag: "mixed", Listen: "127.0.0.1:19443", Nodes: []Account{testAccount(ss.Protocol, "node")}, Users: []Account{testAccount(ss.Protocol, "user")}}); err != ErrMixedRealm {
-		t.Fatal("SS2022 mixed realm accepted", err)
+	if _, err = BuildInbound(ss, InboundOptions{Tag: "mixed", Listen: "127.0.0.1:19443", Nodes: []Account{testAccount(ss.Protocol, "node")}, Users: []Account{testAccount(ss.Protocol, "user")}}); err != ErrNodeProtocol {
+		t.Fatal("SS2022 node account accepted beside users", err)
 	}
 }
 func TestCarrierStreamRejectsHiddenFilesFallbacksAuthAndSecurityDowngrade(t *testing.T) {
@@ -167,22 +180,42 @@ func TestCarrierStreamRejectsHiddenFilesFallbacksAuthAndSecurityDowngrade(t *tes
 		}
 	}
 }
-func TestPrivateProfileProjectionAndPairwiseSeparation(t *testing.T) {
-	p := testProfile("trojan")
-	p.Credential = "synthetic-secret-private"
+func TestPublicProfileCarriesNoServerKey(t *testing.T) {
+	p := testProfile("shadowsocks-2022")
 	raw, err := json.Marshal(Public(p))
-	if err != nil || bytes.Contains(raw, []byte(p.Credential)) {
-		t.Fatal("profile credential exposed")
+	if err != nil || bytes.Contains(raw, []byte(p.ServerKey)) || !bytes.Contains(raw, []byte(`"server_key_configured":true`)) {
+		t.Fatal("profile server key exposed or not reported")
 	}
-	p.CredentialMode = "pairwise"
-	if Validate(p) == nil {
-		t.Fatal("pairwise profile carried a static secret")
+	old := testProfile("trojan")
+	old.Version = 1
+	if Validate(old) == nil {
+		t.Fatal("version 1 (credential-mode) profile accepted")
 	}
-	p.Credential = ""
-	if Validate(p) != nil {
-		t.Fatal("credential-free pairwise template rejected")
+}
+
+func TestNodeAccountSettingsEncodesOnlyNodeProtocols(t *testing.T) {
+	for protocol, field := range map[string]string{"vless": "id", "vmess": "id", "trojan": "password", "hysteria": "auth"} {
+		account := testAccount(protocol, "node")
+		raw, err := NodeAccountSettings(protocol, account)
+		if err != nil {
+			t.Fatal(protocol, err)
+		}
+		var entry map[string]any
+		if json.Unmarshal(raw, &entry) != nil || entry["email"] != account.Handle || entry[field] != account.Secret || len(entry) != 3 {
+			t.Fatalf("%s entry has the wrong shape", protocol)
+		}
 	}
-	if Handle(NodeRealm, "owner", "credential") == Handle(UserRealm, "owner", "credential") || Handle("", "owner", "secret") != "" {
-		t.Fatal("realm separator missing")
+	if _, err := NodeAccountSettings("shadowsocks-2022", testAccount("shadowsocks-2022", "node")); err != ErrNodeProtocol {
+		t.Fatal("SS2022 node account encoded", err)
+	}
+	bad := testAccount("vless", "node")
+	bad.Secret = "00000000-0000-4000-8000-00000000000A"
+	if _, err := NodeAccountSettings("vless", bad); err != ErrAccount {
+		t.Fatal("non-canonical UUID accepted", err)
+	}
+	bad = testAccount("trojan", "node")
+	bad.Handle = "r:bad handle"
+	if _, err := NodeAccountSettings("trojan", bad); err != ErrAccount {
+		t.Fatal("invalid handle accepted", err)
 	}
 }
