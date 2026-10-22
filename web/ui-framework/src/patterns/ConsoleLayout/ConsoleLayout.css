@@ -1,6 +1,6 @@
 @layer stratum.components {
   .stratum-console {
-    --_rail: var(--stratum-sidebar-width-collapsed);
+    --_rail: var(--stratum-console-rail-width, 3.75rem);
     --_panel: var(--stratum-console-panel-width, 16.5rem);
     --_edge: var(--_rail);
 
@@ -20,6 +20,22 @@
   .stratum-console__rail {
     min-block-size: 0;
     border-inline-end: 1px solid var(--stratum-border);
+  }
+  /* The rail is the primary navigation, not a dense list: larger targets and
+   * icons than a collapsed sidebar elsewhere. */
+  .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__item {
+    min-height: 2.5rem;
+  }
+  .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__icon {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  /* The brand sits level with the content bar. */
+  .stratum-console__rail .stratum-sidebar__header {
+    min-height: 3.25rem;
+  }
+  .stratum-console__rail .stratum-sidebar[data-collapsed] .stratum-sidebar__list {
+    gap: var(--stratum-space-3);
   }
 
   .stratum-console__panel {
@@ -90,11 +106,16 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--stratum-space-8);
-    min-block-size: var(--stratum-topbar-height);
-    padding-inline: var(--stratum-space-10);
+    min-block-size: 3.25rem;
+    padding-inline: var(--stratum-space-10) var(--stratum-space-8);
     background: var(--stratum-surface);
     border-block-end: 1px solid var(--stratum-border);
   }
+  /* Bar actions are icons alone, so the icons carry the weight a label would. */
+  .stratum-console__bar .stratum-button[data-icon-only] .stratum-button__icon {
+    font-size: 1.125rem;
+  }
+
   .stratum-console__content {
     position: relative; /* containing block — keeps abspos children (a11y labels) inside this scroller */
     min-block-size: 0;

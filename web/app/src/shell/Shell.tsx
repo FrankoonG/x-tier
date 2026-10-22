@@ -27,7 +27,7 @@ interface ShellProps {
 
 function IconAction({ label, icon, onClick }: { label: string; icon: ReactNode; onClick: () => void }) {
   return (
-    <Tooltip trigger={<Button size="sm" variant="ghost" iconOnly icon={icon} aria-label={label} onClick={onClick} />}>
+    <Tooltip trigger={<Button size="md" variant="ghost" iconOnly icon={icon} aria-label={label} onClick={onClick} />}>
       {label}
     </Tooltip>
   );
@@ -37,7 +37,7 @@ function LanguageMenu() {
   const { locale, setLocale, t } = useT();
   return (
     <Menu label={t('shell.language')} placement="bottom-end"
-      trigger={<Button size="sm" variant="ghost" iconOnly icon={<Flag code={FLAGS[locale]} />} aria-label={t('shell.language')} />}>
+      trigger={<Button size="md" variant="ghost" iconOnly icon={<Flag code={FLAGS[locale]} />} aria-label={t('shell.language')} />}>
       <MenuRadioGroup value={locale} onValueChange={(value) => setLocale(value as Locale)} label={t('shell.language')}>
         {LOCALES.map((item) => (
           <MenuRadioItem key={item.value} value={item.value} textValue={item.label}>
@@ -55,7 +55,7 @@ function ThemeMenu() {
   const icon = preference === 'dark' ? <IconMoon /> : preference === 'light' ? <IconSun /> : <IconSystem />;
   return (
     <Menu label={t('shell.theme.label')} placement="bottom-end"
-      trigger={<Button size="sm" variant="ghost" iconOnly icon={icon} aria-label={t('shell.theme.label')} />}>
+      trigger={<Button size="md" variant="ghost" iconOnly icon={icon} aria-label={t('shell.theme.label')} />}>
       <MenuRadioGroup value={preference} onValueChange={(value) => setPreference(value as typeof preference)} label={t('shell.theme.label')}>
         <MenuRadioItem value="light"><span className="xtier-menu-flag"><IconSun />{t('shell.theme.light')}</span></MenuRadioItem>
         <MenuRadioItem value="dark"><span className="xtier-menu-flag"><IconMoon />{t('shell.theme.dark')}</span></MenuRadioItem>

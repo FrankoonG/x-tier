@@ -7,4 +7,9 @@
     box-shadow: 0 0 0 1px var(--stratum-border-subtle);
     vertical-align: middle;
   }
+  /* A button's icon slot squares its svg; a flag keeps its 3:2 frame. */
+  .stratum-button__icon > .stratum-flag {
+    width: 1.35em;
+    height: 0.9em;
+  }
 }
