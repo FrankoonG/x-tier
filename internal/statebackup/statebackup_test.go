@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/bookstore"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -61,14 +60,6 @@ func newBackupFixture(t *testing.T) *backupFixture {
 		if _, err := controlapi.CreateStoreToken(store, object); err != nil {
 			t.Fatal(err)
 		}
-	}
-	m, err := bookstore.NewManager(store, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = m.Create(context.Background(), 0, bookstore.CreateOptions{Name: "Backup book", Governance: bookstore.GovernanceSingleAdmin, CheckpointMaxAgeSeconds: 300, MaxRecordLifetimeSeconds: 600, MaxFutureSkewSeconds: 0, KeyLifetimeSeconds: 3600, Profile: bookstore.Profile{DisplayName: "Backup node"}}, time.Now().UTC(), false)
-	if err != nil {
-		t.Fatal(err)
 	}
 	usage, err := userruntime.New(context.Background(), store)
 	if err != nil {
@@ -135,8 +126,8 @@ func TestEncryptedCompleteSnapshotRoundTripAndExclusiveRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snapshot.Destroy()
-	// Restore writes exact archive bytes: root keys, book fences, tokens and
-	// usage, with no state of its own added.
+	// Restore writes exact archive bytes: root keys, tokens and usage, with
+	// no state of its own added.
 	if !statestore.EqualProtectedSnapshots(f.snapshot, snapshot) {
 		t.Fatal("restore regenerated identity, fenced state or tokens")
 	}
@@ -281,7 +272,7 @@ func TestSnapshotArchiveRejectsPathLinksDuplicatesAndHashMismatch(t *testing.T) 
 
 func TestSnapshotSemanticValidationRejectsIdentityAndUsageDamage(t *testing.T) {
 	f := newBackupFixture(t)
-	for _, variant := range []string{"missing-seed", "wrong-usage-fence", "missing-book-fence", "wrong-token", "unknown-object"} {
+	for _, variant := range []string{"missing-seed", "wrong-usage-fence", "wrong-token", "unknown-object"} {
 		t.Run(variant, func(t *testing.T) {
 			s := f.snapshot
 			s.Objects = map[string][]byte{}
@@ -293,8 +284,6 @@ func TestSnapshotSemanticValidationRejectsIdentityAndUsageDamage(t *testing.T) {
 				delete(s.Objects, "identity-seed.v1.json")
 			case "wrong-usage-fence":
 				s.Objects["user-usage-fence.v1.json"] = []byte(`{}`)
-			case "missing-book-fence":
-				delete(s.Objects, "books-fence.v1.json")
 			case "wrong-token":
 				s.Objects["control-token.v1"] = []byte("malformed")
 			case "unknown-object":
