@@ -11,7 +11,6 @@ import (
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
-	"github.com/FrankoonG/x-tier/internal/route"
 )
 
 // trafficTestConfig has a local identity, one outbound peer with a plaintext
@@ -37,9 +36,8 @@ func trafficTestConfig(t *testing.T) configstore.Config {
 		t.Fatal(err)
 	}
 	cfg.Node.NodeID, cfg.Node.PublicKey = a.NodeID().String(), a.Public().PublicKey
-	cfg.Peers = []configstore.PeerConfig{{Name: "terminal", NodeID: b.NodeID().String(), Enabled: true, Direction: route.DirectionOutbound, RendrCapable: true, GatewayAddr: "127.0.0.1:22444", XrayProfileID: "carrier"}}
-	cfg.XrayProfiles = map[string]configstore.XrayProfile{"carrier": {ID: "carrier", Kind: "vless", VLESS: &configstore.VLESSProfile{UUID: "11111111-1111-4111-8111-111111111111", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true}}}
-	cfg.NodeInbound = []configstore.InboundConfig{{ID: "user-entry", Name: "User entry", Protocol: "socks", Purpose: "user", Listen: "127.0.0.1:22445", Enabled: true, Native: &configstore.NativeInbound{Settings: json.RawMessage(`{"auth":"noauth","udp":true}`)}}}
+	_ = b
+	cfg.Inbounds = []configstore.InboundConfig{{ID: "user-entry", Name: "User entry", Protocol: "socks", Purpose: "user", Listen: "127.0.0.1:22445", Enabled: true, Native: &configstore.NativeInbound{Settings: json.RawMessage(`{"auth":"noauth","udp":true}`)}}}
 	return cfg
 }
 
@@ -166,4 +164,23 @@ func TestDomainRulesCRUDPreviewAndCAS(t *testing.T) {
 		t.Fatal("remove not persisted")
 	}
 	assertDomainNeverEnteredCLI(t, server)
+}
+
+// trafficTestTerminal is the remote node routes in the traffic tests end at.
+func trafficTestTerminal(t *testing.T) string {
+	t.Helper()
+	seed, err := identity.NewNodeSeed(bytes.Repeat([]byte{82}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := identity.FromSeed(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return node.NodeID().String()
+}
+
+func trafficTestRoute(id, name, terminal string, networks ...string) configstore.RouteIntent {
+	return configstore.RouteIntent{ID: id, Name: name, Enabled: true, TerminalNodeID: terminal, Networks: networks, Strategy: "selector",
+		Paths: []configstore.RoutePath{{ID: "direct", Hops: []configstore.RouteHop{{NodeID: terminal}}}}}
 }

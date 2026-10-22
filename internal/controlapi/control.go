@@ -158,8 +158,11 @@ type ControlStatus struct {
 }
 
 type ConfigurationStatus struct {
-	SchemaVersion         int                    `json:"schema_version"`
-	MigratedAtStartup     bool                   `json:"migrated_at_startup"`
+	SchemaVersion     int  `json:"schema_version"`
+	MigratedAtStartup bool `json:"migrated_at_startup"`
+	// RetiredStateObjects names state files of removed features that this
+	// start moved into the state directory's legacy-v2 folder, unloaded.
+	RetiredStateObjects   []string               `json:"retired_state_objects,omitempty"`
 	LastKnownGoodRevision int64                  `json:"last_known_good_revision"`
 	LastKnownGoodError    string                 `json:"last_known_good_error,omitempty"`
 	StartupRollback       *StartupRollbackStatus `json:"startup_rollback,omitempty"`

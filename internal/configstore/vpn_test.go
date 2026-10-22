@@ -46,7 +46,7 @@ func TestVPNRejectsAddressIdentityAmbiguity(t *testing.T) {
 			case "invalid-version":
 				s.Version = 2
 			case "native-collision":
-				c.NodeInbound = append(c.NodeInbound, InboundConfig{ID: "mobile"})
+				c.Inbounds = append(c.Inbounds, InboundConfig{ID: "mobile"})
 			case "wrong-kind":
 				v := u.Credentials["ikev2"]
 				v.Kind = "uuid"

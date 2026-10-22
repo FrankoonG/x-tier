@@ -1,9 +1,9 @@
 package traversal
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
 	"net"
 	"net/netip"
 
@@ -12,11 +12,11 @@ import (
 
 // RFC 8445 sections 7.2/7.3/8 regular nomination and role repair; RFC 7675
 // consent freshness. Pion owns wire codec, MESSAGE-INTEGRITY and FINGERPRINT.
-// The optional ticket commitment is this bounded profile's session binding;
-// this is not advertised as a complete general-purpose ICE implementation.
+// The check binding attribute is this bounded profile's session binding; this
+// is not advertised as a complete general-purpose ICE implementation.
 // https://www.rfc-editor.org/rfc/rfc8445.html
 // https://www.rfc-editor.org/rfc/rfc7675.html
-const ticketAttribute stun.AttrType = 0xc001
+const bindingAttribute stun.AttrType = 0xc001
 
 type checkMessage struct {
 	message           *stun.Message
@@ -36,9 +36,8 @@ func NewTieBreaker() (uint64, error) {
 		}
 	}
 }
-func createCheck(request Request, role Role, nominate, consent bool) (*stun.Message, error) {
-	commitment, _ := hex.DecodeString(TicketDigest(request.Ticket))
-	setters := []stun.Setter{stun.TransactionID, stun.BindingRequest, stun.NewUsername(request.Remote.Credentials.UsernameFragment + ":" + request.Local.Credentials.UsernameFragment), stun.RawAttribute{Type: ticketAttribute, Value: commitment}}
+func createCheck(request Check, role Role, nominate, consent bool) (*stun.Message, error) {
+	setters := []stun.Setter{stun.TransactionID, stun.BindingRequest, stun.NewUsername(request.Remote.Credentials.UsernameFragment + ":" + request.Local.Credentials.UsernameFragment), stun.RawAttribute{Type: bindingAttribute, Value: bytes.Clone(request.Binding[:])}}
 	if !consent {
 		priority := make([]byte, 4)
 		binary.BigEndian.PutUint32(priority, request.Local.Candidates[0].Priority)
@@ -56,7 +55,7 @@ func createCheck(request Request, role Role, nominate, consent bool) (*stun.Mess
 	setters = append(setters, stun.NewShortTermIntegrity(request.Remote.Credentials.Password), stun.Fingerprint)
 	return stun.Build(setters...)
 }
-func authenticatedMessage(raw []byte, password, ticket string) (*stun.Message, error) {
+func authenticatedMessage(raw []byte, password string, binding [32]byte) (*stun.Message, error) {
 	if len(raw) < 20 || len(raw) > MaxControlDatagram || binary.BigEndian.Uint32(raw[4:8]) != 0x2112a442 || int(binary.BigEndian.Uint16(raw[2:4])) != len(raw)-20 {
 		return nil, ErrIntegrity
 	}
@@ -86,7 +85,7 @@ func authenticatedMessage(raw []byte, password, ticket string) (*stun.Message, e
 				return nil, ErrIntegrity
 			}
 			fingerprint = true
-		case stun.AttrUsername, stun.AttrPriority, stun.AttrUseCandidate, stun.AttrICEControlled, stun.AttrICEControlling, stun.AttrXORMappedAddress, stun.AttrErrorCode, ticketAttribute:
+		case stun.AttrUsername, stun.AttrPriority, stun.AttrUseCandidate, stun.AttrICEControlled, stun.AttrICEControlling, stun.AttrXORMappedAddress, stun.AttrErrorCode, bindingAttribute:
 		default:
 			return nil, ErrUnsupported
 		}
@@ -94,14 +93,14 @@ func authenticatedMessage(raw []byte, password, ticket string) (*stun.Message, e
 	if !integrity || !fingerprint || stun.Fingerprint.Check(message) != nil || stun.NewShortTermIntegrity(password).Check(message) != nil {
 		return nil, ErrIntegrity
 	}
-	commitment, err := message.Get(ticketAttribute)
-	if err != nil || hex.EncodeToString(commitment) != ticket {
+	commitment, err := message.Get(bindingAttribute)
+	if err != nil || !bytes.Equal(commitment, binding[:]) {
 		return nil, ErrIntegrity
 	}
 	return message, nil
 }
-func parseCheck(raw []byte, request Request) (checkMessage, error) {
-	m, err := authenticatedMessage(raw, request.Local.Credentials.Password, TicketDigest(request.Ticket))
+func parseCheck(raw []byte, request Check) (checkMessage, error) {
+	m, err := authenticatedMessage(raw, request.Local.Credentials.Password, request.Binding)
 	if err != nil {
 		return checkMessage{}, err
 	}
@@ -140,15 +139,14 @@ func parseCheck(raw []byte, request Request) (checkMessage, error) {
 	}
 	return check, nil
 }
-func checkResponse(request Request, message *stun.Message, source netip.AddrPort, conflict bool) ([]byte, error) {
-	commitment, _ := hex.DecodeString(TicketDigest(request.Ticket))
+func checkResponse(request Check, message *stun.Message, source netip.AddrPort, conflict bool) ([]byte, error) {
 	kind := stun.BindingSuccess
 	var body stun.Setter = stun.XORMappedAddress{IP: net.IP(source.Addr().AsSlice()), Port: int(source.Port())}
 	if conflict {
 		kind = stun.BindingError
 		body = stun.CodeRoleConflict
 	}
-	response, err := stun.Build(stun.NewTransactionIDSetter(message.TransactionID), kind, body, stun.RawAttribute{Type: ticketAttribute, Value: commitment}, stun.NewShortTermIntegrity(request.Local.Credentials.Password), stun.Fingerprint)
+	response, err := stun.Build(stun.NewTransactionIDSetter(message.TransactionID), kind, body, stun.RawAttribute{Type: bindingAttribute, Value: bytes.Clone(request.Binding[:])}, stun.NewShortTermIntegrity(request.Local.Credentials.Password), stun.Fingerprint)
 	if err != nil {
 		return nil, err
 	}

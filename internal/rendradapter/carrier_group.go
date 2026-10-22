@@ -21,11 +21,11 @@ const MaxGroupDepth = 1
 // cannot honour. It is returned before any carrier is dialled.
 var ErrUnsupportedGroup = errors.New("rendradapter: path group shape is unsupported by rendr v2")
 
-// cloneCarrierGroup freezes shape, runtime expectations and callbacks before
-// any factory executes. Cycles, aliases, duplicate path names and unverified
-// mixed terminals cannot be interpreted as a best-effort group. Shapes that
-// Rendr v2 cannot schedule faithfully (nested groups, peak transfer targets)
-// fail closed instead of degrading to a different scheduling policy.
+// cloneCarrierGroup freezes shape and callbacks before any factory executes.
+// Cycles, aliases and duplicate path names cannot be interpreted as a
+// best-effort group. Shapes that
+// Rendr v2 cannot schedule faithfully (nested groups) fail closed instead of
+// degrading to a different scheduling policy.
 func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 	if binding == nil {
 		return nil, nil
@@ -33,7 +33,6 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 	seen := map[*CarrierBinding]bool{}
 	names := map[string]bool{}
 	leaves := 0
-	expected := [16]byte{}
 	var visit func(*CarrierBinding, int) (*CarrierBinding, error)
 	visit = func(b *CarrierBinding, depth int) (*CarrierBinding, error) {
 		if b == nil || seen[b] {
@@ -42,25 +41,21 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 		seen[b] = true
 		copy := *b
 		copy.Children = nil
-		copy.PeakTargets = append([]string(nil), b.PeakTargets...)
 		if len(b.Children) == 0 {
 			leaves++
 			if leaves > MaxGroupLeaves || b.Dial == nil {
 				return nil, ErrSessionCapacity
 			}
 			if depth > 0 {
-				if b.Name == "" || len(b.Name) > 128 || names[b.Name] || b.ExpectedRuntime == ([16]byte{}) {
-					return nil, errors.New("rendradapter: group leaf lacks a unique verified terminal")
+				if b.Name == "" || len(b.Name) > 128 || names[b.Name] {
+					return nil, errors.New("rendradapter: group leaf lacks a unique name")
 				}
 				names[b.Name] = true
-				if expected == ([16]byte{}) {
-					expected = b.ExpectedRuntime
-				}
-				if expected != b.ExpectedRuntime {
-					return nil, errors.New("rendradapter: group terminal runtimes differ")
-				}
+				// Leaves need no pinned terminal: Rendr v2 binds the session
+				// to the instance that answered its OPEN and refuses a lane
+				// that reaches another one (instance_mismatch).
 			}
-			if b.Strategy != "" || len(b.PeakTargets) != 0 {
+			if b.Strategy != "" {
 				return nil, errors.New("rendradapter: leaf cannot own group strategy")
 			}
 			return &copy, nil
@@ -72,7 +67,7 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 			return nil, fmt.Errorf("%w: nested groups (rendr v2 scheduling is flat)", ErrUnsupportedGroup)
 		}
 		switch b.Strategy {
-		case "selector", "race", "bond", "peak":
+		case "selector", "race", "bond":
 		default:
 			return nil, errors.New("rendradapter: invalid group strategy")
 		}
@@ -83,31 +78,9 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 			}
 			copy.Children = append(copy.Children, frozen)
 		}
-		if b.Strategy != "peak" && len(b.PeakTargets) != 0 {
-			return nil, errors.New("rendradapter: peak targets require peak strategy")
-		}
-		for _, name := range b.PeakTargets {
-			found := false
-			for _, c := range b.Children {
-				found = found || c.Name == name
-			}
-			if !found {
-				return nil, errors.New("rendradapter: peak target is not an immediate child")
-			}
-		}
-		if len(b.PeakTargets) != 0 {
-			// Rendr v1 kept peak targets out of normal selection; v2 has no
-			// peak-transfer mode, and a selector over all children would let
-			// quality switching or failover race onto a peak lane.
-			return nil, fmt.Errorf("%w: peak transfer targets", ErrUnsupportedGroup)
-		}
 		return &copy, nil
 	}
-	copy, err := visit(binding, 0)
-	if err == nil && len(copy.Children) != 0 {
-		copy.ExpectedRuntime = expected
-	}
-	return copy, err
+	return visit(binding, 0)
 }
 
 // carrierAuthority derives a context that ends with parent or with any
@@ -139,9 +112,7 @@ func carrierAuthority(parent context.Context, binding *CarrierBinding) (context.
 	}
 }
 
-// groupMode maps a frozen group strategy onto a Rendr v2 session mode. A
-// peak group reaching this point has no peak targets and is a plain selector,
-// exactly as Rendr v1 compiled it.
+// groupMode maps a frozen group strategy onto a Rendr v2 session mode.
 func groupMode(binding *CarrierBinding) rendr.Mode {
 	if binding == nil || len(binding.Children) == 0 {
 		return rendr.ModeSelector

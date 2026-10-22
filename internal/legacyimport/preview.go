@@ -152,7 +152,7 @@ func (b *builder) mapSystem() {
 		target   *int
 		fallback int
 	}{
-		{"max_nested_depth", source.MaxNestedDepth, &target.System.MaxNestedDepth, 5}, {"max_response_nodes", source.MaxResponseNodes, &target.System.MaxResponseNodes, 1024},
+		{"max_nested_depth", source.MaxNestedDepth, &target.System.MaxPathHops, 5}, {"max_response_nodes", source.MaxResponseNodes, &target.System.MaxResponseNodes, 1024},
 		{"max_cache_entries", source.MaxCacheEntries, &target.System.MaxCacheEntries, 5000}, {"max_response_bytes", source.MaxResponseBytes, &target.System.MaxResponseBytes, 1048576}, {"max_fetch_fan_out", source.MaxFetchFanOut, &target.System.MaxFetchFanOut, 8},
 	} {
 		if b.excluded(field.name) {
@@ -190,7 +190,7 @@ func (b *builder) route(field, via string, paths []string, mode string) string {
 		return ""
 	}
 	b.usedOptions["routes:"+field] = true
-	intent, _, err := configstore.ResolveRouteIntent(b.plan.document.Candidate, selected)
+	intent, err := configstore.ResolveRouteIntent(b.plan.document.Candidate, selected)
 	if err != nil || intent.Strategy != route.StrategySelector {
 		b.block(field, "verified_route_binding_invalid", false)
 		return ""
@@ -230,7 +230,7 @@ func (b *builder) addInbound(field, id, protocol, legacyKey, listen, method, cer
 	if id == "" {
 		return
 	}
-	for _, existing := range b.plan.document.Candidate.NodeInbound {
+	for _, existing := range b.plan.document.Candidate.Inbounds {
 		if configstore.EffectiveInboundID(existing) == id {
 			b.block(field, "target_inbound_conflict", false)
 			return
@@ -300,7 +300,7 @@ func (b *builder) addInbound(field, id, protocol, legacyKey, listen, method, cer
 		inbound.Native.Sniffing = encode(map[string]any{"enabled": true, "destOverride": []string{"http", "tls"}})
 		b.warning(field, "legacy_sniff_timeout_implementation_changed")
 	}
-	b.plan.document.Candidate.NodeInbound = append(b.plan.document.Candidate.NodeInbound, inbound)
+	b.plan.document.Candidate.Inbounds = append(b.plan.document.Candidate.Inbounds, inbound)
 	b.bindings = append(b.bindings, listenerBinding{id: id, protocol: protocol, legacyKey: legacyKey, method: method, route: selectedRoute, field: field})
 	b.plan.document.Report.Counts.Inbounds++
 	b.change(field, "node_inbound", "mapped", "native_listener_created")

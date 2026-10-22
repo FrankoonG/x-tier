@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FrankoonG/x-tier/internal/connectivity"
 	"github.com/pion/stun/v3"
 	"golang.org/x/time/rate"
 )
@@ -33,11 +34,10 @@ type candidateState struct {
 	mapped              netip.AddrPort
 }
 type Session struct {
-	manager                                          *Manager
 	ctx                                              context.Context
 	cancel                                           context.CancelFunc
-	request                                          Request
-	evidence                                         Evidence
+	request                                          Check
+	validateSource                                   func(context.Context, connectivity.Selection) error
 	socket                                           *net.UDPConn
 	mu                                               sync.Mutex
 	state                                            State
@@ -57,15 +57,45 @@ type Session struct {
 	cause                                            error
 	taken                                            bool
 	packets                                          chan []byte
-	stopAuthority, stopContext                       func() bool
+	stopContext                                      func() bool
 }
 
 func unmapped(ep netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(ep.Addr().Unmap(), ep.Port())
 }
-func newSession(m *Manager, ctx context.Context, cancel context.CancelFunc, r Request, e Evidence, socket *net.UDPConn) *Session {
-	b := r.Ticket.Budget
-	s := &Session{manager: m, ctx: ctx, cancel: cancel, request: r, evidence: e, socket: socket, state: Checking, role: r.Role, started: time.Now(), candidates: map[netip.AddrPort]*candidateState{}, pending: map[[12]byte]*transaction{}, ready: make(chan struct{}), done: make(chan struct{}), packets: make(chan []byte, 16), control: rate.NewLimiter(rate.Limit(b.ControlRate), int(b.ControlRate)), dataRate: rate.NewLimiter(rate.Limit(b.DataByteRate), max(b.MaxPayload, int(min(b.DataByteRate, 1<<30)))), dataPackets: rate.NewLimiter(rate.Limit(b.DataPacketRate), int(b.DataPacketRate))}
+
+// Start runs one agreed check on an exclusively owned native UDP socket and
+// takes ownership of the socket on success. ctx bounds the session together
+// with the check's expiry; validateSource re-checks the local source before
+// payload moves. Every local candidate must be bound to that exact socket.
+func Start(ctx context.Context, c Check, socket *net.UDPConn, validateSource func(context.Context, connectivity.Selection) error) (*Session, error) {
+	if ctx == nil || ctx.Err() != nil || socket == nil || validateSource == nil || ValidateCheck(c) != nil {
+		return nil, ErrInvalid
+	}
+	c = cloneCheck(c)
+	address := unmapped(socket.LocalAddr().(*net.UDPAddr).AddrPort())
+	if address.Addr() != c.Source.Address {
+		return nil, ErrStale
+	}
+	for _, candidate := range c.Local.Candidates {
+		if candidate.Base != address {
+			return nil, ErrStale
+		}
+	}
+	for _, candidate := range c.Remote.Candidates {
+		if candidate.Endpoint.Addr().Is4() != address.Addr().Is4() {
+			return nil, ErrUnsupported
+		}
+	}
+	owned, cancel := context.WithDeadline(ctx, c.ExpiresAt)
+	s := newSession(owned, cancel, c, validateSource, socket)
+	s.start()
+	return s, nil
+}
+
+func newSession(ctx context.Context, cancel context.CancelFunc, r Check, validateSource func(context.Context, connectivity.Selection) error, socket *net.UDPConn) *Session {
+	b := r.Budget
+	s := &Session{ctx: ctx, cancel: cancel, request: r, validateSource: validateSource, socket: socket, state: Checking, role: r.Role, started: time.Now(), candidates: map[netip.AddrPort]*candidateState{}, pending: map[[12]byte]*transaction{}, ready: make(chan struct{}), done: make(chan struct{}), packets: make(chan []byte, 16), control: rate.NewLimiter(rate.Limit(b.ControlRate), int(b.ControlRate)), dataRate: rate.NewLimiter(rate.Limit(b.DataByteRate), max(b.MaxPayload, int(min(b.DataByteRate, 1<<30)))), dataPackets: rate.NewLimiter(rate.Limit(b.DataPacketRate), int(b.DataPacketRate))}
 	remote := append([]Candidate(nil), r.Remote.Candidates...)
 	sort.SliceStable(remote, func(i, j int) bool { return remote[i].Priority > remote[j].Priority })
 	for _, candidate := range remote {
@@ -76,26 +106,21 @@ func newSession(m *Manager, ctx context.Context, cancel context.CancelFunc, r Re
 }
 func (s *Session) start() {
 	s.wg.Add(2)
-	s.stopAuthority = context.AfterFunc(s.evidence.Revocation, func() { s.fail("authority_revoked", ErrDenied) })
 	s.stopContext = context.AfterFunc(s.ctx, func() { s.fail("lease_expired_or_owner_closed", ErrClosed) })
 	go s.readLoop()
 	go s.checkLoop()
 	go func() {
 		s.wg.Wait()
-		if s.stopAuthority != nil {
-			s.stopAuthority()
-		}
 		if s.stopContext != nil {
 			s.stopContext()
 		}
-		s.manager.release(s)
 		close(s.done)
 	}()
 }
 func (s *Session) fail(code string, cause error) {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
-		s.cause = &Failure{Code: code, TicketID: s.request.Ticket.ID, Attempts: int(s.controlPackets), cause: cause}
+		s.cause = &Failure{Code: code, CheckID: s.request.ID, Attempts: int(s.controlPackets), cause: cause}
 		s.state = Failed
 		s.pending = map[[12]byte]*transaction{}
 		s.mu.Unlock()
@@ -119,9 +144,6 @@ func (s *Session) CloseContext(ctx context.Context) error {
 	s.fail("closed", ErrClosed)
 	select {
 	case <-s.done:
-		if s.stopAuthority != nil {
-			s.stopAuthority()
-		}
 		if s.stopContext != nil {
 			s.stopContext()
 		}
@@ -139,7 +161,7 @@ func (s *Session) Status() Status {
 	if errors.As(s.cause, &failure) {
 		code = failure.Code
 	}
-	return Status{State: s.state, TicketID: s.request.Ticket.ID, Generation: s.request.Local.SocketGeneration, Role: s.role, Local: s.selectedLocal, Remote: s.selected, ValidUntil: s.request.Ticket.ExpiresAt, ControlPackets: s.controlPackets, ControlBytes: s.controlBytes, DataBytes: s.dataBytes, Dropped: s.dropped, FailureCode: code}
+	return Status{State: s.state, CheckID: s.request.ID, Generation: s.request.Local.SocketGeneration, Role: s.role, Local: s.selectedLocal, Remote: s.selected, ValidUntil: s.request.ExpiresAt, ControlPackets: s.controlPackets, ControlBytes: s.controlBytes, DataBytes: s.dataBytes, Dropped: s.dropped, FailureCode: code}
 }
 
 func (s *Session) Nominate(ctx context.Context) (*PacketLease, error) {
@@ -169,7 +191,7 @@ func (s *Session) sendControl(raw []byte, remote netip.AddrPort) error {
 		return ErrInvalid
 	}
 	s.mu.Lock()
-	b := s.request.Ticket.Budget
+	b := s.request.Budget
 	if s.cause != nil || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		return ErrClosed
@@ -179,7 +201,7 @@ func (s *Session) sendControl(raw []byte, remote netip.AddrPort) error {
 		s.fail("control_budget_exhausted", ErrCapacity)
 		return ErrCapacity
 	}
-	if !s.control.Allow() || !s.manager.control.Allow() {
+	if !s.control.Allow() {
 		s.mu.Unlock()
 		return ErrCapacity
 	}
@@ -191,7 +213,7 @@ func (s *Session) sendControl(raw []byte, remote netip.AddrPort) error {
 	if s.ctx.Err() != nil {
 		return ErrClosed
 	}
-	_ = s.socket.SetWriteDeadline(minTime(s.request.Ticket.ExpiresAt, time.Now().Add(time.Second)))
+	_ = s.socket.SetWriteDeadline(minTime(s.request.ExpiresAt, time.Now().Add(time.Second)))
 	n, err := s.socket.WriteToUDPAddrPort(raw, remote)
 	if err != nil && !errors.Is(err, net.ErrClosed) && s.ctx.Err() == nil {
 		// A local datagram drop is ordinary UDP loss. On Linux, conntrack
@@ -211,6 +233,7 @@ func (s *Session) sendControl(raw []byte, remote netip.AddrPort) error {
 }
 
 var errControlDropped = errors.New("traversal: control datagram dropped locally")
+
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
@@ -222,20 +245,11 @@ func (s *Session) checkLoop() {
 	defer s.wg.Done()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
-	lastAuthority := time.Time{}
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case now := <-ticker.C:
-			if now.Sub(lastAuthority) >= time.Second {
-				fresh, err := s.manager.authorize(s.ctx, s.request)
-				lastAuthority = now
-				if err != nil || fresh.Generation != s.evidence.Generation || fresh.TicketDigest != s.evidence.TicketDigest {
-					s.fail("generation_changed", ErrStale)
-					return
-				}
-			}
 			if err := s.advance(now); err != nil {
 				code := "udp_checks_exhausted"
 				if errors.Is(err, ErrConsent) {
@@ -253,7 +267,7 @@ func (s *Session) advance(now time.Time) error {
 		s.mu.Unlock()
 		return ErrClosed
 	}
-	if s.state == Checking && now.Sub(s.started) >= s.request.Ticket.Budget.CheckDuration {
+	if s.state == Checking && now.Sub(s.started) >= s.request.Budget.CheckDuration {
 		s.mu.Unlock()
 		return ErrNoPair
 	}
@@ -340,7 +354,7 @@ func consentInterval() time.Duration {
 
 func (s *Session) readLoop() {
 	defer s.wg.Done()
-	buffer := make([]byte, max(s.request.Ticket.Budget.MaxPayload, MaxControlDatagram)+1)
+	buffer := make([]byte, max(s.request.Budget.MaxPayload, MaxControlDatagram)+1)
 	for {
 		n, remote, err := s.socket.ReadFromUDPAddrPort(buffer)
 		if err != nil {
@@ -366,7 +380,7 @@ func (s *Session) readLoop() {
 			s.handleControl(bytes.Clone(raw), remote)
 			continue
 		}
-		if state != Nominated || n > s.request.Ticket.Budget.MaxPayload {
+		if state != Nominated || n > s.request.Budget.MaxPayload {
 			s.drop()
 			continue
 		}
@@ -385,10 +399,10 @@ func (s *Session) drop() { s.mu.Lock(); s.dropped++; s.mu.Unlock() }
 func (s *Session) chargeData(size int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cause != nil || s.state != Nominated || s.ctx.Err() != nil || s.evidence.Revocation.Err() != nil || !time.Now().Before(s.request.Ticket.ExpiresAt) || time.Since(s.lastConsent) >= 30*time.Second {
+	if s.cause != nil || s.state != Nominated || s.ctx.Err() != nil || !time.Now().Before(s.request.ExpiresAt) || time.Since(s.lastConsent) >= 30*time.Second {
 		return ErrClosed
 	}
-	if uint64(size) > s.request.Ticket.Budget.MaxDataBytes-s.dataBytes {
+	if uint64(size) > s.request.Budget.MaxDataBytes-s.dataBytes {
 		return ErrCapacity
 	}
 	if !s.dataPackets.Allow() || !s.dataRate.AllowN(time.Now(), size) {
@@ -399,7 +413,7 @@ func (s *Session) chargeData(size int) error {
 }
 func (s *Session) handleControl(raw []byte, remote netip.AddrPort) {
 	s.mu.Lock()
-	b := s.request.Ticket.Budget
+	b := s.request.Budget
 	if s.controlPackets >= uint64(b.MaxControlPackets) || uint64(len(raw)) > b.MaxControlBytes-s.controlBytes {
 		s.mu.Unlock()
 		s.fail("control_budget_exhausted", ErrCapacity)
@@ -468,7 +482,7 @@ func (s *Session) handleRequest(raw []byte, remote netip.AddrPort) {
 	}
 }
 func (s *Session) handleResponse(raw []byte, remote netip.AddrPort) {
-	m, err := authenticatedMessage(raw, s.request.Remote.Credentials.Password, TicketDigest(s.request.Ticket))
+	m, err := authenticatedMessage(raw, s.request.Remote.Credentials.Password, s.request.Binding)
 	if err != nil {
 		s.drop()
 		return

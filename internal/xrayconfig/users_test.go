@@ -49,7 +49,7 @@ func managedCompilationFixture(family string) (configstore.Config, configstore.I
 		in.Native.StreamSettings = json.RawMessage(`{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2}}`)
 		in.CertificateID = "managed-cert"
 	}
-	cfg.NodeInbound = []configstore.InboundConfig{in}
+	cfg.Inbounds = []configstore.InboundConfig{in}
 	cfg.Users = map[string]configstore.User{"alice": {Version: configstore.UserVersion, ID: "alice", Username: "Alice", Enabled: true, InboundIDs: []string{"managed"}, Credentials: map[string]configstore.UserCredential{family: c}}}
 	return cfg, in
 }

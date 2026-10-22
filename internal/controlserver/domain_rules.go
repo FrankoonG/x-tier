@@ -88,7 +88,7 @@ func sortedRules(cfg configstore.Config) []configstore.RoutingRule {
 // userInboundRefs lists the inbounds a rule's ingress selector may name.
 func userInboundRefs(cfg configstore.Config) []domainInboundRef {
 	refs := []domainInboundRef{}
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		if in.Purpose != "user" {
 			continue
 		}

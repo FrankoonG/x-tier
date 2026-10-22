@@ -14,7 +14,7 @@ import (
 func nativeFixture() (configstore.Config, []WireGuardPeer) {
 	key := base64.StdEncoding.EncodeToString(append([]byte{9}, make([]byte, 31)...))
 	c := configstore.DefaultConfig()
-	c.NodeInbound = []configstore.InboundConfig{{ID: "wg", Protocol: "wireguard", Purpose: "user", Native: &configstore.NativeInbound{Settings: json.RawMessage(`{}`)}}}
+	c.Inbounds = []configstore.InboundConfig{{ID: "wg", Protocol: "wireguard", Purpose: "user", Native: &configstore.NativeInbound{Settings: json.RawMessage(`{}`)}}}
 	c.VPN = map[string]configstore.VPNService{"wg": {Version: 1, ID: "wg", Enabled: true, Protocol: "wireguard", Users: []configstore.VPNUserBinding{{UserID: "alice", Addresses: []string{"10.99.0.10/32", "10.99.0.11/32"}}}}}
 	c.Users = map[string]configstore.User{"alice": {Version: 1, ID: "alice", Username: "alice", Enabled: true, InboundIDs: []string{"wg"}, Credentials: map[string]configstore.UserCredential{"wireguard": {Enabled: true, Kind: "wireguard-key", Secret: key}}}}
 	return c, []WireGuardPeer{{PublicKey: key, AllowedIPs: []netip.Prefix{netip.MustParsePrefix("10.99.0.10/32"), netip.MustParsePrefix("10.99.0.11/32")}}}

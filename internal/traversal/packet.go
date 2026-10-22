@@ -38,7 +38,7 @@ func (p *PacketLease) Current() error {
 	if s == nil {
 		return ErrClosed
 	}
-	if err := s.manager.options.ValidateSource(s.ctx, s.request.Source); err != nil {
+	if err := s.validateSource(s.ctx, s.request.Source); err != nil {
 		s.fail("source_generation_changed", ErrStale)
 		return ErrStale
 	}
@@ -47,7 +47,7 @@ func (p *PacketLease) Current() error {
 	if s.cause != nil {
 		return s.cause
 	}
-	if s.state != Nominated || s.ctx.Err() != nil || s.evidence.Revocation.Err() != nil {
+	if s.state != Nominated || s.ctx.Err() != nil {
 		return ErrClosed
 	}
 	if time.Since(s.lastConsent) >= 30*time.Second {
@@ -142,7 +142,7 @@ func (p *PacketLease) WriteTo(payload []byte, address net.Addr) (int, error) {
 	s.mu.Lock()
 	selected := s.selected
 	s.mu.Unlock()
-	if unmapped(remote.AddrPort()) != selected || len(payload) > s.request.Ticket.Budget.MaxPayload || stun.IsMessage(payload) {
+	if unmapped(remote.AddrPort()) != selected || len(payload) > s.request.Budget.MaxPayload || stun.IsMessage(payload) {
 		return 0, ErrInvalid
 	}
 	p.mu.Lock()
@@ -159,7 +159,7 @@ func (p *PacketLease) WriteTo(payload []byte, address net.Addr) (int, error) {
 	if err := p.Current(); err != nil {
 		return 0, err
 	}
-	until := minTime(s.request.Ticket.ExpiresAt, time.Now().Add(time.Second))
+	until := minTime(s.request.ExpiresAt, time.Now().Add(time.Second))
 	if !deadline.IsZero() {
 		until = minTime(until, deadline)
 	}

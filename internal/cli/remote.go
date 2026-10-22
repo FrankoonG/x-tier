@@ -110,7 +110,7 @@ func CheckTargetScope(ctx context.Context, cfg configstore.Config) error {
 		return err
 	}
 	required := operation.Scope
-	if len(args) == 3 && args[0] == "local" && (args[1] == "inbound" && (args[2] == "list" || args[2] == "protocols") || args[1] == "xray" && args[2] == "profiles") {
+	if len(args) == 3 && args[0] == "local" && args[1] == "inbound" && (args[2] == "list" || args[2] == "protocols") {
 		if remotecontrol.HasScope(allow, "node.read") || remotecontrol.HasScope(allow, "user.read") {
 			return nil
 		}
@@ -121,9 +121,9 @@ func CheckTargetScope(ctx context.Context, cfg configstore.Config) error {
 			return remotecontrol.ErrCommand
 		}
 		resource, action := args[3], args[2]
-		before, _, exists := configstore.FindInbound(cfg.NodeInbound, resource)
+		before, _, exists := configstore.FindInbound(cfg.Inbounds, resource)
 		if !exists {
-			for _, in := range cfg.NodeInbound {
+			for _, in := range cfg.Inbounds {
 				if in.Kind == resource && in.ID == "" {
 					before, exists = in, true
 					break
@@ -157,46 +157,21 @@ func CheckTargetScope(ctx context.Context, cfg configstore.Config) error {
 			}
 		}
 		if desired != "" {
-			scope := "node.write"
-			if desired == "user" {
-				scope = "user.write"
-			} else if desired != "node" {
+			scopes := []string{"node.write"}
+			switch desired {
+			case "user":
+				scopes = []string{"user.write"}
+			case "both":
+				scopes = []string{"node.write", "user.write"}
+			case "node":
+			default:
 				return remotecontrol.ErrCommand
 			}
-			if !remotecontrol.HasScope(allow, scope) {
-				return remotecontrol.ErrCommand
+			for _, scope := range scopes {
+				if !remotecontrol.HasScope(allow, scope) {
+					return remotecontrol.ErrCommand
+				}
 			}
-		}
-		return nil
-	}
-	if len(args) >= 4 && args[0] == "local" && args[1] == "xray" && args[2] == "profile" {
-		if (args[3] == "add" || args[3] == "remove") && len(args) < 5 {
-			return remotecontrol.ErrCommand
-		}
-		userScope := "user.read"
-		if operation.Mutation {
-			userScope = "user.write"
-		}
-		if existing, ok := cfg.XrayProfiles[operation.Resource]; ok && existing.Kind != "vless" {
-			required = userScope
-		} else if !ok && args[3] == "add" && remoteFlag(args[5:], "kind") != "vless" {
-			required = userScope
-		}
-		if !remotecontrol.HasScope(allow, required) {
-			return remotecontrol.ErrCommand
-		}
-		if args[3] == "add" {
-			kind := remoteFlag(args[5:], "kind")
-			scope := "node.write"
-			if kind != "vless" {
-				scope = "user.write"
-			}
-			if !remotecontrol.HasScope(allow, scope) {
-				return remotecontrol.ErrCommand
-			}
-		}
-		if args[3] == "validate" && operation.Resource == "" && !remotecontrol.HasScope(allow, "user.read") {
-			return remotecontrol.ErrCommand
 		}
 		return nil
 	}
@@ -233,7 +208,7 @@ func remoteFlag(args []string, name string) string {
 			}
 			continue
 		}
-		boolean := flagName == "managed-users" || flagName == "nested" || flagName == "allow-insecure-plaintext" || flagName == "revoke-egress-grant"
+		boolean := flagName == "managed-users"
 		if boolean {
 			continue
 		}
@@ -256,43 +231,42 @@ func filterRemoteNodeRead(request controlapi.Request, allow []string, cfg config
 	if len(args) < 2 || args[0] != "local" {
 		return response, nil
 	}
-	filterInbound := args[1] == "status" || len(args) == 3 && args[1] == "inbound" && args[2] == "list"
-	filterProfiles := len(args) == 3 && args[1] == "xray" && args[2] == "profiles"
-	if !filterInbound && !filterProfiles {
+	status := args[1] == "status"
+	if !status && !(len(args) == 3 && args[1] == "inbound" && args[2] == "list") {
 		return response, nil
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal([]byte(response.Stdout), &doc) != nil {
 		return controlapi.Response{}, remotecontrol.ErrProtocol
 	}
-	if filterInbound {
-		var entries []map[string]json.RawMessage
-		if json.Unmarshal(doc["inbounds"], &entries) != nil {
-			return controlapi.Response{}, remotecontrol.ErrProtocol
-		}
-		kept := []map[string]json.RawMessage{}
-		for _, entry := range entries {
-			var purpose string
-			_ = json.Unmarshal(entry["purpose"], &purpose)
-			if purpose == "node" && remotecontrol.HasScope(allow, "node.read") || purpose == "user" && remotecontrol.HasScope(allow, "user.read") {
-				kept = append(kept, entry)
-			}
-		}
-		doc["inbounds"], _ = json.Marshal(kept)
+	var entries []map[string]json.RawMessage
+	if json.Unmarshal(doc["inbounds"], &entries) != nil {
+		return controlapi.Response{}, remotecontrol.ErrProtocol
 	}
-	if filterProfiles {
-		var profiles map[string]map[string]json.RawMessage
-		if json.Unmarshal(doc["xray_profiles"], &profiles) != nil {
-			return controlapi.Response{}, remotecontrol.ErrProtocol
+	kept := []map[string]json.RawMessage{}
+	for _, entry := range entries {
+		var purpose string
+		_ = json.Unmarshal(entry["purpose"], &purpose)
+		node, user := remotecontrol.HasScope(allow, "node.read"), remotecontrol.HasScope(allow, "user.read")
+		if purpose == "node" && node || purpose == "user" && user || purpose == "both" && node && user {
+			kept = append(kept, entry)
 		}
-		for id, profile := range profiles {
-			var kind string
-			_ = json.Unmarshal(profile["kind"], &kind)
-			if kind == "vless" && !remotecontrol.HasScope(allow, "node.read") || kind != "vless" && !remotecontrol.HasScope(allow, "user.read") {
-				delete(profiles, id)
+	}
+	doc["inbounds"], _ = json.Marshal(kept)
+	if status {
+		// Migration warnings name users, rules, inbounds and dropped peers.
+		// Only a caller who may read all of them sees the IDs; everyone else
+		// keeps the codes and counts.
+		if raw, present := doc["warnings"]; present && !(remotecontrol.HasScope(allow, "node.read") && remotecontrol.HasScope(allow, "user.read") && remotecontrol.HasScope(allow, "policy.read")) {
+			var warnings []map[string]json.RawMessage
+			if json.Unmarshal(raw, &warnings) != nil {
+				return controlapi.Response{}, remotecontrol.ErrProtocol
 			}
+			for _, warning := range warnings {
+				delete(warning, "ids")
+			}
+			doc["warnings"], _ = json.Marshal(warnings)
 		}
-		doc["xray_profiles"], _ = json.Marshal(profiles)
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

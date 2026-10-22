@@ -29,7 +29,7 @@ func validateStrategy(strategy Strategy, paths []ResolvedPath) error {
 		return errf("route.paths_empty", "", "at least one path is required")
 	}
 	switch strategy {
-	case StrategySelector, StrategyRace, StrategyBond, StrategyPeak:
+	case StrategySelector, StrategyRace, StrategyBond:
 	default:
 		return errf("route.strategy_unknown", "", "unknown strategy %q", strategy)
 	}
@@ -93,13 +93,10 @@ func buildSummary(strategy Strategy, leaves []RouteLeafDescriptor) TargetSummary
 		kind = TargetRace
 	case StrategyBond:
 		kind = TargetBond
-	case StrategyPeak:
-		kind = TargetPeak
-		name = "root-peak"
 	}
 	return TargetSummary{Name: name, Kind: kind, Children: children}
 }
 
 func DescribePath(p ResolvedPath) string {
-	return fmt.Sprintf("%s terminal=%s carrier=%s entry=%s", p.Expression, p.RendrTerminal, p.CarrierKind, p.CarrierEntry)
+	return fmt.Sprintf("%s terminal=%s hops=%d", p.Expression, p.RendrTerminal, len(p.Edges))
 }

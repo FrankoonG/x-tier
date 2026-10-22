@@ -27,7 +27,7 @@ func (p *Plane) vpnInboundContext(ctx context.Context, logicalTag string) contex
 		return ctx
 	}
 	var id string
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		if configstore.InboundRuntimeTag(in) == logicalTag {
 			id = configstore.EffectiveInboundID(in)
 			break

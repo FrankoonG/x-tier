@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/circuit"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/legacyimport"
 	"github.com/FrankoonG/x-tier/internal/maintenancelease"
@@ -261,9 +260,6 @@ func installMigration(ctx context.Context, target string, snapshot statestore.Pr
 			return legacyimport.ErrNotSupported
 		}
 		if err := checkInputs(); err != nil {
-			return err
-		}
-		if err := circuit.RaiseRestoredReplayFloor(ctx, store, time.Now().UTC()); err != nil {
 			return err
 		}
 		if err := staged.PublishConfig(); err != nil {

@@ -21,34 +21,27 @@ func init() {
 	)
 }
 
+// RouteHopInput names one node of a path. The inbound and address used to
+// reach it are derived, never configured.
 type RouteHopInput struct {
-	NodeID    string `json:"node_id"`
-	InboundID string `json:"inbound_id"`
-	Locator   string `json:"locator"`
-	SourceIP  string `json:"source_ip,omitempty"`
+	NodeID string `json:"node_id"`
 }
 
 type RoutePathInput struct {
-	ID              string          `json:"id"`
-	Hops            []RouteHopInput `json:"hops"`
-	ExpectedRuntime string          `json:"expected_runtime_instance_id"`
+	ID   string          `json:"id"`
+	Hops []RouteHopInput `json:"hops"`
 }
 
-// RouteIntentInput is version 1 (one direct locator) or version 2 (explicit
-// paths through node-security bindings). The version is explicit because the
-// two shapes are validated differently.
+// RouteIntentInput is one route: node sequences to a terminal and the
+// strategy (selector, race or bond) that combines them.
 type RouteIntentInput struct {
-	Version        uint32           `json:"version"`
 	ID             string           `json:"id"`
 	Name           string           `json:"name"`
 	Enabled        bool             `json:"enabled"`
 	TerminalNodeID string           `json:"terminal_node_id"`
-	Locator        string           `json:"locator,omitempty"`
-	SourceIP       string           `json:"source_ip,omitempty"`
 	Networks       []string         `json:"networks"`
 	Strategy       string           `json:"strategy"`
-	Paths          []RoutePathInput `json:"paths,omitempty"`
-	PeakTargets    []string         `json:"peak_targets,omitempty"`
+	Paths          []RoutePathInput `json:"paths"`
 }
 
 // RouteIntentPutRequest creates (Create=true) or replaces an existing intent.

@@ -171,7 +171,7 @@ func ValidateVPN(cfg Config) error {
 		ipsec := s.Protocol == "l2tp" || s.Protocol == "ikev2"
 		var pool netip.Prefix
 		if ipsec {
-			for _, inbound := range cfg.NodeInbound {
+			for _, inbound := range cfg.Inbounds {
 				if EffectiveInboundID(inbound) == id {
 					return configErrorf("config.vpn_inbound_conflict")
 				}
@@ -221,7 +221,7 @@ func ValidateVPN(cfg Config) error {
 				return configErrorf("config.vpn_native_fields_invalid")
 			}
 			found := false
-			for _, in := range cfg.NodeInbound {
+			for _, in := range cfg.Inbounds {
 				if EffectiveInboundID(in) == id && in.Purpose == "user" && in.Native != nil && EffectiveInboundProtocol(in) == s.Protocol {
 					found = true
 				}

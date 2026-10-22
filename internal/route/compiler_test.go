@@ -16,15 +16,15 @@ func baseTopology() Topology {
 	return topo
 }
 
-func addOutbound(topo *Topology, from, to NodeID, nested bool) {
-	topo.AddEdge(Edge{From: from, To: to, Direction: DirectionOutbound, Enabled: true, NestedEnabled: nested, XrayProfileID: "XR01"})
+func addOutbound(topo *Topology, from, to NodeID) {
+	topo.AddEdge(Edge{From: from, To: to, Enabled: true})
 }
 
 func TestResolveDirectAndRelayAreDistinctPaths(t *testing.T) {
 	topo := baseTopology()
-	addOutbound(&topo, "A", "B", true)
-	addOutbound(&topo, "A", "C", true)
-	addOutbound(&topo, "B", "C", true)
+	addOutbound(&topo, "A", "B")
+	addOutbound(&topo, "A", "C")
+	addOutbound(&topo, "B", "C")
 
 	ab, err := ResolvePath(topo, "B", EndpointRendrStream)
 	if err != nil {
@@ -39,93 +39,25 @@ func TestResolveDirectAndRelayAreDistinctPaths(t *testing.T) {
 		t.Fatalf("resolve A->B->C: %v", err)
 	}
 
-	if ab.RendrTerminal != "B" || ab.CarrierEntry != "B" || ab.CarrierKind != CarrierDirect {
-		t.Fatalf("A->B terminal/carrier mismatch: %+v", ab)
+	if ab.RendrTerminal != "B" || len(ab.Edges) != 1 {
+		t.Fatalf("A->B terminal/edges mismatch: %+v", ab)
 	}
-	if ac.RendrTerminal != "C" || ac.CarrierEntry != "C" || ac.CarrierKind != CarrierDirect {
-		t.Fatalf("A->C terminal/carrier mismatch: %+v", ac)
+	if ac.RendrTerminal != "C" || len(ac.Edges) != 1 {
+		t.Fatalf("A->C terminal/edges mismatch: %+v", ac)
 	}
-	if abc.RendrTerminal != "C" || abc.CarrierEntry != "B" || abc.CarrierKind != CarrierRelayChain {
-		t.Fatalf("A->B->C terminal/carrier mismatch: %+v", abc)
+	if abc.RendrTerminal != "C" || len(abc.Edges) != 2 || abc.Hops[1] != "B" {
+		t.Fatalf("A->B->C terminal/edges mismatch: %+v", abc)
 	}
-}
-
-func TestInboundOnlyEdgeIsNotDialable(t *testing.T) {
-	topo := baseTopology()
-	topo.AddEdge(Edge{From: "A", To: "B", Direction: DirectionInbound, Enabled: true, NestedEnabled: true})
-
-	_, err := ResolvePath(topo, "B", EndpointRendrStream)
-	if err == nil {
-		t.Fatal("expected inbound-only edge to be rejected")
+	if ab.ID == abc.ID {
+		t.Fatal("direct and multi-hop paths share an ID")
 	}
-	assertCompileCode(t, err, "path.edge_not_outbound")
-}
-
-func TestInboundEdgeIsOutboundFromRemoteNodeView(t *testing.T) {
-	topo := baseTopology()
-	topo.Local = "B"
-	topo.AddEdge(Edge{From: "A", To: "B", Direction: DirectionInbound, Enabled: true, NestedEnabled: true, XrayProfileID: "XR01"})
-	addOutbound(&topo, "B", "C", true)
-
-	ba, err := ResolvePath(topo, "A", EndpointRendrStream)
-	if err != nil {
-		t.Fatalf("resolve B->A over A<-B relation: %v", err)
-	}
-	if ba.CarrierEntry != "A" || ba.CarrierKind != CarrierDirect {
-		t.Fatalf("unexpected B->A resolved path: %+v", ba)
-	}
-	bc, err := ResolvePath(topo, "C", EndpointRendrStream)
-	if err != nil {
-		t.Fatalf("resolve B->C: %v", err)
-	}
-	if bc.CarrierEntry != "C" || bc.CarrierKind != CarrierDirect {
-		t.Fatalf("unexpected B->C resolved path: %+v", bc)
-	}
-}
-
-func TestPeerRelationsRenderInboundAndOutboundNodeView(t *testing.T) {
-	topo := baseTopology()
-	topo.AddEdge(Edge{From: "A", To: "B", Direction: DirectionInbound, Enabled: true, NestedEnabled: true})
-	addOutbound(&topo, "B", "C", true)
-
-	relations := PeerRelations(topo)
-	b := relations["B"]
-	if dir, ok := b.DirectionTo("A"); !ok || dir != DirectionOutbound {
-		t.Fatalf("B->A direction = %s %t, want outbound", dir, ok)
-	}
-	if dir, ok := b.DirectionTo("C"); !ok || dir != DirectionOutbound {
-		t.Fatalf("B->C direction = %s %t, want outbound", dir, ok)
-	}
-	a := relations["A"]
-	if dir, ok := a.DirectionTo("B"); !ok || dir != DirectionInbound {
-		t.Fatalf("A<-B direction = %s %t, want inbound", dir, ok)
-	}
-	c := relations["C"]
-	if dir, ok := c.DirectionTo("B"); !ok || dir != DirectionInbound {
-		t.Fatalf("C<-B direction = %s %t, want inbound", dir, ok)
-	}
-}
-
-func TestNestedGateBlocksExpansionButNotDirectPath(t *testing.T) {
-	topo := baseTopology()
-	addOutbound(&topo, "A", "B", false)
-	addOutbound(&topo, "B", "C", true)
-
-	if _, err := ResolvePath(topo, "B", EndpointRendrStream); err != nil {
-		t.Fatalf("direct A->B should not require nested expansion: %v", err)
-	}
-	_, err := ResolvePath(topo, "B/C", EndpointRendrStream)
-	if err == nil {
-		t.Fatal("expected nested=false to reject B/C")
-	}
-	assertCompileCode(t, err, "path.nested_disabled")
 }
 
 func TestCycleIsRejected(t *testing.T) {
 	topo := baseTopology()
-	addOutbound(&topo, "A", "B", true)
-	addOutbound(&topo, "B", "C", true)
-	addOutbound(&topo, "C", "A", true)
+	addOutbound(&topo, "A", "B")
+	addOutbound(&topo, "B", "C")
+	addOutbound(&topo, "C", "A")
 
 	_, err := ResolvePath(topo, "B/C/A", EndpointRendrStream)
 	if err == nil {
@@ -136,9 +68,9 @@ func TestCycleIsRejected(t *testing.T) {
 
 func TestBondAllowsDirectAndRelaySameTerminal(t *testing.T) {
 	topo := baseTopology()
-	addOutbound(&topo, "A", "D", true)
-	addOutbound(&topo, "A", "B", true)
-	addOutbound(&topo, "B", "D", true)
+	addOutbound(&topo, "A", "D")
+	addOutbound(&topo, "A", "B")
+	addOutbound(&topo, "B", "D")
 
 	compiled, err := Compile(topo, RouteIntent{
 		Paths:        []string{"D", "B/D"},
@@ -157,18 +89,18 @@ func TestBondAllowsDirectAndRelaySameTerminal(t *testing.T) {
 	if compiled.ResolvedPaths[0].RendrTerminal != "D" || compiled.ResolvedPaths[1].RendrTerminal != "D" {
 		t.Fatalf("terminals differ: %+v", compiled.ResolvedPaths)
 	}
-	if compiled.ResolvedPaths[0].CarrierKind != CarrierDirect || compiled.ResolvedPaths[1].CarrierKind != CarrierRelayChain {
-		t.Fatalf("carrier kinds mismatch: %+v", compiled.ResolvedPaths)
+	if len(compiled.ResolvedPaths[0].Edges) != 1 || len(compiled.ResolvedPaths[1].Edges) != 2 {
+		t.Fatalf("path shapes mismatch: %+v", compiled.ResolvedPaths)
 	}
 }
 
 func TestBondRejectsTerminalInstanceMismatch(t *testing.T) {
 	topo := baseTopology()
 	topo.AddNode(Node{ID: "D2", DisplayName: "D", RendrCapable: true, InstanceID: "inst-D2"})
-	addOutbound(&topo, "A", "B", true)
-	addOutbound(&topo, "A", "C", true)
-	addOutbound(&topo, "B", "D", true)
-	addOutbound(&topo, "C", "D2", true)
+	addOutbound(&topo, "A", "B")
+	addOutbound(&topo, "A", "C")
+	addOutbound(&topo, "B", "D")
+	addOutbound(&topo, "C", "D2")
 
 	_, err := Compile(topo, RouteIntent{
 		Paths:        []string{"B/D", "C/D2"},
@@ -182,11 +114,11 @@ func TestBondRejectsTerminalInstanceMismatch(t *testing.T) {
 }
 
 func TestAllStrategiesRequireSameTerminal(t *testing.T) {
-	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond, StrategyPeak} {
+	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond} {
 		t.Run(string(strategy), func(t *testing.T) {
 			topo := baseTopology()
-			addOutbound(&topo, "A", "B", true)
-			addOutbound(&topo, "A", "C", true)
+			addOutbound(&topo, "A", "B")
+			addOutbound(&topo, "A", "C")
 
 			_, err := Compile(topo, RouteIntent{
 				Paths:        []string{"B", "C"},
@@ -202,7 +134,7 @@ func TestAllStrategiesRequireSameTerminal(t *testing.T) {
 }
 
 func TestAllStrategiesRequireSameKnownRuntimeInstance(t *testing.T) {
-	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond, StrategyPeak} {
+	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond} {
 		t.Run(string(strategy), func(t *testing.T) {
 			paths := []ResolvedPath{
 				{Expression: "direct-D", RendrTerminal: "D", SessionKind: SessionKindStream, ExpectedTerminalInstanceID: "runtime-1"},
@@ -228,7 +160,7 @@ func TestUnknownRuntimeInstanceCanShareKnownRuntime(t *testing.T) {
 }
 
 func TestStrategiesDoNotMixStreamAndPacketSessions(t *testing.T) {
-	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond, StrategyPeak} {
+	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond} {
 		t.Run(string(strategy), func(t *testing.T) {
 			paths := []ResolvedPath{
 				{Expression: "stream-D", RendrTerminal: "D", SessionKind: SessionKindStream, ExpectedTerminalInstanceID: "runtime-D"},
@@ -264,7 +196,7 @@ func TestEndpointKindsMapToExplicitSessionKinds(t *testing.T) {
 
 func TestResolveRejectsUnknownEndpointKind(t *testing.T) {
 	topo := baseTopology()
-	addOutbound(&topo, "A", "B", true)
+	addOutbound(&topo, "A", "B")
 	_, err := ResolvePath(topo, "B", EndpointKind("unknown"))
 	if err == nil {
 		t.Fatal("expected unknown endpoint kind to be rejected")
@@ -273,12 +205,12 @@ func TestResolveRejectsUnknownEndpointKind(t *testing.T) {
 }
 
 func TestAllStrategiesAllowCompleteLeavesForSameSession(t *testing.T) {
-	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond, StrategyPeak} {
+	for _, strategy := range []Strategy{StrategySelector, StrategyRace, StrategyBond} {
 		t.Run(string(strategy), func(t *testing.T) {
 			topo := baseTopology()
-			addOutbound(&topo, "A", "D", true)
-			addOutbound(&topo, "A", "B", true)
-			addOutbound(&topo, "B", "D", true)
+			addOutbound(&topo, "A", "D")
+			addOutbound(&topo, "A", "B")
+			addOutbound(&topo, "B", "D")
 
 			compiled, err := Compile(topo, RouteIntent{
 				Paths:        []string{"D", "B/D"},
@@ -297,19 +229,19 @@ func TestAllStrategiesAllowCompleteLeavesForSameSession(t *testing.T) {
 
 func TestCompilePreservesCompleteEndToEndLeafDescriptor(t *testing.T) {
 	topo := baseTopology()
-	addOutbound(&topo, "A", "B", true)
-	addOutbound(&topo, "B", "D", true)
+	addOutbound(&topo, "A", "B")
+	addOutbound(&topo, "B", "D")
 
 	compiled, err := Compile(topo, RouteIntent{
 		Paths:        []string{"B/D"},
-		Strategy:     StrategyPeak,
+		Strategy:     StrategyRace,
 		EndpointKind: EndpointRendrPacket,
 	})
 	if err != nil {
 		t.Fatalf("compile packet leaf: %v", err)
 	}
-	if compiled.SessionKind != SessionKindPacket || compiled.Target.Kind != TargetPeak {
-		t.Fatalf("compiled session/target = %s/%s, want packet/peak", compiled.SessionKind, compiled.Target.Kind)
+	if compiled.SessionKind != SessionKindPacket || compiled.Target.Kind != TargetRace {
+		t.Fatalf("compiled session/target = %s/%s, want packet/race", compiled.SessionKind, compiled.Target.Kind)
 	}
 	if len(compiled.Leaves) != 1 || compiled.Target.Children[0].Descriptor == nil {
 		t.Fatalf("missing leaf descriptor: %+v", compiled)
@@ -318,7 +250,7 @@ func TestCompilePreservesCompleteEndToEndLeafDescriptor(t *testing.T) {
 	if leaf.TerminalNodeID != "D" || leaf.ExpectedRuntimeInstanceID != "inst-D" || leaf.SessionKind != SessionKindPacket {
 		t.Fatalf("unexpected leaf identity: %+v", leaf)
 	}
-	if got := leaf.LogicalPath; got.Expression != "B/D" || got.CarrierEntry != "B" || got.CarrierKind != CarrierRelayChain || len(got.Hops) != 3 || len(got.Edges) != 2 {
+	if got := leaf.LogicalPath; got.Expression != "B/D" || len(got.Hops) != 3 || len(got.Edges) != 2 {
 		t.Fatalf("incomplete logical path descriptor: %+v", got)
 	}
 
@@ -330,10 +262,10 @@ func TestCompilePreservesCompleteEndToEndLeafDescriptor(t *testing.T) {
 
 func TestC001LineTopologyCompiles(t *testing.T) {
 	topo := baseTopology()
-	addOutbound(&topo, "A", "B", true)
-	addOutbound(&topo, "B", "C", true)
-	addOutbound(&topo, "C", "D", true)
-	addOutbound(&topo, "D", "E", true)
+	addOutbound(&topo, "A", "B")
+	addOutbound(&topo, "B", "C")
+	addOutbound(&topo, "C", "D")
+	addOutbound(&topo, "D", "E")
 
 	compiled, err := Compile(topo, RouteIntent{
 		Paths:        []string{"B/C/D/E"},
@@ -344,7 +276,7 @@ func TestC001LineTopologyCompiles(t *testing.T) {
 		t.Fatalf("compile C001 line topology: %v", err)
 	}
 	got := compiled.ResolvedPaths[0]
-	if got.RendrTerminal != "E" || got.CarrierEntry != "B" || got.CarrierKind != CarrierRelayChain {
+	if got.RendrTerminal != "E" || got.Hops[1] != "B" || len(got.Edges) != 4 {
 		t.Fatalf("unexpected resolved C001 path: %+v", got)
 	}
 }
@@ -358,4 +290,24 @@ func assertCompileCode(t *testing.T, err error, code string) {
 	if ce.Code != code {
 		t.Fatalf("error code = %s, want %s (%v)", ce.Code, code, err)
 	}
+}
+
+func TestPeakStrategyIsRejected(t *testing.T) {
+	topo := baseTopology()
+	addOutbound(&topo, "A", "B")
+	_, err := Compile(topo, RouteIntent{Paths: []string{"B"}, Strategy: "peak", EndpointKind: EndpointRendrStream})
+	if err == nil {
+		t.Fatal("peak strategy compiled")
+	}
+	assertCompileCode(t, err, "route.strategy_unknown")
+}
+
+func TestDisabledEdgeIsRejected(t *testing.T) {
+	topo := baseTopology()
+	topo.AddEdge(Edge{From: "A", To: "B", Enabled: false, DisabledCause: "maintenance"})
+	_, err := ResolvePath(topo, "B", EndpointRendrStream)
+	if err == nil {
+		t.Fatal("disabled edge resolved")
+	}
+	assertCompileCode(t, err, "path.edge_disabled")
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"sort"
 
 	"github.com/FrankoonG/x-tier/internal/cli"
@@ -13,6 +12,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
 	"github.com/FrankoonG/x-tier/internal/route"
+	"github.com/FrankoonG/x-tier/internal/settings"
 )
 
 func init() {
@@ -69,19 +69,7 @@ func init() {
 
 type domainRouteIntentView struct {
 	configstore.RouteIntent
-	BindingAssurance string   `json:"binding_assurance"`
-	BoundInbounds    []string `json:"bound_inbounds"`
-}
-
-type domainRoutePeerRef struct {
-	Name            string `json:"name"`
-	DisplayName     string `json:"display_name,omitempty"`
-	NodeID          string `json:"node_id"`
-	Direction       string `json:"direction"`
-	CanDialOutbound bool   `json:"can_dial_outbound"`
-	Enabled         bool   `json:"enabled"`
-	DisabledCause   string `json:"disabled_cause,omitempty"`
-	RendrCapable    bool   `json:"rendr_capable"`
+	BoundInbounds []string `json:"bound_inbounds"`
 }
 
 type domainRouteInboundRef struct {
@@ -90,23 +78,12 @@ type domainRouteInboundRef struct {
 	Protocol      string `json:"protocol,omitempty"`
 	Enabled       bool   `json:"enabled"`
 	RouteIntentID string `json:"route_intent_id,omitempty"`
-	ExitPeer      string `json:"exit_peer,omitempty"`
 	DisabledCause string `json:"disabled_cause,omitempty"`
-}
-
-type domainNodeSecurityRef struct {
-	ID                        string `json:"id"`
-	PeerName                  string `json:"peer_name"`
-	BookID                    string `json:"book_id"`
-	Mode                      string `json:"mode"`
-	RemoteInboundID           string `json:"remote_inbound_id,omitempty"`
-	ExpectedRuntimeInstanceID string `json:"expected_runtime_instance_id,omitempty"`
-	Enabled                   bool   `json:"enabled"`
 }
 
 func boundInbounds(cfg configstore.Config, id string) []string {
 	bound := []string{}
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		if in.RouteIntentID == id {
 			bound = append(bound, configstore.EffectiveInboundID(in))
 		}
@@ -116,7 +93,7 @@ func boundInbounds(cfg configstore.Config, id string) []string {
 }
 
 func routeIntentView(cfg configstore.Config, intent configstore.RouteIntent) domainRouteIntentView {
-	return domainRouteIntentView{RouteIntent: intent, BindingAssurance: configstore.RouteIntentAssurance(cfg, intent), BoundInbounds: boundInbounds(cfg, intent.ID)}
+	return domainRouteIntentView{RouteIntent: intent, BoundInbounds: boundInbounds(cfg, intent.ID)}
 }
 
 func readDomainRouteIntents(_ *Server, cfg configstore.Config) (map[string]any, error) {
@@ -129,37 +106,24 @@ func readDomainRouteIntents(_ *Server, cfg configstore.Config) (map[string]any, 
 	for _, id := range ids {
 		intents = append(intents, routeIntentView(cfg, cfg.RouteIntents[id]))
 	}
-	// Route intents address only top-level, directly configured peers.
-	peers := make([]domainRoutePeerRef, 0, len(cfg.Peers))
-	for _, peer := range cfg.Peers {
-		peers = append(peers, domainRoutePeerRef{Name: peer.Name, DisplayName: peer.DisplayName, NodeID: peer.NodeID, Direction: string(peer.Direction), CanDialOutbound: peer.Direction.CanDialOutbound(), Enabled: peer.Enabled, DisabledCause: peer.DisabledCause, RendrCapable: peer.RendrCapable})
-	}
 	inbounds := []domainRouteInboundRef{}
-	for _, in := range cfg.NodeInbound {
-		if in.Purpose != "user" {
+	for _, in := range cfg.Inbounds {
+		if in.Purpose != "user" && in.Purpose != "both" {
 			continue
 		}
-		inbounds = append(inbounds, domainRouteInboundRef{ID: configstore.EffectiveInboundID(in), Name: in.Name, Protocol: configstore.EffectiveInboundProtocol(in), Enabled: in.Enabled, RouteIntentID: in.RouteIntentID, ExitPeer: in.ExitPeer, DisabledCause: in.DisabledCause})
+		inbounds = append(inbounds, domainRouteInboundRef{ID: configstore.EffectiveInboundID(in), Name: in.Name, Protocol: configstore.EffectiveInboundProtocol(in), Enabled: in.Enabled, RouteIntentID: in.RouteIntentID, DisabledCause: in.DisabledCause})
 	}
 	sort.Slice(inbounds, func(i, j int) bool { return inbounds[i].ID < inbounds[j].ID })
-	security := make([]domainNodeSecurityRef, 0, len(cfg.NodeSecurity))
-	for id, binding := range cfg.NodeSecurity {
-		security = append(security, domainNodeSecurityRef{ID: id, PeerName: binding.PeerName, BookID: binding.BookID, Mode: binding.Mode, RemoteInboundID: binding.RemoteInboundID, ExpectedRuntimeInstanceID: binding.ExpectedRuntimeInstanceID, Enabled: binding.Enabled})
-	}
-	sort.Slice(security, func(i, j int) bool { return security[i].ID < security[j].ID })
 	return map[string]any{
 		"ok":            true,
 		"revision":      cfg.Revision,
 		"local_node_id": cfg.Node.NodeID,
 		"route_intents": intents,
-		"peers":         peers,
 		"user_inbounds": inbounds,
-		"node_security": security,
 		"limits": map[string]any{
-			"max_paths":     configstore.MaxRoutePaths,
-			"max_hops":      configstore.MaxRouteHops,
-			"v1_strategies": []route.Strategy{route.StrategySelector},
-			"v2_strategies": []route.Strategy{route.StrategySelector, route.StrategyRace, route.StrategyBond, route.StrategyPeak},
+			"max_paths":  configstore.MaxRoutePaths,
+			"max_hops":   settings.ApplyDefaults(cfg.System).MaxPathHops,
+			"strategies": configstore.RouteStrategies,
 		},
 	}, nil
 }
@@ -169,7 +133,7 @@ func (s *Server) routeConfigMutation(action, id, inboundID string, apply func(co
 		result := map[string]any{"action": action, "id": id}
 		if inboundID != "" {
 			result["inbound_id"] = inboundID
-			if in, _, ok := configstore.FindInbound(next.NodeInbound, inboundID); ok {
+			if in, _, ok := configstore.FindInbound(next.Inbounds, inboundID); ok {
 				result["inbound"] = configstore.PublicInboundView(in)
 			}
 		}
@@ -182,27 +146,22 @@ func (s *Server) routeConfigMutation(action, id, inboundID string, apply func(co
 
 func routeIntentFromInput(input controlapi.RouteIntentInput) configstore.RouteIntent {
 	intent := configstore.RouteIntent{
-		Version:        input.Version,
 		ID:             input.ID,
 		Name:           input.Name,
 		Enabled:        input.Enabled,
 		TerminalNodeID: input.TerminalNodeID,
-		Locator:        input.Locator,
-		SourceIP:       input.SourceIP,
 		Networks:       nonNilStrings(input.Networks),
 		Strategy:       route.Strategy(input.Strategy),
-		PeakTargets:    slices.Clone(input.PeakTargets),
 	}
 	for _, path := range input.Paths {
 		hops := make([]configstore.RouteHop, 0, len(path.Hops))
 		for _, hop := range path.Hops {
-			hops = append(hops, configstore.RouteHop{NodeID: hop.NodeID, InboundID: hop.InboundID, Locator: hop.Locator, SourceIP: hop.SourceIP})
+			hops = append(hops, configstore.RouteHop{NodeID: hop.NodeID})
 		}
-		intent.Paths = append(intent.Paths, configstore.RoutePath{ID: path.ID, Hops: hops, ExpectedRuntime: path.ExpectedRuntime})
+		intent.Paths = append(intent.Paths, configstore.RoutePath{ID: path.ID, Hops: hops})
 	}
 	return intent
 }
-
 func (s *Server) routeIntentPutMutation(request controlapi.RouteIntentPutRequest) domainMutation {
 	intent := routeIntentFromInput(request.RouteIntent)
 	return s.routeConfigMutation("route-put", intent.ID, "", func(cfg configstore.Config) (configstore.Config, error) {
@@ -234,14 +193,13 @@ func (s *Server) handleRouteExplain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := map[string]any{
-		"ok":                true,
-		"revision":          cfg.Revision,
-		"route_intent":      intent,
-		"binding_assurance": configstore.RouteIntentAssurance(cfg, intent),
-		"bound_inbounds":    boundInbounds(cfg, request.ID),
-		"runtime":           nil,
+		"ok":             true,
+		"revision":       cfg.Revision,
+		"route_intent":   intent,
+		"bound_inbounds": boundInbounds(cfg, request.ID),
+		"runtime":        nil,
 	}
-	_, _, resolveErr := configstore.ResolveRouteIntent(cfg, request.ID)
+	_, resolveErr := configstore.ResolveRouteIntent(cfg, request.ID)
 	payload["configured_candidate_available"] = resolveErr == nil
 	if resolveErr != nil {
 		payload["configured_error"] = publicerr.Code(resolveErr, "route.unavailable")

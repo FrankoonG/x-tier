@@ -6,7 +6,7 @@ func TestDistinctHopSequencesNeverShareCompiledLeafID(t *testing.T) {
 	topology := baseTopology()
 	topology.AddNode(Node{ID: "B-C", RendrCapable: true, InstanceID: "inst-BC"})
 	for _, edge := range [][2]NodeID{{"A", "B"}, {"B", "C"}, {"C", "D"}, {"A", "B-C"}, {"B-C", "D"}} {
-		addOutbound(&topology, edge[0], edge[1], true)
+		addOutbound(&topology, edge[0], edge[1])
 	}
 	compiled, err := Compile(topology, RouteIntent{Paths: []string{"B/C/D", "B-C/D"}, Strategy: StrategyBond})
 	if err != nil {

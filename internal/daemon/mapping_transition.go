@@ -59,7 +59,7 @@ func unresolvedMappingLeases(ctx context.Context, store *statestore.Store) ([]co
 
 func validateMappingTuples(cfg configstore.Config, leases []connectivity.Lease) error {
 	for _, lease := range leases {
-		for _, inbound := range cfg.NodeInbound {
+		for _, inbound := range cfg.Inbounds {
 			if !inbound.Enabled || inbound.Listen == "" || !mappingListenOverlaps(inbound.Listen, lease.Profile.Internal) {
 				continue
 			}
@@ -72,7 +72,7 @@ func validateMappingTuples(cfg configstore.Config, leases []connectivity.Lease) 
 }
 
 func sameProtectedMappingInbound(inbound configstore.InboundConfig, profile connectivity.Profile) bool {
-	return profile.Transport == connectivity.TCP && configstore.EffectiveInboundID(inbound) == profile.InboundID && inbound.Enabled && inbound.Purpose == "node" && configstore.EffectiveInboundProtocol(inbound) == "vless" && configstore.ValidCertificateID(inbound.CertificateID) && inbound.Native == nil && inbound.XrayProfileID == ""
+	return profile.Transport == connectivity.TCP && configstore.EffectiveInboundID(inbound) == profile.InboundID && inbound.Enabled && inbound.Purpose == "node" && configstore.EffectiveInboundProtocol(inbound) == "vless" && configstore.ValidCertificateID(inbound.CertificateID) && inbound.Native == nil
 }
 
 func mappingListenOverlaps(listen string, internal netip.AddrPort) bool {
@@ -112,7 +112,7 @@ func mappingProfileStillEnabled(cfg configstore.Config, profile connectivity.Pro
 }
 
 func mappingInboundSemanticsEqual(a, b configstore.InboundConfig) bool {
-	return configstore.EffectiveInboundID(a) == configstore.EffectiveInboundID(b) && configstore.EffectiveInboundProtocol(a) == configstore.EffectiveInboundProtocol(b) && a.Purpose == b.Purpose && a.Enabled == b.Enabled && a.Listen == b.Listen && a.CertificateID == b.CertificateID && a.XrayProfileID == b.XrayProfileID && a.Native == nil && b.Native == nil
+	return configstore.EffectiveInboundID(a) == configstore.EffectiveInboundID(b) && configstore.EffectiveInboundProtocol(a) == configstore.EffectiveInboundProtocol(b) && a.Purpose == b.Purpose && a.Enabled == b.Enabled && a.Listen == b.Listen && a.CertificateID == b.CertificateID && a.Native == nil && b.Native == nil
 }
 
 // prepareMappingApply is called with applyPersistMu already held and before
@@ -143,8 +143,8 @@ func (d *Daemon) prepareMappingApply(ctx context.Context, next configstore.Confi
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			inbound, _, present := configstore.FindInbound(next.NodeInbound, lease.Profile.InboundID)
-			oldInbound, _, oldPresent := configstore.FindInbound(old.NodeInbound, lease.Profile.InboundID)
+			inbound, _, present := configstore.FindInbound(next.Inbounds, lease.Profile.InboundID)
+			oldInbound, _, oldPresent := configstore.FindInbound(old.Inbounds, lease.Profile.InboundID)
 			unchanged := mappingProfileStillEnabled(next, lease.Profile) && present && sameProtectedMappingInbound(inbound, lease.Profile) && oldKnown && oldPresent && mappingInboundSemanticsEqual(oldInbound, inbound)
 			if lease.State == connectivity.LeaseActive && unchanged {
 				continue

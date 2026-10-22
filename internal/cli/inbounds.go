@@ -28,11 +28,11 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 			return invalid("cli.unknown_argument")
 		}
 		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			_, index, ok := configstore.FindInbound(cfg.NodeInbound, id)
+			_, index, ok := configstore.FindInbound(cfg.Inbounds, id)
 			if !ok {
 				return nil, invalid("config.inbound_unknown")
 			}
-			cfg.NodeInbound = append(cfg.NodeInbound[:index:index], cfg.NodeInbound[index+1:]...)
+			cfg.Inbounds = append(cfg.Inbounds[:index:index], cfg.Inbounds[index+1:]...)
 			return map[string]any{"removed": id}, nil
 		})
 	}
@@ -42,7 +42,6 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 	protocol := flags.String("protocol", "", "")
 	purpose := flags.String("purpose", "", "")
 	listen := flags.String("listen", "", "")
-	exit := flags.String("exit-peer", "", "")
 	managed := flags.Bool("managed-users", false, "")
 	certificate := flags.String("certificate", "", "")
 	nativeFile := flags.String("native-file", "", "")
@@ -69,14 +68,14 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 		}
 	}
 	return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-		in, index, exists := configstore.FindInbound(cfg.NodeInbound, id)
+		in, index, exists := configstore.FindInbound(cfg.Inbounds, id)
 		if action == "add" {
 			if exists {
 				return nil, invalid("config.inbound_duplicate")
 			}
-			in = configstore.InboundConfig{ID: id, Name: *name, Protocol: *protocol, Purpose: *purpose, Listen: *listen, ExitPeer: *exit, CertificateID: *certificate, Native: native, Enabled: true}
+			in = configstore.InboundConfig{ID: id, Name: *name, Protocol: *protocol, Purpose: *purpose, Listen: *listen, CertificateID: *certificate, Native: native, Enabled: true}
 			in.ManagedUsers = *managed
-			cfg.NodeInbound = append(cfg.NodeInbound, in)
+			cfg.Inbounds = append(cfg.Inbounds, in)
 		} else {
 			if !exists {
 				return nil, invalid("config.inbound_unknown")
@@ -97,9 +96,6 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 			if visited["listen"] {
 				patch.Listen = listen
 			}
-			if visited["exit-peer"] {
-				patch.ExitPeer = exit
-			}
 			if visited["certificate"] {
 				patch.CertificateID = certificate
 			}
@@ -108,7 +104,7 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 			if err != nil {
 				return nil, err
 			}
-			cfg.NodeInbound[index] = in
+			cfg.Inbounds[index] = in
 		}
 		return map[string]any{"inbound": configstore.PublicInboundView(in)}, nil
 	})

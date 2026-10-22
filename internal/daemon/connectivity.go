@@ -48,7 +48,7 @@ func (d *Daemon) mappingGeneration(ctx context.Context, profile connectivity.Pro
 	if err != nil {
 		return "", err
 	}
-	in, _, ok := configstore.FindInbound(cfg.NodeInbound, profile.InboundID)
+	in, _, ok := configstore.FindInbound(cfg.Inbounds, profile.InboundID)
 	if !ok || !in.Enabled || in.Purpose != "node" || in.CertificateID == "" || profile.Transport != connectivity.TCP {
 		return "", connectivity.ErrInvalid
 	}

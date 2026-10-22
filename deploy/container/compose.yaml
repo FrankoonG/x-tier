@@ -7,13 +7,6 @@ services:
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
     stop_grace_period: 45s
-    environment:
-      XTIER_NODE_LISTEN: ${XTIER_NODE_LISTEN:-}
-      XTIER_NODE_BOOK: ${XTIER_NODE_BOOK:-}
-      XTIER_NODE_INBOUND: ${XTIER_NODE_INBOUND:-}
-      XTIER_BOOTSTRAP_LISTEN: ${XTIER_BOOTSTRAP_LISTEN:-}
-      XTIER_BOOTSTRAP_BOOK: ${XTIER_BOOTSTRAP_BOOK:-}
-      XTIER_BOOTSTRAP_INBOUND: ${XTIER_BOOTSTRAP_INBOUND:-}
     volumes:
       - type: volume
         source: state
@@ -22,7 +15,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=16777216,mode=1777
     networks: [private]
     # Control and Web are never published. Add only deliberately configured
-    # node listeners through the separate node-ports override.
+    # node inbound ports through the separate node-ports override.
   volume-init:
     profiles: [setup]
     image: ${XTIER_IMAGE:?Set an immutable image reference}

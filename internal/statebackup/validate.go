@@ -6,10 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
-	"github.com/FrankoonG/x-tier/internal/bookstore"
-	"github.com/FrankoonG/x-tier/internal/circuit"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/connectivitystate"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
@@ -17,12 +14,11 @@ import (
 	"github.com/FrankoonG/x-tier/internal/geoassets"
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/statestore"
-	"github.com/FrankoonG/x-tier/internal/traversalstate"
 	"github.com/FrankoonG/x-tier/internal/userruntime"
 )
 
 // Semantic validation runs on an owner-only disposable copy, never on source.
-// Book fenced recovery may update that copy; the backed-up exact objects are
+// Fenced recovery may update that copy; the backed-up exact objects are
 // retained, so original journals/high-water marks are not silently rewritten.
 func validateSnapshot(ctx context.Context, snapshot statestore.ProtectedSnapshot) (resultErr error) {
 	if ctxOK(ctx) != nil || statestore.ValidateProtectedSnapshot(snapshot) != nil {
@@ -105,39 +101,10 @@ func validateStore(ctx context.Context, store *statestore.Store) error {
 	} else if class == identity.ConfiguredIdentityV2 {
 		return ErrInvalid
 	}
-	hasBooks := false
-	for _, object := range []statestore.Object{statestore.BookInventory, statestore.BookInventoryFence, statestore.BookEnrollment, statestore.BookPending} {
-		has, err := present(store, object)
-		if err != nil {
-			return ErrInvalid
-		}
-		hasBooks = hasBooks || has
-	}
-	if hasBooks {
-		if root == nil {
-			return ErrInvalid
-		}
-		manager, err := bookstore.NewManager(store, root)
-		if err != nil {
-			return ErrInvalid
-		}
-		if _, err := manager.List(ctx, time.Now().UTC()); err != nil {
-			return ErrInvalid
-		}
-		if _, err := manager.JoinRequests(ctx, time.Now().UTC()); err != nil {
-			return ErrInvalid
-		}
-	}
 	if userruntime.ValidateStoredUsage(store) != nil {
 		return ErrInvalid
 	}
-	if _, err := (traversalstate.Store{State: store}).Load(ctx); err != nil {
-		return ErrInvalid
-	}
 	if forwardstate.ValidateStore(ctx, store) != nil {
-		return ErrInvalid
-	}
-	if circuit.ValidateReplay(store) != nil {
 		return ErrInvalid
 	}
 	if connectivitystate.ValidateStore(ctx, store) != nil {

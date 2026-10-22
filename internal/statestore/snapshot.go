@@ -53,7 +53,7 @@ func (s *ProtectedSnapshot) Destroy() {
 
 // Fixed objects are explicit. Future enum additions require this format's
 // source inventory to be reviewed, rather than silently omitted from backup.
-var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, PeerCredentialQuarantineLedger, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, BookInventory, BookInventoryFence, BookEnrollment, BookPending, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, CircuitReplay, CircuitReplayEnrollment, ForwardingJournal, ForwardingEnrollment, CircuitReplayFence, CircuitReplayPending, TraversalJournal, TraversalEnrollment}
+var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, ForwardingJournal, ForwardingEnrollment}
 
 func snapshotObjectNames() map[string]bool {
 	result := map[string]bool{}
@@ -64,7 +64,14 @@ func snapshotObjectNames() map[string]bool {
 	return result
 }
 func SnapshotObjectName(name string) bool {
-	return snapshotObjectNames()[name] || name == legacyMigrationIntentName || name == legacyMigrationCompleteName || validCredentialRecoveryRecordNameOfAnyKind(name)
+	return snapshotObjectNames()[name] || name == legacyMigrationIntentName || name == legacyMigrationCompleteName
+}
+
+// snapshotFileName also admits retired objects: a store that has not started
+// since they were retired still holds them, and a backup taken earlier still
+// carries them. They are restored as they are and set aside at the next start.
+func snapshotFileName(name string) bool {
+	return SnapshotObjectName(name) || RetiredObjectName(name)
 }
 func ValidateProtectedSnapshot(s ProtectedSnapshot) error {
 	if s.ConfigName == "" || filepath.Base(s.ConfigName) != s.ConfigName || strings.ContainsAny(s.ConfigName, "/\\\x00") || len(s.Config) == 0 || len(s.Config) > 16<<20 || len(s.Manifest) == 0 || len(s.Manifest) > maxManifestSize || s.Objects == nil || len(s.Objects)+2 > MaxSnapshotFiles {
@@ -83,7 +90,7 @@ func ValidateProtectedSnapshot(s ProtectedSnapshot) error {
 	}
 	total := int64(len(s.Config) + len(s.Manifest))
 	for name, raw := range s.Objects {
-		if !SnapshotObjectName(name) || int64(len(raw)) > MaxSnapshotObjectBytes {
+		if !snapshotFileName(name) || int64(len(raw)) > MaxSnapshotObjectBytes {
 			return ErrSnapshot
 		}
 		total += int64(len(raw))
@@ -128,7 +135,12 @@ func (s *Store) ExportProtectedSnapshot() (snapshot ProtectedSnapshot, resultErr
 		if name == "manifest.v2.json" || name == "config.lock" || name == "daemon.lock" || validBackupName(name) || strings.HasPrefix(name, ".tmp-") {
 			continue
 		}
-		if !SnapshotObjectName(name) || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || len(snapshot.Objects)+3 > MaxSnapshotFiles {
+		// Retired objects set aside are never exported. This is the only
+		// directory the state root may hold.
+		if name == LegacyDirectory && entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		if !snapshotFileName(name) || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || len(snapshot.Objects)+3 > MaxSnapshotFiles {
 			return snapshot, ErrSnapshot
 		}
 		raw, err := readFromRoot(s.state, name, min(MaxSnapshotObjectBytes, MaxSnapshotBytes-total))

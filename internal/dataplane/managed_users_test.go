@@ -23,7 +23,7 @@ func managedPlaneFixture(t *testing.T) (*Plane, *statestore.Store, configstore.C
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{{ID: "users", Protocol: "socks", Purpose: "user", Listen: reserveAddress(t), Enabled: true, ManagedUsers: true, Native: &configstore.NativeInbound{Settings: json.RawMessage(`{"auth":"password","udp":false}`)}}}
+	cfg.Inbounds = []configstore.InboundConfig{{ID: "users", Protocol: "socks", Purpose: "user", Listen: reserveAddress(t), Enabled: true, ManagedUsers: true, Native: &configstore.NativeInbound{Settings: json.RawMessage(`{"auth":"password","udp":false}`)}}}
 	cfg.Users = map[string]configstore.User{"alice": {Version: 1, ID: "alice", Username: "alice-login", Enabled: true, InboundIDs: []string{"users"}, TrafficLimitBytes: 1 << 20, MaxSessions: 1, Credentials: map[string]configstore.UserCredential{"socks": {Enabled: true, Kind: "password", Secret: "synthetic-managed-user-password"}}}}
 	plane, err := StartWithCertificates(context.Background(), cfg, store)
 	if err != nil {
@@ -34,7 +34,7 @@ func managedPlaneFixture(t *testing.T) (*Plane, *statestore.Store, configstore.C
 }
 func managedDial(t *testing.T, cfg configstore.Config, target string) (net.Conn, error) {
 	t.Helper()
-	dialer, err := proxy.SOCKS5("tcp", cfg.NodeInbound[0].Listen, &proxy.Auth{User: "alice-login", Password: cfg.Users["alice"].Credentials["socks"].Secret}, &net.Dialer{Timeout: time.Second})
+	dialer, err := proxy.SOCKS5("tcp", cfg.Inbounds[0].Listen, &proxy.Auth{User: "alice-login", Password: cfg.Users["alice"].Credentials["socks"].Secret}, &net.Dialer{Timeout: time.Second})
 	if err != nil {
 		return nil, err
 	}

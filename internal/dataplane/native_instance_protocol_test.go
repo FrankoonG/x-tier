@@ -14,9 +14,8 @@ import (
 func TestNativeDirectWireGuardRetainsListenerAuthority(t *testing.T) {
 	origin := startEchoOrigin(t)
 	fixture := meshProtocolConfig(t, "wireguard", "review-native-direct", reserveAddress(t), origin, nil)
-	fixture.inbound.ExitPeer = ""
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{fixture.inbound}
+	cfg.Inbounds = []configstore.InboundConfig{fixture.inbound}
 	plane, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +34,9 @@ func TestNativePreDispatchCannotCrossRouteModeABA(t *testing.T) {
 	defer origin.Close()
 	address := reserveAddress(t)
 	cfg := entryConfig(address, reserveAddress(t))
-	cfg.NodeInbound = []configstore.InboundConfig{nativeTestInbound("mode-aba", "socks", address, map[string]any{"auth": "noauth"})}
+	cfg.Inbounds = []configstore.InboundConfig{nativeTestInbound("mode-aba", "socks", address, map[string]any{"auth": "noauth"})}
+	routed := bindTestIntent(t, withTestRouteIdentity(t, cfg), []string{"tcp"})
+	routed.Revision = cfg.Revision
 	plane, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -54,14 +55,16 @@ func TestNativePreDispatchCannotCrossRouteModeABA(t *testing.T) {
 	if _, err := io.ReadFull(old, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
 		t.Fatal("old greeting failed", err)
 	}
-	cfg.Revision++
-	cfg.NodeInbound[0].ExitPeer = "B"
-	if err := plane.Apply(context.Background(), cfg); err != nil {
+	// Switch the listener to a route and back: a request admitted under the
+	// first mode must not be dispatched under the last one.
+	routed.Revision = cfg.Revision + 1
+	if err := plane.Apply(context.Background(), routed); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Revision++
-	cfg.NodeInbound[0].ExitPeer = ""
-	if err := plane.Apply(context.Background(), cfg); err != nil {
+	direct := routed
+	direct.Inbounds = []configstore.InboundConfig{cfg.Inbounds[0]}
+	direct.Revision = routed.Revision + 1
+	if err := plane.Apply(context.Background(), direct); err != nil {
 		t.Fatal(err)
 	}
 	endpoint := origin.Addr().(*net.TCPAddr)

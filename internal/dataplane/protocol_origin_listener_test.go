@@ -250,9 +250,7 @@ func TestMeshListenerRealUDPCollisionRetriesStartAndApply(t *testing.T) {
 			origin := startEchoOrigin(t)
 			cfg := configstore.DefaultConfig()
 			first := meshProtocolConfig(t, "dokodemo-door", "first", "127.0.0.1:1", origin, nil)
-			first.inbound.ExitPeer = ""
 			second := meshProtocolConfig(t, "dokodemo-door", "stable", "127.0.0.1:1", origin, nil)
-			second.inbound.ExitPeer = ""
 			var plane *Plane
 			t.Cleanup(func() {
 				if plane != nil {
@@ -262,7 +260,7 @@ func TestMeshListenerRealUDPCollisionRetriesStartAndApply(t *testing.T) {
 			if stage == "replace" {
 				_, err := installMeshProtocolListeners(t, 2, func(addresses []string) error {
 					first.inbound.Listen, second.inbound.Listen = addresses[0], addresses[1]
-					cfg.NodeInbound = []configstore.InboundConfig{first.inbound, second.inbound}
+					cfg.Inbounds = []configstore.InboundConfig{first.inbound, second.inbound}
 					var err error
 					plane, err = Start(context.Background(), cfg)
 					return err
@@ -299,10 +297,10 @@ func TestMeshListenerRealUDPCollisionRetriesStartAndApply(t *testing.T) {
 				}
 				var err error
 				if stage == "start" {
-					cfg.NodeInbound = []configstore.InboundConfig{first.inbound}
+					cfg.Inbounds = []configstore.InboundConfig{first.inbound}
 					plane, err = Start(context.Background(), cfg)
 				} else {
-					cfg.NodeInbound[0] = first.inbound
+					cfg.Inbounds[0] = first.inbound
 					err = plane.Apply(context.Background(), cfg)
 				}
 				if attempts == 1 && !errors.Is(err, meshAddressInUse) {

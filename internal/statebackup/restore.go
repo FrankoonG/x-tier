@@ -7,9 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
-	"github.com/FrankoonG/x-tier/internal/circuit"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/stablelock"
 	"github.com/FrankoonG/x-tier/internal/statestore"
@@ -71,9 +69,6 @@ func installSnapshot(ctx context.Context, target string, a archive) (result Repo
 		}
 		if id, err := store.InstanceID(); err != nil || id != a.snapshot.StoreID {
 			return ErrTarget
-		}
-		if err := circuit.RaiseRestoredReplayFloor(ctx, store, time.Now().UTC()); err != nil {
-			return err
 		}
 		return staged.PublishConfig()
 	})

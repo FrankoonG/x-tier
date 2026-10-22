@@ -351,7 +351,7 @@ func ValidateManagedInbound(in InboundConfig) error {
 	if !in.ManagedUsers {
 		return nil
 	}
-	if in.ID == "" || in.Purpose != "user" || in.Native == nil || in.XrayProfileID != "" {
+	if in.ID == "" || in.Purpose != "user" || in.Native == nil {
 		return configErrorf("config.managed_users_user_native_required")
 	}
 	protocol, err := ManagedInboundProtocol(in)
@@ -446,7 +446,7 @@ func ValidateUsers(cfg Config) error {
 		return configErrorf("config.user_limit")
 	}
 	inbounds := map[string]InboundConfig{}
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		if err := ValidateManagedInbound(in); err != nil {
 			return err
 		}
@@ -454,22 +454,6 @@ func ValidateUsers(cfg Config) error {
 	}
 	names := map[string]string{}
 	credentials := map[string]string{}
-	nodeCredentials := map[string]bool{}
-	for _, profile := range cfg.XrayProfiles {
-		if profile.Kind == "vless" && profile.VLESS != nil {
-			nodeCredentials[credentialSeparationKey(profile.VLESS.UUID)] = true
-		}
-	}
-	conflictsWithNode := func(value string) bool {
-		if value == "" {
-			return false
-		}
-		if nodeCredentials[credentialSeparationKey(value)] {
-			return true
-		}
-		parsed, err := uuid.ParseString(value)
-		return err == nil && IsVLESSCredentialQuarantined(cfg, parsed.String())
-	}
 	ids := make([]string, 0, len(cfg.Users))
 	for id := range cfg.Users {
 		ids = append(ids, id)
@@ -485,9 +469,6 @@ func ValidateUsers(cfg Config) error {
 			return configErrorf("config.user_username_conflict")
 		}
 		names[name] = id
-		if conflictsWithNode(u.Username) {
-			return configErrorf("config.user_node_credential_conflict")
-		}
 		if u.ExpiresAt >= 253402300799 || u.TrafficLimitBytes > MaxUserNumeric || u.UploadBytesPerSecond > MaxUserNumeric || u.DownloadBytesPerSecond > MaxUserNumeric || u.TrafficResetGeneration > MaxUserNumeric || u.MaxSessions > 65535 {
 			return configErrorf("config.user_numeric_invalid")
 		}
@@ -507,9 +488,6 @@ func ValidateUsers(cfg Config) error {
 					return configErrorf("config.user_credential_conflict")
 				}
 				credentials[key] = id
-			}
-			if conflictsWithNode(c.Secret) {
-				return configErrorf("config.user_node_credential_conflict")
 			}
 		}
 		seen := map[string]bool{}

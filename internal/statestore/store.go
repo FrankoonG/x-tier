@@ -28,6 +28,8 @@ const (
 	tempAttempts    = 10_000
 )
 
+// Object names one state file. Values are not persisted: a new object is
+// appended, and a retired one is removed here and listed in retired.go.
 type Object uint8
 
 const (
@@ -37,7 +39,6 @@ const (
 	WebToken
 	IdentitySeed
 	LastKnownGood
-	PeerCredentialQuarantineLedger
 	ConfigRevisionHighWater
 	RejectedConfig
 	PreMigrationConfig
@@ -45,10 +46,6 @@ const (
 	WebAccountEnrollment
 	TLSCertificates
 	TLSEnrollment
-	BookInventory
-	BookInventoryFence
-	BookEnrollment
-	BookPending
 	UserUsage
 	UserUsageFence
 	UserUsageEnrollment
@@ -56,14 +53,8 @@ const (
 	GeodataBlob
 	ConnectivityJournal
 	ConnectivityEnrollment
-	CircuitReplay
-	CircuitReplayEnrollment
 	ForwardingJournal
 	ForwardingEnrollment
-	CircuitReplayFence
-	CircuitReplayPending
-	TraversalJournal
-	TraversalEnrollment
 )
 
 var (
@@ -727,8 +718,6 @@ func objectName(object Object) (string, error) {
 		return "identity-seed.v1.json", nil
 	case LastKnownGood:
 		return "last-known-good.json", nil
-	case PeerCredentialQuarantineLedger:
-		return "peer-credential-quarantines.v1.json", nil
 	case ConfigRevisionHighWater:
 		return "config-revision-high-water.v1.json", nil
 	case RejectedConfig:
@@ -743,14 +732,6 @@ func objectName(object Object) (string, error) {
 		return "tls-certificates.v1.json", nil
 	case TLSEnrollment:
 		return "tls-enrolled.v1", nil
-	case BookInventory:
-		return "books-inventory.v1.json", nil
-	case BookInventoryFence:
-		return "books-fence.v1.json", nil
-	case BookEnrollment:
-		return "books-enrollment.v1.json", nil
-	case BookPending:
-		return "books-pending.v1.json", nil
 	case UserUsage:
 		return "user-usage.v1.json", nil
 	case UserUsageFence:
@@ -765,22 +746,10 @@ func objectName(object Object) (string, error) {
 		return "connectivity-leases.v1.json", nil
 	case ConnectivityEnrollment:
 		return "connectivity-enrollment.v1", nil
-	case CircuitReplay:
-		return "circuit-replay.v1.json", nil
-	case CircuitReplayEnrollment:
-		return "circuit-replay-enrollment.v1", nil
 	case ForwardingJournal:
 		return "forwarding-leases.v1.json", nil
 	case ForwardingEnrollment:
 		return "forwarding-enrollment.v1", nil
-	case CircuitReplayFence:
-		return "circuit-replay-fence.v1.json", nil
-	case CircuitReplayPending:
-		return "circuit-replay-pending.v1.json", nil
-	case TraversalJournal:
-		return "traversal-replay.v1.json", nil
-	case TraversalEnrollment:
-		return "traversal-replay-enrollment.v1", nil
 	default:
 		return "", fmt.Errorf("statestore.object_invalid")
 	}

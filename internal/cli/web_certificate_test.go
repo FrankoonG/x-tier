@@ -16,7 +16,6 @@ import (
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/maintenancelease"
-	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
@@ -104,7 +103,7 @@ func TestWebCertificateCLIRecoversExpiredPanelAndPreservesProtocolReferences(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.NodeInbound = []configstore.InboundConfig{{Kind: "node-vless", Purpose: "node", Enabled: false, CertificateID: "old-panel"}}
+	cfg.Inbounds = []configstore.InboundConfig{{Kind: "node-vless", Purpose: "node", Enabled: false, CertificateID: "old-panel"}}
 	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +245,7 @@ func TestWebCertificateCLIEnrolledMissingOrCorruptInventoryFailsClosed(t *testin
 
 func TestWebCertificateReferenceAndUnknownOutcomeHandling(t *testing.T) {
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{{Kind: "node-vless", CertificateID: "missing"}}
+	cfg.Inbounds = []configstore.InboundConfig{{Kind: "node-vless", CertificateID: "missing"}}
 	for _, pair := range [][2]configstore.Config{{cfg, {}}, {{}, cfg}} {
 		if _, err := webCertificateReferences(pair[0], pair[1], &statestore.TLSInventory{Certificates: map[string]statestore.TLSCertificateRecord{}}); err == nil {
 			t.Fatal("missing current or last-known-good reference accepted")
@@ -273,16 +272,7 @@ func TestWebCertificateCLIExplicitReplaceRecoversExpiredProtocolReferences(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.XrayProfiles["transport"] = configstore.XrayProfile{ID: "transport", Kind: "vless",
-		VLESS: &configstore.VLESSProfile{UUID: "b9c8a2a6-506d-4c38-a37a-99ef1bbcf341",
-			Transport: "tcp", Security: "tls", ServerName: "localhost", CACertificateID: "shared"}}
-	cfg.XrayProfiles["other-trust"] = configstore.XrayProfile{ID: "other-trust", Kind: "vless",
-		VLESS: &configstore.VLESSProfile{UUID: "2e5e7673-358f-493f-aadb-813f594d338b",
-			Transport: "tcp", Security: "tls", ServerName: "localhost", CACertificateID: "panel-default"}}
-	cfg.Peers = []configstore.PeerConfig{{Name: "remote", NodeID: legacyNodeID("remote"),
-		Addr: "localhost:2443", GatewayAddr: "localhost:2443", Direction: route.DirectionBidirectional,
-		XrayProfileID: "transport", Enabled: true, RendrCapable: true}}
-	cfg.NodeInbound = []configstore.InboundConfig{{Kind: "node-vless", Purpose: "node",
+	cfg.Inbounds = []configstore.InboundConfig{{Kind: "node-vless", Purpose: "node",
 		Listen: "127.0.0.1:2443", Enabled: true, CertificateID: "shared"}}
 	if err := configstore.SaveStore(store, cfg); err != nil {
 		t.Fatal(err)
@@ -290,7 +280,7 @@ func TestWebCertificateCLIExplicitReplaceRecoversExpiredProtocolReferences(t *te
 	if err := configstore.SaveStoreLastKnownGood(store, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if compiled, err := xrayconfig.CompileWithCertificates(cfg, store); err != nil || len(compiled.Inbounds) != 1 {
+	if _, err := xrayconfig.CompileWithCertificates(cfg, store); err != nil {
 		t.Fatal("initial protocol fixture did not compile")
 	}
 	inventory := webCertificateTestRead(t, store)
@@ -347,12 +337,14 @@ func TestWebCertificateCLIExplicitReplaceRecoversExpiredProtocolReferences(t *te
 		t.Fatal("certificate renewal changed a configuration revision")
 	}
 	for _, snapshot := range []configstore.Config{current, lastGood} {
+		// A node listener opens no socket before realm keys exist, but its
+		// certificate reference is still validated by compilation.
 		compiled, err := xrayconfig.CompileWithCertificates(snapshot, store)
-		if err != nil || len(compiled.Inbounds) != 1 {
+		if err != nil {
 			t.Fatal("renewed certificate was not consumed by protocol compilation")
 		}
 		if info, err := compiled.Outbound.Info(); err != nil || info.EncodedBytes == 0 {
-			t.Fatal("renewed trust certificate did not produce an outbound generation")
+			t.Fatal("renewed configuration did not produce an outbound generation")
 		}
 	}
 	if _, err := store.LoadTLSBinding("panel", "localhost"); err != nil {
@@ -387,25 +379,10 @@ func TestWebCertificateReplacementValidatesEachCurrentAndLastGoodUsage(t *testin
 	public := record
 	public.PrivateKeyPEM = ""
 	inbound := configstore.DefaultConfig()
-	inbound.NodeInbound = []configstore.InboundConfig{{Kind: "node-vless", CertificateID: "protocol"}}
+	inbound.Inbounds = []configstore.InboundConfig{{Kind: "node-vless", CertificateID: "protocol"}}
 	for _, pair := range [][2]configstore.Config{{inbound, {}}, {{}, inbound}} {
 		if err := validateWebCertificateReplacement(public, pair[0], pair[1], inventory); err == nil {
 			t.Fatal("keyless certificate accepted for a current or last-good inbound")
-		}
-	}
-	trust := configstore.DefaultConfig()
-	trust.XrayProfiles["trust"] = configstore.XrayProfile{ID: "trust", Kind: "vless",
-		VLESS: &configstore.VLESSProfile{CACertificateID: "protocol"}}
-	if err := validateWebCertificateReplacement(public, configstore.Config{}, trust, inventory); err != nil {
-		t.Fatal("explicit public self-signed trust replacement was rejected")
-	}
-	signed := webCertificateNonSelfSigned(t, record)
-	if err := statestore.ValidateTLSCertificate(signed); err != nil {
-		t.Fatal("signed server test record is invalid")
-	}
-	for _, pair := range [][2]configstore.Config{{trust, {}}, {{}, trust}} {
-		if err := validateWebCertificateReplacement(signed, pair[0], pair[1], inventory); err == nil {
-			t.Fatal("non-anchor server certificate accepted for a current or last-good trust usage")
 		}
 	}
 }

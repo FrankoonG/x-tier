@@ -46,7 +46,7 @@ func linkFixture(t *testing.T, protocol string) configstore.Config {
 		inbound.CertificateID = "fixture-cert"
 	}
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{inbound}
+	cfg.Inbounds = []configstore.InboundConfig{inbound}
 	cfg.Users = map[string]configstore.User{"alice": {Version: configstore.UserVersion, ID: "alice", Username: "Alice 雪", Enabled: true, InboundIDs: []string{"entry"}, Credentials: map[string]configstore.UserCredential{protocol: credential}}}
 	return cfg
 }
@@ -145,7 +145,7 @@ func TestExportRequiresEnabledCurrentAssignmentAndExplicitEndpoint(t *testing.T)
 			case "unassigned":
 				user.InboundIDs = nil
 			case "inbound-disabled":
-				cfg.NodeInbound[0].Enabled = false
+				cfg.Inbounds[0].Enabled = false
 			case "wildcard":
 				endpoint.Host = "0.0.0.0"
 			case "missing-port":
@@ -164,7 +164,7 @@ func TestExportRequiresEnabledCurrentAssignmentAndExplicitEndpoint(t *testing.T)
 
 func TestComplexTransportUsesJSONOrExplicitlyRefusesURL(t *testing.T) {
 	cfg := linkFixture(t, "vless")
-	cfg.NodeInbound[0].Native.StreamSettings = encode(map[string]any{"network": "ws", "wsSettings": map[string]any{"path": "/socket?ed=2048", "host": "edge.example", "headers": map[string]string{"X-User-Transport": "retained"}}})
+	cfg.Inbounds[0].Native.StreamSettings = encode(map[string]any{"network": "ws", "wsSettings": map[string]any{"path": "/socket?ed=2048", "host": "edge.example", "headers": map[string]string{"X-User-Transport": "retained"}}})
 	endpoint := Endpoint{Host: "proxy.example", Port: 443}
 	if raw, err := Export(cfg, "alice", "entry", endpoint, URL); !errors.Is(err, ErrUnsupported) || raw != nil {
 		t.Fatal("URL silently dropped a custom HTTP header")
@@ -174,7 +174,7 @@ func TestComplexTransportUsesJSONOrExplicitlyRefusesURL(t *testing.T) {
 		t.Fatal("native JSON did not preserve client transport parameters", err)
 	}
 	clear(raw)
-	cfg.NodeInbound[0].Native.StreamSettings = encode(map[string]any{"network": "tcp", "sockopt": map[string]any{"dialerProxy": "another-outbound"}})
+	cfg.Inbounds[0].Native.StreamSettings = encode(map[string]any{"network": "tcp", "sockopt": map[string]any{"dialerProxy": "another-outbound"}})
 	if _, err := Export(cfg, "alice", "entry", endpoint, ClientJSON); err == nil {
 		t.Fatal("server socket policy was silently dropped")
 	}
@@ -183,7 +183,7 @@ func TestComplexTransportUsesJSONOrExplicitlyRefusesURL(t *testing.T) {
 func TestTLSAndREALITYNeverExportServerPrivateMaterial(t *testing.T) {
 	cfg := linkFixture(t, "vless")
 	private := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x41}, 32))
-	cfg.NodeInbound[0].Native.StreamSettings = encode(map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{"target": "example.com:443", "serverNames": []string{"example.com"}, "privateKey": private, "shortIds": []string{"12ab"}}})
+	cfg.Inbounds[0].Native.StreamSettings = encode(map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{"target": "example.com:443", "serverNames": []string{"example.com"}, "privateKey": private, "shortIds": []string{"12ab"}}})
 	raw, err := Export(cfg, "alice", "entry", Endpoint{Host: "proxy.example", Port: 443}, ClientJSON)
 	if err != nil {
 		t.Fatal(err)
@@ -193,11 +193,11 @@ func TestTLSAndREALITYNeverExportServerPrivateMaterial(t *testing.T) {
 		t.Fatal("REALITY client JSON exposed or omitted the wrong key material")
 	}
 	parsed := map[string]json.RawMessage{}
-	_ = json.Unmarshal(cfg.NodeInbound[0].Native.StreamSettings, &parsed)
+	_ = json.Unmarshal(cfg.Inbounds[0].Native.StreamSettings, &parsed)
 	reality, _ := object(parsed["realitySettings"])
 	reality["mldsa65Seed"] = encode(base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32)))
 	parsed["realitySettings"] = encode(reality)
-	cfg.NodeInbound[0].Native.StreamSettings = encode(parsed)
+	cfg.Inbounds[0].Native.StreamSettings = encode(parsed)
 	if output, err := Export(cfg, "alice", "entry", Endpoint{Host: "proxy.example", Port: 443}, ClientJSON); err == nil || output != nil {
 		t.Fatal("unrepresentable REALITY authentication was silently dropped")
 	}

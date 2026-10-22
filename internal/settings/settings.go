@@ -24,23 +24,25 @@ func settingsErrorf(format string, args ...any) error {
 
 const (
 	DefaultLogLevel         = "info"
-	DefaultMaxNestedDepth   = 5
+	DefaultMaxPathHops      = 5
 	DefaultMaxResponseNodes = 1024
 	DefaultMaxResponseBytes = 1048576
 	DefaultMaxCacheEntries  = 5000
 	DefaultMaxFetchFanOut   = 8
 
-	HardMaxNestedDepth   = 10
+	HardMaxPathHops      = 10
 	HardMaxResponseNodes = 65536
 	HardMaxResponseBytes = 16 << 20
 	HardMaxCacheEntries  = 100000
 	HardMaxFetchFanOut   = 64
 )
 
+// Config holds node-local system settings. MaxPathHops is the single limit
+// on the number of hops of a route path.
 type Config struct {
 	DataDir          string `json:"data_dir,omitempty"`
 	LogLevel         string `json:"log_level,omitempty"`
-	MaxNestedDepth   int    `json:"max_nested_depth,omitempty"`
+	MaxPathHops      int    `json:"max_path_hops,omitempty"`
 	MaxResponseNodes int    `json:"max_response_nodes,omitempty"`
 	MaxResponseBytes int    `json:"max_response_bytes,omitempty"`
 	MaxCacheEntries  int    `json:"max_cache_entries,omitempty"`
@@ -50,7 +52,7 @@ type Config struct {
 func Defaults() Config {
 	return Config{
 		LogLevel:         DefaultLogLevel,
-		MaxNestedDepth:   DefaultMaxNestedDepth,
+		MaxPathHops:      DefaultMaxPathHops,
 		MaxResponseNodes: DefaultMaxResponseNodes,
 		MaxResponseBytes: DefaultMaxResponseBytes,
 		MaxCacheEntries:  DefaultMaxCacheEntries,
@@ -66,8 +68,8 @@ func ApplyDefaults(c Config) Config {
 	if c.LogLevel != "" {
 		d.LogLevel = c.LogLevel
 	}
-	if c.MaxNestedDepth != 0 {
-		d.MaxNestedDepth = c.MaxNestedDepth
+	if c.MaxPathHops != 0 {
+		d.MaxPathHops = c.MaxPathHops
 	}
 	if c.MaxResponseNodes != 0 {
 		d.MaxResponseNodes = c.MaxResponseNodes
@@ -89,8 +91,8 @@ func Validate(c Config) error {
 	if c.LogLevel != "debug" && c.LogLevel != "info" && c.LogLevel != "warn" && c.LogLevel != "error" {
 		return settingsErrorf("settings.invalid_log_level: %s", c.LogLevel)
 	}
-	if c.MaxNestedDepth < 1 || c.MaxNestedDepth > HardMaxNestedDepth {
-		return settingsErrorf("settings.max_nested_depth_out_of_range: %d", c.MaxNestedDepth)
+	if c.MaxPathHops < 1 || c.MaxPathHops > HardMaxPathHops {
+		return settingsErrorf("settings.max_path_hops_out_of_range: %d", c.MaxPathHops)
 	}
 	if c.MaxResponseNodes < 1 || c.MaxResponseNodes > HardMaxResponseNodes {
 		return settingsErrorf("settings.max_response_nodes_out_of_range: %d", c.MaxResponseNodes)

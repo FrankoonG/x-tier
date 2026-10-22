@@ -14,7 +14,7 @@ import (
 
 // batchableDomainMutations are the item operations a batch may carry: state
 // changes, removals and counter resets of one listed item each. Creating and
-// editing items, identity, settings, address books and runtime actions stay
+// editing items, identity, settings and runtime actions stay
 // single requests, each with its own review.
 var batchableDomainMutations = map[string]bool{
 	domainRouteKey(http.MethodPatch, controlapi.DomainUserStatePath):        true,
@@ -22,18 +22,12 @@ var batchableDomainMutations = map[string]bool{
 	domainRouteKey(http.MethodPost, controlapi.DomainUserResetPath):         true,
 	domainRouteKey(http.MethodPatch, controlapi.DomainInboundStatePath):     true,
 	domainRouteKey(http.MethodDelete, controlapi.DomainInboundsPath):        true,
-	domainRouteKey(http.MethodPatch, controlapi.DomainPeerStatePath):        true,
-	domainRouteKey(http.MethodDelete, controlapi.DomainPeersPath):           true,
-	domainRouteKey(http.MethodDelete, controlapi.DomainXrayProfilesPath):    true,
 	domainRouteKey(http.MethodPatch, controlapi.DomainRuleStatePath):        true,
 	domainRouteKey(http.MethodDelete, controlapi.DomainRulesPath):           true,
 	domainRouteKey(http.MethodPatch, controlapi.DomainRouteIntentStatePath): true,
 	domainRouteKey(http.MethodDelete, controlapi.DomainRouteIntentsPath):    true,
-	domainRouteKey(http.MethodPatch, controlapi.DomainForwardingStatePath):  true,
-	domainRouteKey(http.MethodDelete, controlapi.DomainForwardingPath):      true,
 	domainRouteKey(http.MethodPatch, controlapi.DomainVPNStatePath):         true,
 	domainRouteKey(http.MethodDelete, controlapi.DomainVPNPath):             true,
-	domainRouteKey(http.MethodDelete, controlapi.DomainNodeSecurityPath):    true,
 	domainRouteKey(http.MethodDelete, controlapi.DomainConnectivityPath):    true,
 }
 

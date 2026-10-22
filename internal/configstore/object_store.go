@@ -26,20 +26,8 @@ func LoadStoreExisting(store *statestore.Store) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg, err := decodeConfig(payload)
-	if err != nil {
-		return Config{}, err
-	}
-	ledger, exists, err := loadStorePeerCredentialLedger(store)
-	if err != nil {
-		return Config{}, err
-	}
-	if err := validateConfigMatchesCredentialLedger(cfg, ledger, exists); err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
+	return decodeConfig(payload)
 }
-
 func SaveStore(store *statestore.Store, cfg Config) error {
 	if store == nil {
 		return configErrorf("config.store_required")
@@ -148,42 +136,8 @@ func LoadStoreOrMigrate(store *statestore.Store, persistMissing bool) (Config, b
 			return configErrorf("config.schema_newer: have %d support %d", schemaVersion, CurrentSchemaVersion)
 		}
 		if versioned && schemaVersion == CurrentSchemaVersion {
-			cfg, err = decodeRepairableConfig(payload)
-			if err != nil {
-				return err
-			}
-			ledger, ledgerExists, ledgerErr := loadStorePeerCredentialLedger(store)
-			if ledgerErr != nil {
-				return ledgerErr
-			}
-			if !ledgerExists {
-				return peerCredentialLedgerMissingError()
-			}
-			changed, quarantineErr := mergeCredentialLedgerIntoConfig(&cfg, ledger)
-			if quarantineErr != nil {
-				return markContentError(quarantineErr)
-			}
-			ledgerCurrent := ledgerExists && reflect.DeepEqual(ledger, cfg.PeerCredentialQuarantines)
-			if !changed {
-				if !ledgerCurrent {
-					if _, err := persistStorePeerCredentialLedger(store, cfg.PeerCredentialQuarantines); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-			if cfg.Revision == math.MaxInt64 {
-				return configErrorf("config.revision_exhausted")
-			}
-			cfg.Revision++
-			saveErr := saveStoreUnlocked(store, cfg)
-			if saveErr = confirmMigrationWrite(cfg, saveErr, func() (Config, error) {
-				return LoadStoreExisting(store)
-			}, store.SyncConfigParent); saveErr != nil {
-				return configErrorf("config.peer_credential_quarantine_write: %w", saveErr)
-			}
-			migrated = true
-			return nil
+			cfg, err = decodeConfig(payload)
+			return err
 		}
 		cfg, err = decodeMigratableConfig(payload, schemaVersion, versioned)
 		if err != nil {
@@ -191,17 +145,6 @@ func LoadStoreOrMigrate(store *statestore.Store, persistMissing bool) (Config, b
 		}
 		if cfg.Revision == math.MaxInt64 {
 			return configErrorf("config.revision_exhausted")
-		}
-		cfg.SchemaVersion = CurrentSchemaVersion
-		ledger, ledgerExists, ledgerErr := loadStorePeerCredentialLedger(store)
-		if ledgerErr != nil {
-			return ledgerErr
-		}
-		if !ledgerExists {
-			return peerCredentialLedgerMissingError()
-		}
-		if _, quarantineErr := mergeCredentialLedgerIntoConfig(&cfg, ledger); quarantineErr != nil {
-			return markContentError(quarantineErr)
 		}
 		cfg.Revision++
 		saveErr := saveMigratedStoreUnlocked(store, cfg, payload)
@@ -218,7 +161,6 @@ func LoadStoreOrMigrate(store *statestore.Store, persistMissing bool) (Config, b
 	}
 	return cfg, migrated, nil
 }
-
 func UpdateStoreCAS(store *statestore.Store, expectedRevision int64, mutate func(*Config) error) (UpdateResult, error) {
 	if store == nil {
 		return UpdateResult{}, configErrorf("config.store_required")
@@ -300,20 +242,6 @@ func saveStoreLastKnownGoodUnlocked(store *statestore.Store, cfg Config) error {
 	if err != nil {
 		return configErrorf("config.last_good_validate: %w", err)
 	}
-	ledger, ledgerExists, err := loadStorePeerCredentialLedger(store)
-	if err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
-	}
-	if err := requireConfigCoversCredentialLedger(cfg, ledger, ledgerExists); err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
-	}
-	persistedLedger, err := persistStorePeerCredentialLedger(store, cfg.PeerCredentialQuarantines)
-	if err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
-	}
-	if err := validateConfigMatchesCredentialLedger(cfg, persistedLedger, true); err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
-	}
 	if err := store.Replace(statestore.LastKnownGood, payload); err != nil {
 		return configErrorf("config.last_good_write: %w", err)
 	}
@@ -347,7 +275,7 @@ func RestoreStoreLastKnownGood(store *statestore.Store, expectedRevision int64, 
 			if err := guardRestoreSchema(activePayload); err != nil {
 				return err
 			}
-			active, activeErr = decodeRepairableConfig(activePayload)
+			active, activeErr = decodeConfig(activePayload)
 		}
 		activeRevision, activeRevisionKnown := recoverableDocumentRevision(activePayload, activeReadErr)
 		if activeErr == nil {
@@ -363,28 +291,14 @@ func RestoreStoreLastKnownGood(store *statestore.Store, expectedRevision int64, 
 		if activeErr != nil && !IsContentError(activeErr) {
 			return configErrorf("config.restore_active_unavailable: %w", activeErr)
 		}
-		ledger, ledgerExists, err := loadStorePeerCredentialLedger(store)
-		if err != nil {
-			return configErrorf("config.restore_credential_ledger_unavailable: %w", err)
-		}
 		if activeErr == nil {
-			activeErr = validateConfigMatchesCredentialLedger(active, ledger, ledgerExists)
-			if activeErr == nil {
-				return configErrorf("config.restore_not_required")
-			}
+			return configErrorf("config.restore_not_required")
 		}
 		checkpoint, err := LoadStoreLastKnownGood(store)
 		if err != nil {
 			return configErrorf("config.restore_checkpoint_unavailable: %w", err)
 		}
-		checkpoint, _, err = prepareLastKnownGoodRestore(
-			checkpoint,
-			activePayload,
-			activeReadErr,
-			ledger,
-			ledgerExists,
-		)
-		if err != nil {
+		if err := checkRestoreIdentity(checkpoint, activePayload, activeReadErr); err != nil {
 			return err
 		}
 		backupRevisionHighWater, err := storeBackupRevisionHighWater(store)
@@ -445,30 +359,14 @@ func LoadStoreLastKnownGoodForRecovery(store *statestore.Store) (Config, error) 
 		if err != nil {
 			return err
 		}
-		ledger, ledgerExists, err := loadStorePeerCredentialLedger(store)
-		if err != nil {
+		if err := checkRestoreIdentity(checkpoint, activePayload, nil); err != nil {
 			return err
 		}
-		var authority []PeerCredentialQuarantine
-		recovered, authority, err = prepareLastKnownGoodRestore(
-			checkpoint,
-			activePayload,
-			nil,
-			ledger,
-			ledgerExists,
-		)
-		if err != nil {
-			return err
-		}
-		persisted, err := persistStorePeerCredentialLedger(store, authority)
-		if err != nil {
-			return err
-		}
-		return validateConfigMatchesCredentialLedger(recovered, persisted, true)
+		recovered = checkpoint
+		return nil
 	})
 	return recovered, err
 }
-
 func storeBackupRevisionHighWater(store *statestore.Store) (int64, error) {
 	names, err := store.BackupNames()
 	if err != nil {

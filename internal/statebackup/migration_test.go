@@ -26,7 +26,14 @@ dns_resolver: {enabled: false}
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, report, err := legacyimport.Preview(legacy, base, legacyimport.Options{TargetConfigPath: fixture.config})
+	// ApplyMigration compares the plan target with the canonical source path,
+	// as the CLI that writes plans does. A temporary directory may be named
+	// through an alias (a Windows 8.3 short name), so canonicalize it here.
+	target, err := configstore.CanonicalPath(fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, report, err := legacyimport.Preview(legacy, base, legacyimport.Options{TargetConfigPath: target})
 	if err != nil {
 		t.Fatal(err)
 	}

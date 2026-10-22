@@ -25,7 +25,7 @@ func userKickCommand(args []string) bool {
 	return len(args) >= 4 && args[0] == "local" && args[1] == "user" && args[2] == "kick"
 }
 func runtimeSideEffectCommand(args []string) bool {
-	return traversalMutationCommand(args) || bootstrapExchangeCommand(args) || userKickCommand(args) || bookSyncCommand(args) || connectivityMutationCommand(args)
+	return userKickCommand(args) || connectivityMutationCommand(args)
 }
 func connectivityMutationCommand(args []string) bool {
 	return len(args) >= 4 && args[0] == "local" && args[1] == "connectivity" && args[2] == "mapping" && (args[3] == "add" || args[3] == "renew" || args[3] == "remove")
@@ -149,8 +149,4 @@ func localUser(g globals, args []string, out io.Writer) error {
 		*cfg = next
 		return map[string]any{"action": "user-" + action, "id": id}, nil
 	})
-}
-
-func traversalMutationCommand(args []string) bool {
-	return len(args) >= 4 && args[0] == "local" && args[1] == "traversal" && (args[2] == "prepare" || args[2] == "accept" || args[2] == "remove")
 }

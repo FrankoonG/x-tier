@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/bookstore"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -62,14 +61,6 @@ func newBackupFixture(t *testing.T) *backupFixture {
 			t.Fatal(err)
 		}
 	}
-	m, err := bookstore.NewManager(store, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = m.Create(context.Background(), 0, bookstore.CreateOptions{Name: "Backup book", Governance: bookstore.GovernanceSingleAdmin, CheckpointMaxAgeSeconds: 300, MaxRecordLifetimeSeconds: 600, MaxFutureSkewSeconds: 0, KeyLifetimeSeconds: 3600, Profile: bookstore.Profile{DisplayName: "Backup node"}}, time.Now().UTC(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	usage, err := userruntime.New(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
@@ -78,9 +69,6 @@ func newBackupFixture(t *testing.T) *backupFixture {
 		t.Fatal(err)
 	}
 	if _, err := store.CreateBackup([]byte("historical-config-not-part-of-complete-state-snapshot")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.CreateCredentialRecoveryAudit([]byte(`{"evidence":"preserved-audit"}`)); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := store.ExportProtectedSnapshot()
@@ -135,18 +123,8 @@ func TestEncryptedCompleteSnapshotRoundTripAndExclusiveRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snapshot.Destroy()
-	// Restoring an identity advances only replay admission to a fresh time
-	// floor. Root keys, book fences, tokens and usage remain exact archive bytes.
-	for _, name := range []string{"circuit-replay.v1.json", "circuit-replay-fence.v1.json", "circuit-replay-enrollment.v1", "circuit-replay-pending.v1.json"} {
-		if len(snapshot.Objects[name]) == 0 {
-			t.Fatal("restore omitted replay floor evidence")
-		}
-		if old, exists := f.snapshot.Objects[name]; exists {
-			snapshot.Objects[name] = bytes.Clone(old)
-		} else {
-			delete(snapshot.Objects, name)
-		}
-	}
+	// Restore writes exact archive bytes: root keys, tokens and usage, with
+	// no state of its own added.
 	if !statestore.EqualProtectedSnapshots(f.snapshot, snapshot) {
 		t.Fatal("restore regenerated identity, fenced state or tokens")
 	}
@@ -291,7 +269,7 @@ func TestSnapshotArchiveRejectsPathLinksDuplicatesAndHashMismatch(t *testing.T) 
 
 func TestSnapshotSemanticValidationRejectsIdentityAndUsageDamage(t *testing.T) {
 	f := newBackupFixture(t)
-	for _, variant := range []string{"missing-seed", "wrong-usage-fence", "missing-book-fence", "wrong-token", "unknown-object"} {
+	for _, variant := range []string{"missing-seed", "wrong-usage-fence", "wrong-token", "unknown-object"} {
 		t.Run(variant, func(t *testing.T) {
 			s := f.snapshot
 			s.Objects = map[string][]byte{}
@@ -303,8 +281,6 @@ func TestSnapshotSemanticValidationRejectsIdentityAndUsageDamage(t *testing.T) {
 				delete(s.Objects, "identity-seed.v1.json")
 			case "wrong-usage-fence":
 				s.Objects["user-usage-fence.v1.json"] = []byte(`{}`)
-			case "missing-book-fence":
-				delete(s.Objects, "books-fence.v1.json")
 			case "wrong-token":
 				s.Objects["control-token.v1"] = []byte("malformed")
 			case "unknown-object":
@@ -383,7 +359,7 @@ func TestAgeRejectsTamperingAndCrossOSRestore(t *testing.T) {
 }
 
 func TestSnapshotFixedAuthorityObjectInventoryIncludesUsageAndGeodata(t *testing.T) {
-	for _, name := range []string{"control-token.v1", "web-token.v1", "identity-seed.v1.json", "last-known-good.json", "peer-credential-quarantines.v1.json", "config-revision-high-water.v1.json", "rejected-config.json", "pre-migration-config.json", "web-account.v1.json", "web-account-enrolled.v1", "tls-certificates.v1.json", "tls-enrolled.v1", "books-inventory.v1.json", "books-fence.v1.json", "books-enrollment.v1.json", "books-pending.v1.json", "user-usage.v1.json", "user-usage-fence.v1.json", "user-usage-enrollment.v1.json", "user-usage-pending.v1.json", "geodata-blobs.v1.json"} {
+	for _, name := range []string{"control-token.v1", "web-token.v1", "identity-seed.v1.json", "last-known-good.json", "config-revision-high-water.v1.json", "rejected-config.json", "pre-migration-config.json", "web-account.v1.json", "web-account-enrolled.v1", "tls-certificates.v1.json", "tls-enrolled.v1", "user-usage.v1.json", "user-usage-fence.v1.json", "user-usage-enrollment.v1.json", "user-usage-pending.v1.json", "geodata-blobs.v1.json"} {
 		if !statestore.SnapshotObjectName(name) {
 			t.Fatal("missing durable authority object", name)
 		}

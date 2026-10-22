@@ -7,13 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/bookruntime"
-	"github.com/FrankoonG/x-tier/internal/bootstrapauth"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/connectivity"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
@@ -32,12 +28,6 @@ type Options struct {
 	VPNRuntimeRoot             string
 	VPNHelper                  string
 	CharonExecutable           string
-	NodeListen                 string
-	NodeBookID                 string
-	NodeInboundID              string
-	BootstrapListen            string
-	BootstrapBookID            string
-	BootstrapInboundID         string
 	ConfigPath                 string
 	ControlAddr                string
 	WebAddr                    string
@@ -96,8 +86,6 @@ type failStoppingRuntimePlane interface {
 }
 
 type Daemon struct {
-	traversalMu       sync.Mutex
-	traversal         *traversalOwner
 	forward           forwardController
 	vpnMu             sync.Mutex
 	vpnServices       map[string]vpn.Service
@@ -105,8 +93,6 @@ type Daemon struct {
 	vpnOptions        vpn.Options
 	connectivity      *connectivity.Service
 	connectivityDone  chan struct{}
-	nodeService       *bookruntime.NodeService
-	books             *bookruntime.Runtime
 	configPath        string
 	runtimeConfigPath string
 	startedAt         time.Time
@@ -128,9 +114,6 @@ type Daemon struct {
 	observedConfig configObservation
 
 	applyPersistMu       sync.Mutex
-	bookSecurityOnce     sync.Once
-	bookSecurityGate     chan struct{}
-	bookSecurityHeld     atomic.Bool
 	operationMu          sync.Mutex
 	operations           sync.WaitGroup
 	operationsClosing    bool
@@ -199,6 +182,12 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	}()
 	runtimeConfigPath := lease.ConfigPath()
 	stateStore := lease.Store()
+	// Objects of removed features are set aside before anything reads state;
+	// the configuration status names them once for this run.
+	retiredState, err := stateStore.RetireLegacyObjects()
+	if err != nil {
+		return nil, fmt.Errorf("daemon.state_retire_legacy: %w", err)
+	}
 	assertedIdentity, err := legacyMigrationIdentity(stateStore)
 	if err != nil {
 		return nil, fmt.Errorf("daemon.state_migration_identity: %w", err)
@@ -217,7 +206,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	if controlAddr == "" {
 		controlAddr = controlapi.DefaultAddr
 	}
-	if err := ValidateMappingListeners(ctx, stateStore, controlAddr, opts.WebAddr, opts.NodeListen, opts.BootstrapListen); err != nil {
+	if err := ValidateMappingListeners(ctx, stateStore, controlAddr, opts.WebAddr); err != nil {
 		return nil, err
 	}
 	bootID, err := newBootID()
@@ -239,6 +228,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion:         cfg.SchemaVersion,
 			MigratedAtStartup:     migrated,
+			RetiredStateObjects:   retiredState,
 			LastKnownGoodRevision: -1,
 		},
 		done:                       make(chan struct{}),
@@ -277,32 +267,6 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	}
 	d.recordLastKnownGood(persistedRevision, "")
 	d.setStartupRollback(startupRollback)
-	books, err := bookruntime.New(daemonCtx, stateStore, bookruntime.Options{BookID: opts.BootstrapBookID, InboundID: opts.BootstrapInboundID, Listen: opts.BootstrapListen, Limits: bootstrapauth.Limits{MaxSessions: 8, SessionBudget: 10 * time.Second, AuthorizationBudget: time.Second, MonitorInterval: 50 * time.Millisecond}, MaxClients: 8, MaxAccepted: 8, DialTimeout: 3 * time.Second})
-	if err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("daemon.bootstrap_start: %w", err), closeRuntimePlane(runtimePlane, d.retryDelay, d.shutdownLimit))
-	}
-	d.books = books
-	defer func() {
-		if !started {
-			closeCtx, stop := context.WithTimeout(context.Background(), d.shutdownLimit)
-			defer stop()
-			_ = books.Close(closeCtx)
-		}
-	}()
-	nodeService, err := bookruntime.NewNodeService(daemonCtx, stateStore, bookruntime.NodeOptions{BookID: opts.NodeBookID, InboundID: opts.NodeInboundID, Listen: opts.NodeListen, MaxSessions: 8, Budget: 15 * time.Second})
-	if err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("daemon.node_service_start: %w", err), closeRuntimePlane(runtimePlane, d.retryDelay, d.shutdownLimit))
-	}
-	d.nodeService = nodeService
-	defer func() {
-		if !started {
-			closeCtx, stop := context.WithTimeout(context.Background(), d.shutdownLimit)
-			defer stop()
-			_ = nodeService.Close(closeCtx)
-		}
-	}()
 	d.connectivity, err = connectivity.NewService(daemonCtx, connectivity.Options{Store: connectivityStore{State: stateStore}, ValidateEndpoint: d.validateMappingEndpoint, ValidateCleanup: d.validateMappingCleanup, ValidateSource: connectivity.ValidateSelection})
 	if err != nil {
 		cancel()
@@ -713,24 +677,6 @@ func (d *Daemon) finish(err error) {
 		shutdownLimit = defaultRuntimePlaneShutdownLimit
 	}
 	shutdownDeadline := time.Now().Add(shutdownLimit)
-	if d.books != nil {
-		closeCtx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
-		closeErr := d.books.Close(closeCtx)
-		cancel()
-		err = errors.Join(err, closeErr)
-		if closeErr != nil {
-			err = errors.Join(err, d.books.Close(context.Background()))
-		}
-	}
-	if d.nodeService != nil {
-		closeCtx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
-		closeErr := d.nodeService.Close(closeCtx)
-		cancel()
-		err = errors.Join(err, closeErr)
-		if closeErr != nil {
-			err = errors.Join(err, d.nodeService.Close(context.Background()))
-		}
-	}
 	operationDone := d.operationsDone()
 	operationBudget := shutdownLimit / 4
 	if operationBudget <= 0 {
@@ -760,11 +706,11 @@ func (d *Daemon) finish(err error) {
 	}
 	if d.plane != nil {
 		cleanupVPN, cancelVPN := context.WithDeadline(context.Background(), shutdownDeadline)
-		vpnErr := errors.Join(d.stopTraversal(cleanupVPN), d.stopForward(cleanupVPN), d.stopVPN(cleanupVPN))
+		vpnErr := errors.Join(d.stopForward(cleanupVPN), d.stopVPN(cleanupVPN))
 		cancelVPN()
 		err = errors.Join(err, vpnErr)
 		if vpnErr != nil {
-			err = errors.Join(err, d.stopVPN(context.Background()), d.stopForward(context.Background()), d.stopTraversal(context.Background()))
+			err = errors.Join(err, d.stopVPN(context.Background()), d.stopForward(context.Background()))
 		}
 		if d.connectivityDone != nil {
 			<-d.connectivityDone
@@ -1577,11 +1523,10 @@ func runtimeListenersHealthy(listeners []dataplane.ListenerStatus) bool {
 		if !listener.Required && listener.State == "unavailable" {
 			continue
 		}
-		// A node carrier with no currently authorized inbound peer has nothing
-		// safe to bind and is intentionally unavailable. A configured user
-		// listener, by contrast, must never disappear without degrading runtime.
-		namedNode := strings.HasPrefix(listener.Tag, "xtier-inbound/node/") && configstore.ValidInboundID(strings.TrimPrefix(listener.Tag, "xtier-inbound/node/"))
-		if (listener.Tag == xrayconfig.NodeVLESSTag || namedNode) && listener.State == "unavailable" {
+		// A node or both listener has no account before realm keys exist
+		// (M2). It is reported as waiting for a realm, an explicit state of
+		// its own; any other unavailable listener degrades runtime.
+		if listener.State == dataplane.ListenerWaitingForRealm {
 			continue
 		}
 		return false
@@ -1614,7 +1559,6 @@ func migrateLegacyState(store *statestore.Store, assertedIdentity string) error 
 				}
 				return nil
 			},
-			ValidatePeerCredentialLedger: configstore.ValidatePeerCredentialLedgerDocument,
 			IsConfigDocument: func(payload []byte) bool {
 				_, err := configstore.DecodeCheckpointDocument(payload)
 				return err == nil
@@ -1775,17 +1719,12 @@ func loadInitialConfig(store *statestore.Store, runtimeConfigPath, ownershipKey 
 					"configured file is missing while an ownership-ambiguous legacy recovery file exists",
 				)
 			}
-		} else {
-			if errors.Is(err, configstore.ErrPeerCredentialLedgerMissing) {
-				return configstore.Config{}, false, nil, err
-			}
-			if !configstore.IsContentError(err) {
-				return configstore.Config{}, false, nil, err
-			}
-			// The dedicated migration read below can safely quarantine the
-			// narrow set of historical credential states rejected by ordinary
-			// runtime readers. Other content failures still fall back to LKG.
+		} else if !configstore.IsContentError(err) {
+			return configstore.Config{}, false, nil, err
 		}
+		// A document of an older schema is not a current document; the
+		// migrating read below converts it. Other content failures fall back
+		// to the last-known-good checkpoint.
 	}
 	var cfg configstore.Config
 	var migrated bool
@@ -1796,9 +1735,6 @@ func loadInitialConfig(store *statestore.Store, runtimeConfigPath, ownershipKey 
 		cfg, migrated, err = configstore.LoadPinnedOrMigrate(runtimeConfigPath, ownershipKey)
 	}
 	if err != nil {
-		if errors.Is(err, configstore.ErrPeerCredentialLedgerMissing) {
-			return configstore.Config{}, false, nil, err
-		}
 		if configstore.IsContentError(err) {
 			return recoverInitialConfigFromLastKnownGood(store, runtimeConfigPath, ownershipKey, err)
 		}

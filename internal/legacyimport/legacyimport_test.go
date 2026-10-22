@@ -75,7 +75,7 @@ func TestLegacyUsageExpiryAndCredentialsArePreservedWithoutApply(t *testing.T) {
 	if report.Status != "blocked" || !errors.Is(plan.RequireApplicable(), ErrUsageAdoption) || plan.RequireConfigApplicable() != nil {
 		t.Fatal("usage adoption was not kept separate from valid config conversion")
 	}
-	if len(base.Users) != 0 || len(base.NodeInbound) != 0 {
+	if len(base.Users) != 0 || len(base.Inbounds) != 0 {
 		t.Fatal("preview mutated its base")
 	}
 	usage["alice"] = 0

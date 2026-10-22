@@ -41,16 +41,6 @@ func TestDomainRouteSetIsClosedAndVersioned(t *testing.T) {
 	if IsDomainPath(CommandPath) {
 		t.Fatal("CLI command endpoint was classified as a domain path")
 	}
-	for method, mutating := range map[string]bool{
-		http.MethodGet:    false,
-		http.MethodPut:    true,
-		http.MethodDelete: true,
-	} {
-		route, ok := LookupDomainRoute(DomainNodeEgressGrantsPath, method)
-		if !ok || route.Mutating != mutating {
-			t.Fatalf("node egress grant route %s = %+v found=%t", method, route, ok)
-		}
-	}
 }
 
 var expectedDomainRoutes = []string{
@@ -60,14 +50,6 @@ var expectedDomainRoutes = []string{
 	"PATCH /v1/domain/identity",
 	"GET /v1/domain/settings",
 	"PATCH /v1/domain/settings",
-	"GET /v1/domain/peers",
-	"POST /v1/domain/peers",
-	"PATCH /v1/domain/peers",
-	"DELETE /v1/domain/peers",
-	"PATCH /v1/domain/peers/state",
-	"GET /v1/domain/node-egress-grants",
-	"PUT /v1/domain/node-egress-grants",
-	"DELETE /v1/domain/node-egress-grants",
 	"GET /v1/domain/inbounds",
 	"PUT /v1/domain/inbounds",
 	"POST /v1/domain/inbounds",
@@ -75,11 +57,6 @@ var expectedDomainRoutes = []string{
 	"DELETE /v1/domain/inbounds",
 	"GET /v1/domain/inbound-protocols",
 	"PATCH /v1/domain/inbounds/state",
-	"GET /v1/domain/xray-profiles",
-	"PUT /v1/domain/xray-profiles",
-	"DELETE /v1/domain/xray-profiles",
-	"POST /v1/domain/xray-profiles/validate",
-	"POST /v1/domain/paths/compile",
 	"POST /v1/domain/runtime/reload",
 	"POST /v1/domain/config/restore-last-good",
 	"POST /v1/domain/batch",
@@ -123,16 +100,7 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/vpn/status",
 	"POST /v1/domain/vpn/capabilities",
 	// Forwarding
-	"GET /v1/domain/forwarding",
-	"PUT /v1/domain/forwarding",
-	"DELETE /v1/domain/forwarding",
-	"PATCH /v1/domain/forwarding/state",
-	"POST /v1/domain/forwarding/status",
 	// Node security
-	"GET /v1/domain/node-security",
-	"PUT /v1/domain/node-security",
-	"DELETE /v1/domain/node-security",
-	"POST /v1/domain/node-security/status",
 	// Connectivity
 	"GET /v1/domain/connectivity",
 	"PUT /v1/domain/connectivity",
@@ -143,21 +111,4 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/connectivity/mappings",
 	"PATCH /v1/domain/connectivity/mappings",
 	"DELETE /v1/domain/connectivity/mappings",
-	// Books
-	"GET /v1/domain/books",
-	"POST /v1/domain/books/show",
-	"POST /v1/domain/books/governance",
-	"POST /v1/domain/books/directory",
-	"POST /v1/domain/books/directory/show",
-	"POST /v1/domain/books/node-auth",
-	"GET /v1/domain/books/enrollments",
-	"POST /v1/domain/books/enrollments/show",
-	"POST /v1/domain/books/enrollments/cancel",
-	"POST /v1/domain/books/invites",
-	"POST /v1/domain/books/invites/show",
-	"POST /v1/domain/books/invites/revoke",
-	"POST /v1/domain/books/sync/status",
-	"POST /v1/domain/books/sync/pull",
-	"POST /v1/domain/books/presence/publish",
-	"POST /v1/domain/books/bootstrap/status",
 }

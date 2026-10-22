@@ -13,33 +13,6 @@ func (id NodeID) String() string {
 	return string(id)
 }
 
-type Direction string
-
-const (
-	DirectionInbound       Direction = "inbound"
-	DirectionOutbound      Direction = "outbound"
-	DirectionBidirectional Direction = "bidirectional"
-)
-
-func (d Direction) CanDialOutbound() bool {
-	return d == DirectionOutbound || d == DirectionBidirectional
-}
-
-func (d Direction) CanAcceptInbound() bool {
-	return d == DirectionInbound || d == DirectionBidirectional
-}
-
-type CarrierKind string
-
-const (
-	CarrierDirect        CarrierKind = "direct"
-	CarrierRelayChain    CarrierKind = "relay_chain"
-	CarrierPunchedDirect CarrierKind = "punched_direct"
-)
-
-// CarrierKind is retained for the May 2026 relay prototype. New route code
-// must describe edge reachability and transit execution independently.
-
 type EndpointKind string
 
 const (
@@ -72,7 +45,6 @@ const (
 	StrategySelector Strategy = "selector"
 	StrategyRace     Strategy = "race"
 	StrategyBond     Strategy = "bond"
-	StrategyPeak     Strategy = "peak"
 )
 
 type Node struct {
@@ -84,16 +56,12 @@ type Node struct {
 	DisabledCause string `json:"disabled_cause,omitempty"`
 }
 
+// Edge is one hop a node can dial: From reaches To.
 type Edge struct {
-	From          NodeID    `json:"from"`
-	To            NodeID    `json:"to"`
-	PeerName      string    `json:"peer_name,omitempty"`
-	Direction     Direction `json:"direction"`
-	XrayProfileID string    `json:"xray_profile_id,omitempty"`
-	GatewayAddr   string    `json:"gateway_addr,omitempty"`
-	NestedEnabled bool      `json:"nested_enabled"`
-	Enabled       bool      `json:"enabled"`
-	DisabledCause string    `json:"disabled_cause,omitempty"`
+	From          NodeID `json:"from"`
+	To            NodeID `json:"to"`
+	Enabled       bool   `json:"enabled"`
+	DisabledCause string `json:"disabled_cause,omitempty"`
 }
 
 type Topology struct {
@@ -127,28 +95,6 @@ func (t Topology) Edge(from, to NodeID) (Edge, bool) {
 	return Edge{}, false
 }
 
-func (t Topology) DialEdge(from, to NodeID) (Edge, bool) {
-	if e, ok := t.Edge(from, to); ok && e.Direction.CanDialOutbound() {
-		return e, true
-	}
-	if e, ok := t.Edge(to, from); ok && e.Direction.CanAcceptInbound() {
-		return reverseDialEdge(e), true
-	}
-	return Edge{}, false
-}
-
-func reverseDialEdge(e Edge) Edge {
-	e.From, e.To = e.To, e.From
-	e.PeerName = e.To.String()
-	switch e.Direction {
-	case DirectionInbound:
-		e.Direction = DirectionOutbound
-	case DirectionBidirectional:
-		e.Direction = DirectionBidirectional
-	}
-	return e
-}
-
 type RouteIntent struct {
 	Paths        []string     `json:"paths"`
 	Strategy     Strategy     `json:"strategy"`
@@ -163,12 +109,8 @@ type ResolvedPath struct {
 	FinalPeer                  NodeID       `json:"final_peer"`
 	RendrTerminal              NodeID       `json:"rendr_terminal"`
 	ExpectedTerminalInstanceID string       `json:"expected_terminal_runtime_instance_id,omitempty"`
-	CarrierKind                CarrierKind  `json:"legacy_carrier_kind,omitempty"`
-	CarrierEntry               NodeID       `json:"legacy_carrier_entry,omitempty"`
 	EndpointKind               EndpointKind `json:"endpoint_kind"`
 	SessionKind                SessionKind  `json:"session_kind"`
-	LeafTransport              string       `json:"leaf_transport"`
-	Dialable                   bool         `json:"legacy_dialable"`
 	DisabledReason             string       `json:"disabled_reason,omitempty"`
 	Edges                      []Edge       `json:"edges"`
 }
@@ -206,7 +148,6 @@ const (
 	TargetSelector TargetKind = "selector"
 	TargetRace     TargetKind = "race"
 	TargetBond     TargetKind = "bond"
-	TargetPeak     TargetKind = "peak"
 )
 
 // RouteLeafDescriptor is the immutable end-to-end lane handed to a runtime
@@ -219,8 +160,6 @@ type RouteLeafDescriptor struct {
 	TerminalNodeID            NodeID       `json:"terminal_node_id"`
 	ExpectedRuntimeInstanceID string       `json:"expected_runtime_instance_id,omitempty"`
 	SessionKind               SessionKind  `json:"session_kind"`
-	EdgeConstraintRefs        []string     `json:"edge_constraint_refs,omitempty"`
-	TransitConstraintRefs     []string     `json:"transit_constraint_refs,omitempty"`
 	AuthPolicyRevision        uint64       `json:"auth_policy_revision,omitempty"`
 }
 
