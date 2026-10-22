@@ -54,3 +54,11 @@ func TestRouteResolverNamespacesAreRetained(t *testing.T) {
 		}
 	}
 }
+
+func TestRemovedBookAndCircuitNamespacesFallBack(t *testing.T) {
+	for _, code := range []string{"book.bootstrap_commit_unknown", "circuit.replay_rejected"} {
+		if got := NormalizeCode(code, "domain.failed"); got != "domain.failed" {
+			t.Fatalf("NormalizeCode(%q)=%q", code, got)
+		}
+	}
+}
