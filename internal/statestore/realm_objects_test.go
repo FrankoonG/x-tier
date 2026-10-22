@@ -222,7 +222,7 @@ func TestRealmFencesStayOutOfSnapshots(t *testing.T) {
 func TestRealmObjectStateRedacts(t *testing.T) {
 	state := RealmObjectState{Data: []byte("secret-key-material"), Revision: 3}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
-		if text := fmt.Sprintf(verb, state); strings.Contains(text, "secret") || strings.Contains(text, "7365637265") {
+		if text := fmt.Sprintf(verb, state); strings.Contains(text, "secret") || strings.Contains(text, "7365637265") || strings.Contains(text, "115 101 99") {
 			t.Fatalf("%s leaks: %s", verb, text)
 		}
 	}

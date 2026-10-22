@@ -61,6 +61,10 @@ func (RealmObjectState) String() string               { return "[REDACTED realm 
 func (RealmObjectState) GoString() string             { return "statestore.RealmObjectState{[REDACTED]}" }
 func (RealmObjectState) MarshalJSON() ([]byte, error) { return nil, ErrSnapshot }
 
+// Format prints only the redaction marker for every verb: fmt consults
+// String only for %v, %s, %q, %x and %X, so %d would print the bytes.
+func (s RealmObjectState) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.String()) }
+
 type realmFence struct {
 	Version  int    `json:"version"`
 	Object   string `json:"object"`
