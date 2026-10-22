@@ -12,7 +12,7 @@ import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { UserDetail, type DetailTab } from './users/UserDetail';
-import { useScreenView } from '../shell/view';
+import { useNavigate, useScreenView } from '../shell/view';
 import '../shell/detail.css';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
@@ -43,7 +43,8 @@ export function Users() {
   const createdId = useRef<string | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
   const view = useScreenView();
-  const viewFilter: Filter | null = view === 'all' || view === 'enabled' || view === 'disabled' || view === 'expired' ? view : null;
+  const viewFilter: Filter | null = view === 'new' ? 'all' : view === 'all' || view === 'enabled' || view === 'disabled' || view === 'expired' ? view : null;
+  const navigate = useNavigate();
   const activeFilter = viewFilter ?? filter;
   const showAccounts = view !== 'sessions';
   const showSessions = view === null || view === 'sessions';
@@ -96,6 +97,15 @@ export function Users() {
     if (selected && selected !== 'new' && users && !users.some((user) => user.id === selected)) setSelected(null);
   }, [users, selected]);
   const detailOpen = selected === 'new' || selectedUser !== null;
+  // #/users/new (the panel's Add) opens the add form once the catalogue is read.
+  useEffect(() => {
+    if (view === 'new' && read.data && current && selected !== 'new') select('new');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, read.data, current]);
+  const closeDetail = () => {
+    select(null);
+    if (view === 'new') navigate('users', 'all');
+  };
 
   const review = (spec: Parameters<typeof mutation.open>[0]) => { if (current) mutation.open(spec); };
   const reviewState = (user: PublicUser, enabled: boolean) => review({
@@ -266,7 +276,7 @@ export function Users() {
           {detailOpen && read.data && (
             <UserDetail user={selectedUser} catalog={read.data} usage={selectedUser ? usage.get(selectedUser.id) : undefined}
               runtimeAvailable={runtimeAvailable} sessions={sessions} current={current} tab={tab} onTab={changeTab}
-              onClose={() => select(null)} draft={editing?.draft ?? null} editorCurrent={!!editorCurrent} formError={formError}
+              onClose={closeDetail} draft={editing?.draft ?? null} editorCurrent={!!editorCurrent} formError={formError}
               onDraftChange={(draft) => { if (editing) { setEditing({ ...editing, draft }); setFormError(null); } }}
               onSubmit={submit}
               onReloadDraft={() => openEditor(selectedUser ? users?.find((user) => user.id === selectedUser.id) ?? null : null)}
@@ -302,6 +312,7 @@ export function Users() {
       }} onApplied={() => {
         // A created user stays selected, so the operator lands on what they made.
         if (selected === 'new') setSelected(createdId.current);
+        if (view === 'new') navigate('users', 'all');
         closeEditor(); setTab('overview'); void refresh(); void runtime.reload();
       }} />
     </Screen>

@@ -14,3 +14,10 @@ export function useShows(): (...views: (string | null)[]) => boolean {
   const view = useScreenView();
   return (...views) => view === null || views.includes(view);
 }
+
+/** Moves to a screen and view; provided by the shell. */
+export const NavigateContext = createContext<(screen: string, view?: string | null) => void>(() => {});
+
+export function useNavigate() {
+  return useContext(NavigateContext);
+}

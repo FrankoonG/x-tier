@@ -86,7 +86,7 @@ import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { ConsoleShell } from './shell/ConsoleShell';
 import { useConsoleDomains } from './shell/domains';
-import { ScreenViewContext } from './shell/view';
+import { NavigateContext, ScreenViewContext } from './shell/view';
 import { LanguageSwitcher, useT, type MessageKey } from './i18n';
 
 const SCREENS = {
@@ -143,7 +143,7 @@ const isScreen = (v: string): v is ScreenKey => v in SCREENS;
 const SUBROUTES: Partial<Record<ScreenKey, readonly string[]>> = {
   paths: ['edit'],
   // Views: one functional area of a screen, linked from the console panel.
-  users: ['all', 'enabled', 'disabled', 'expired', 'sessions'],
+  users: ['all', 'enabled', 'disabled', 'expired', 'sessions', 'new'],
   rules: ['list', 'test'],
   routes: ['list', 'bindings'],
   dns: ['policy', 'geodata', 'resolve'],
@@ -354,7 +354,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [layout, setLayout] = useState<'console' | 'classic'>(() => {
     try { return localStorage.getItem('xtier.layout') === 'classic' ? 'classic' : 'console'; } catch { return 'console'; }
   });
-  const domains = useConsoleDomains(screen);
+  const domains = useConsoleDomains(screen, (key, view) => navigate(key as ScreenKey, view ?? null));
   const switchLayout = () => setLayout((current) => {
     const next = current === 'console' ? 'classic' : 'console';
     try { localStorage.setItem('xtier.layout', next); } catch { /* storage unavailable */ }
@@ -466,9 +466,11 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   // between views of one screen keeps its state and reads.
   const screenBody = (
     <div key={SUB_RENDER[`${screen}/${sub}`] ? `${screen}/${sub}` : screen} className="xtier-screen" style={{ '--_dy': direction } as React.CSSProperties}>
-      <ScreenViewContext.Provider value={SUB_RENDER[`${screen}/${sub}`] ? null : sub}>
-        {(sub && SUB_RENDER[`${screen}/${sub}`]?.(route, navigate)) ?? SCREENS[screen].render()}
-      </ScreenViewContext.Provider>
+      <NavigateContext.Provider value={(key, view) => navigate(key as ScreenKey, view ?? null)}>
+        <ScreenViewContext.Provider value={SUB_RENDER[`${screen}/${sub}`] ? null : sub}>
+          {(sub && SUB_RENDER[`${screen}/${sub}`]?.(route, navigate)) ?? SCREENS[screen].render()}
+        </ScreenViewContext.Provider>
+      </NavigateContext.Provider>
     </div>
   );
 

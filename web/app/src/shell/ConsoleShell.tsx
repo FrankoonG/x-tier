@@ -1,8 +1,7 @@
 /* Console layout, after the UniFi OS consoles: an icon rail of domains, the
  * active domain's functional areas in a context panel (views, filters,
  * sections, with counts and state), and the work in the remaining space.
- * Settings sit at the foot of the rail. A domain with a single entry
- * (the dashboard) has no panel; the screen takes the room. */
+ * Settings sit at the foot of the rail. The panel is always there. */
 import type { ReactNode } from 'react';
 import { Tooltip } from '@stratum/ui';
 import './console.css';
@@ -19,6 +18,8 @@ export interface ConsoleEntry {
   /** Shown at the end of the row. `null` means not read yet, and shows nothing. */
   count?: number | null;
   tone?: EntryTone;
+  /** A link into another domain; never marks itself or its domain as current. */
+  shortcut?: boolean;
 }
 
 export interface ConsoleSection {
@@ -32,6 +33,10 @@ export interface ConsoleDomain {
   title: string;
   icon: ReactNode;
   sections: ConsoleSection[];
+  /** Beside the title: the domain's primary action (add, refresh). */
+  action?: ReactNode;
+  /** Above the areas: the domain's state and figures, in whatever components fit. */
+  summary?: ReactNode;
   /** Pinned to the foot of the rail, as console settings are. */
   foot?: boolean;
 }
@@ -55,7 +60,7 @@ const entriesOf = (domain: ConsoleDomain) => domain.sections.flatMap((section) =
 
 /** The entry for the current route: exact view first, then the screen's first entry. */
 function activeEntry(domains: ConsoleDomain[], screen: string, view: string | null) {
-  const all = domains.flatMap(entriesOf);
+  const all = domains.flatMap(entriesOf).filter((entry) => !entry.shortcut);
   return all.find((entry) => entry.screen === screen && entry.view === view)
     ?? all.find((entry) => entry.screen === screen)
     ?? all[0]!;
@@ -66,7 +71,6 @@ export function ConsoleShell({
 }: ConsoleShellProps) {
   const current = activeEntry(domains, screen, view);
   const domain = domains.find((item) => entriesOf(item).includes(current))!;
-  const withPanel = entriesOf(domain).length > 1;
   const go = (entry: ConsoleEntry) => onNavigate(entry.screen, entry.view);
 
   const railButton = (item: ConsoleDomain) => {
@@ -87,7 +91,7 @@ export function ConsoleShell({
   };
 
   return (
-    <div className="xtier-console" data-panel={withPanel || undefined}>
+    <div className="xtier-console" data-panel>
       <nav className="xtier-console__rail" aria-label={railLabel}>
         <button type="button" className="xtier-console__brand" onClick={() => go(entriesOf(domains[0]!)[0]!)}>{brand}</button>
         <ul className="xtier-console__groups">{domains.filter((item) => !item.foot).map(railButton)}</ul>
@@ -97,9 +101,13 @@ export function ConsoleShell({
         </div>
       </nav>
 
-      {withPanel && (
+      {(
         <nav className="xtier-console__panel" aria-label={domain.title}>
-          <h2 className="xtier-console__panel-title">{domain.title}</h2>
+          <div className="xtier-console__panel-head">
+            <h2 className="xtier-console__panel-title">{domain.title}</h2>
+            {domain.action}
+          </div>
+          {domain.summary && <div className="xtier-console__summary">{domain.summary}</div>}
           {domain.sections.map((section) => (
             <div key={section.key} className="xtier-console__section">
               {section.title && <h3 className="xtier-console__section-title">{section.title}</h3>}
