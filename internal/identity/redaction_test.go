@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -78,7 +80,7 @@ func TestSecretsRedactUnderEveryVerb(t *testing.T) {
 		"NodeSeed": seed, "Identity": *root, "unexported": holder{seed, *root}, "*unexported": &holder{seed, *root},
 	} {
 		for _, verb := range bypassVerbs {
-			out := scrubPublic(fmt.Sprintf(verb, value), root)
+			out := scrubAddresses(scrubPublic(fmt.Sprintf(verb, value), root), seed.value, root.privateKey)
 			lower := strings.ToLower(out)
 			if strings.Contains(out, "90") || strings.Contains(lower, "5a") || strings.Contains(out, "Z") ||
 				strings.Contains(out, "132") || strings.Contains(out, "1011010") || strings.Contains(lower, privateHex[:16]) {
@@ -89,6 +91,18 @@ func TestSecretsRedactUnderEveryVerb(t *testing.T) {
 }
 
 var addressPattern = regexp.MustCompile(`0x[0-9a-f]+`)
+
+// scrubAddresses removes the given pointers in the bases the bypass verbs
+// print them without a 0x prefix (%d and a nested %x or %X), whose digits can
+// spell a secret pattern by chance.
+func scrubAddresses(out string, pointers ...any) string {
+	for _, pointer := range pointers {
+		address := uint64(reflect.ValueOf(pointer).Pointer())
+		hex := strconv.FormatUint(address, 16)
+		out = strings.NewReplacer(hex, "", strings.ToUpper(hex), "", strconv.FormatUint(address, 10), "").Replace(out)
+	}
+	return out
+}
 
 // scrubPublic removes what may legitimately appear, pointer addresses and the
 // public identity, so the byte patterns above only match secret material.
