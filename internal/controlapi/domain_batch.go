@@ -12,7 +12,7 @@ const DomainBatchPath = "/v1/domain/batch"
 const MaxDomainBatchOperations = 500
 
 func init() {
-	registerDomainRoutes(DomainRoute{Path: DomainBatchPath, Method: http.MethodPost, Mutating: true})
+	registerDomainRoutes(DomainRoute{Path: DomainBatchPath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed})
 }
 
 // DomainBatchOperation is one item operation of a batch: the method and path

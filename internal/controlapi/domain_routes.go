@@ -11,13 +11,13 @@ const (
 
 func init() {
 	registerDomainRoutes(
-		DomainRoute{Path: DomainRouteIntentsPath, Method: http.MethodGet},
-		DomainRoute{Path: DomainRouteIntentsPath, Method: http.MethodPut, Mutating: true},
-		DomainRoute{Path: DomainRouteIntentsPath, Method: http.MethodDelete, Mutating: true},
-		DomainRoute{Path: DomainRouteIntentStatePath, Method: http.MethodPatch, Mutating: true},
-		DomainRoute{Path: DomainRouteIntentExplainPath, Method: http.MethodPost},
-		DomainRoute{Path: DomainRouteIntentBindingPath, Method: http.MethodPut, Mutating: true},
-		DomainRoute{Path: DomainRouteIntentBindingPath, Method: http.MethodDelete, Mutating: true},
+		DomainRoute{Path: DomainRouteIntentsPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRouteIntentsPath, Method: http.MethodPut, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRouteIntentsPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRouteIntentStatePath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRouteIntentExplainPath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRouteIntentBindingPath, Method: http.MethodPut, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRouteIntentBindingPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 	)
 }
 

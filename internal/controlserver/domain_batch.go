@@ -31,6 +31,36 @@ var batchableDomainMutations = map[string]bool{
 	domainRouteKey(http.MethodDelete, controlapi.DomainConnectivityPath):    true,
 }
 
+func init() {
+	if err := checkBatchableExposure(); err != nil {
+		panic(err.Error())
+	}
+}
+
+// checkBatchableExposure keeps the batch inside the exposure rules (11
+// §13.2, §14.2): no batchable operation carries a secret or needs a recent
+// password, and the batch is remote only while every operation it may carry
+// is.
+func checkBatchableExposure() error {
+	batch, ok := controlapi.LookupDomainRoute(controlapi.DomainBatchPath, http.MethodPost)
+	if !ok {
+		return errors.New("controlserver: the batch route is not declared")
+	}
+	for key := range batchableDomainMutations {
+		method, path, _ := strings.Cut(key, " ")
+		route, ok := controlapi.LookupDomainRoute(path, method)
+		switch {
+		case !ok:
+			return fmt.Errorf("controlserver: batchable %s is not a domain route", key)
+		case route.Secret != controlapi.SecretNone || route.NeedsReauth(false):
+			return fmt.Errorf("controlserver: batchable %s carries a secret or needs a password", key)
+		case batch.RemoteCallable() && !route.RemoteCallable():
+			return fmt.Errorf("controlserver: the batch is remote but %s is not", key)
+		}
+	}
+	return nil
+}
+
 // batchMutation composes the batch's operations into one change. Each
 // operation is decoded by its own route and applied in order to the same
 // draft, so a later operation sees the earlier ones and any failure leaves

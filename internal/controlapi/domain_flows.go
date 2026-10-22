@@ -6,7 +6,7 @@ const DomainFlowsPath = "/v1/domain/flows"
 
 func init() {
 	registerDomainRoutes(
-		DomainRoute{Path: DomainFlowsPath, Method: http.MethodPost},
+		DomainRoute{Path: DomainFlowsPath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 	)
 }
 

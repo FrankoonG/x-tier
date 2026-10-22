@@ -12,15 +12,15 @@ const (
 
 func init() {
 	registerDomainRoutes(
-		DomainRoute{Path: DomainConnectivityPath, Method: http.MethodGet},
-		DomainRoute{Path: DomainConnectivityPath, Method: http.MethodPut, Mutating: true},
-		DomainRoute{Path: DomainConnectivityPath, Method: http.MethodDelete, Mutating: true},
-		DomainRoute{Path: DomainConnectivityInterfacesPath, Method: http.MethodGet},
-		DomainRoute{Path: DomainConnectivityProbePath, Method: http.MethodPost},
-		DomainRoute{Path: DomainConnectivityMappingStatusPath, Method: http.MethodPost},
-		DomainRoute{Path: DomainConnectivityMappingsPath, Method: http.MethodPost, Mutating: true},
-		DomainRoute{Path: DomainConnectivityMappingsPath, Method: http.MethodPatch, Mutating: true},
-		DomainRoute{Path: DomainConnectivityMappingsPath, Method: http.MethodDelete, Mutating: true},
+		DomainRoute{Path: DomainConnectivityPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityPath, Method: http.MethodPut, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityInterfacesPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityProbePath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityMappingStatusPath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityMappingsPath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityMappingsPath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConnectivityMappingsPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 	)
 }
 

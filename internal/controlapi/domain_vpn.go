@@ -11,12 +11,12 @@ const (
 
 func init() {
 	registerDomainRoutes(
-		DomainRoute{Path: DomainVPNPath, Method: http.MethodGet},
-		DomainRoute{Path: DomainVPNPath, Method: http.MethodPut, Mutating: true},
-		DomainRoute{Path: DomainVPNPath, Method: http.MethodDelete, Mutating: true},
-		DomainRoute{Path: DomainVPNStatePath, Method: http.MethodPatch, Mutating: true},
-		DomainRoute{Path: DomainVPNStatusPath, Method: http.MethodPost},
-		DomainRoute{Path: DomainVPNCapabilitiesPath, Method: http.MethodPost},
+		DomainRoute{Path: DomainVPNPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainVPNPath, Method: http.MethodPut, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainVPNPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainVPNStatePath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainVPNStatusPath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainVPNCapabilitiesPath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 	)
 }
 

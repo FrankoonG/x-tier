@@ -6,8 +6,8 @@ const DomainGeodataPath = "/v1/domain/geodata"
 
 func init() {
 	registerDomainRoutes(
-		DomainRoute{Path: DomainGeodataPath, Method: http.MethodGet},
-		DomainRoute{Path: DomainGeodataPath, Method: http.MethodDelete, Mutating: true},
+		DomainRoute{Path: DomainGeodataPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainGeodataPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 	)
 }
 

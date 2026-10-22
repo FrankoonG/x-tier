@@ -9,9 +9,9 @@ const (
 
 func init() {
 	registerDomainRoutes(
-		DomainRoute{Path: DomainDNSPath, Method: http.MethodGet},
-		DomainRoute{Path: DomainDNSPath, Method: http.MethodPut, Mutating: true},
-		DomainRoute{Path: DomainDNSResolvePath, Method: http.MethodPost},
+		DomainRoute{Path: DomainDNSPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainDNSPath, Method: http.MethodPut, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainDNSResolvePath, Method: http.MethodPost, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 	)
 }
 

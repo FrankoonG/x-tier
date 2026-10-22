@@ -2,7 +2,10 @@ package controlapi
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"time"
 )
 
 const (
@@ -22,28 +25,155 @@ const (
 // DomainRoute is the exact, closed route set shared by the authenticated
 // control server and the browser bridge. Mutating describes backend state, not
 // whether the HTTP method requires browser CSRF protection.
+//
+// Secret, Reauth and Remote are the exposure rules of 11 §13.2. Each must be
+// declared: their zero values are invalid and registration panics, so no
+// route reaches the bridge without a reviewed answer to all three. The bridge
+// and the control server enforce them; ValidateDomainRoute ties them together.
 type DomainRoute struct {
 	Path     string
 	Method   string
 	Mutating bool
+	Secret   SecretClass
+	Reauth   ReauthPolicy
+	Remote   RemotePolicy
 }
 
-var domainRoutes = []DomainRoute{
-	{Path: DomainLocalPath, Method: http.MethodGet},
-	{Path: DomainIdentityPath, Method: http.MethodGet},
-	{Path: DomainIdentityInitPath, Method: http.MethodPost, Mutating: true},
-	{Path: DomainIdentityPath, Method: http.MethodPatch, Mutating: true},
-	{Path: DomainSettingsPath, Method: http.MethodGet},
-	{Path: DomainSettingsPath, Method: http.MethodPatch, Mutating: true},
-	{Path: DomainInboundsPath, Method: http.MethodGet},
-	{Path: DomainInboundsPath, Method: http.MethodPut, Mutating: true},
-	{Path: DomainInboundsPath, Method: http.MethodPost, Mutating: true},
-	{Path: DomainInboundsPath, Method: http.MethodPatch, Mutating: true},
-	{Path: DomainInboundsPath, Method: http.MethodDelete, Mutating: true},
-	{Path: DomainInboundProtocolsPath, Method: http.MethodGet},
-	{Path: DomainInboundStatePath, Method: http.MethodPatch, Mutating: true},
-	{Path: DomainRuntimeReloadPath, Method: http.MethodPost, Mutating: true},
-	{Path: DomainConfigRestorePath, Method: http.MethodPost, Mutating: true},
+// SecretClass says whether a route's request or response body carries a node
+// secret: a realm key of any epoch or anything derived from one (a join
+// token, a forward grant, an inbound credential), the NodeSeed, a recipient
+// private key or a backup (11 §13.2). Operator-set user credentials are
+// configuration the full-control tier manages remotely (11 §14.2) and are not
+// classed here.
+type SecretClass uint8
+
+const (
+	secretUndeclared SecretClass = iota
+	// SecretNone: neither body carries a node secret.
+	SecretNone
+	// SecretRequest: the request body carries one (a join token).
+	SecretRequest
+	// SecretResponse: the response body carries one (an exported token).
+	SecretResponse
+)
+
+func (c SecretClass) String() string {
+	switch c {
+	case SecretNone:
+		return "none"
+	case SecretRequest:
+		return "request"
+	case SecretResponse:
+		return "response"
+	default:
+		return "undeclared"
+	}
+}
+
+// ReauthPolicy says whether the bridge requires the Web password to have been
+// entered again in this session within ReauthWindow.
+type ReauthPolicy uint8
+
+const (
+	reauthUndeclared ReauthPolicy = iota
+	ReauthNone
+	// ReauthRecentPassword: the session must have confirmed the password
+	// within ReauthWindow. A dry run of a SecretRequest route is exempt: it
+	// only previews and carries nothing out (11 §13.2, 16 §3.8).
+	ReauthRecentPassword
+)
+
+// RemotePolicy says whether a route may be called on another node through
+// remote full control (11 §14.2). The target node enforces it.
+type RemotePolicy uint8
+
+const (
+	remoteUndeclared RemotePolicy = iota
+	RemoteDenied
+	RemoteAllowed
+)
+
+// ReauthWindow is how recent a password confirmation must be (11 §13.2).
+const ReauthWindow = 5 * time.Minute
+
+// TargetNodeHeader names the node a remote full-control request is for
+// (14 WP2.10, P1). A route that is not RemoteAllowed always refuses it, and
+// until remote full control lands every route does.
+const TargetNodeHeader = "X-Xtier-Target-Node"
+
+// CarriesSecret reports a route whose request or response carries a node
+// secret. Such a route is never cached, batched or callable remotely, and
+// its response is never stored by a browser or proxy.
+func (r DomainRoute) CarriesSecret() bool {
+	return r.Secret == SecretRequest || r.Secret == SecretResponse
+}
+
+// NeedsReauth reports whether a call with the given dry_run flag needs a
+// recent password confirmation.
+func (r DomainRoute) NeedsReauth(dryRun bool) bool {
+	if r.Reauth != ReauthRecentPassword {
+		return false
+	}
+	return !(dryRun && r.Secret == SecretRequest)
+}
+
+// RemoteCallable reports whether remote full control may call the route.
+func (r DomainRoute) RemoteCallable() bool { return r.Remote == RemoteAllowed }
+
+// ErrDomainRouteInvalid reports a route declaration that breaks the exposure
+// rules.
+var ErrDomainRouteInvalid = errors.New("controlapi: invalid domain route declaration")
+
+// ValidateDomainRoute checks a declaration: all three exposure fields set,
+// and a route carrying a secret is a POST that needs a recent password and is
+// never callable remotely (11 §13.2, §14.2; a POST, so browsers and caches
+// never prefetch it). Only a non-GET route can ask for re-authentication,
+// since the bridge decides it from the request body.
+func ValidateDomainRoute(route DomainRoute) error {
+	switch {
+	case route.Path == "" || route.Method == "":
+		return fmt.Errorf("%w: path and method are required", ErrDomainRouteInvalid)
+	case route.Secret == secretUndeclared || route.Secret > SecretResponse:
+		return fmt.Errorf("%w: %s %s does not declare Secret", ErrDomainRouteInvalid, route.Method, route.Path)
+	case route.Reauth == reauthUndeclared || route.Reauth > ReauthRecentPassword:
+		return fmt.Errorf("%w: %s %s does not declare Reauth", ErrDomainRouteInvalid, route.Method, route.Path)
+	case route.Remote == remoteUndeclared || route.Remote > RemoteAllowed:
+		return fmt.Errorf("%w: %s %s does not declare Remote", ErrDomainRouteInvalid, route.Method, route.Path)
+	case route.CarriesSecret() && route.Method != http.MethodPost:
+		return fmt.Errorf("%w: %s %s carries a secret and is not a POST", ErrDomainRouteInvalid, route.Method, route.Path)
+	case route.CarriesSecret() && route.Reauth != ReauthRecentPassword:
+		return fmt.Errorf("%w: %s %s carries a secret without re-authentication", ErrDomainRouteInvalid, route.Method, route.Path)
+	case route.CarriesSecret() && route.Remote != RemoteDenied:
+		return fmt.Errorf("%w: %s %s carries a secret and is callable remotely", ErrDomainRouteInvalid, route.Method, route.Path)
+	case route.Reauth == ReauthRecentPassword && route.Method == http.MethodGet:
+		return fmt.Errorf("%w: %s %s asks for re-authentication on a GET", ErrDomainRouteInvalid, route.Method, route.Path)
+	}
+	return nil
+}
+
+var domainRoutes []DomainRoute
+
+func init() {
+	// Identity (and the seed behind it) and a restore of the last good
+	// configuration stay local: remote full control never reaches them
+	// (11 §14.2). Status reads, settings, inbounds and reload are remote.
+	registerDomainRoutes(
+		DomainRoute{Path: DomainLocalPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainIdentityPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
+		DomainRoute{Path: DomainIdentityInitPath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
+		DomainRoute{Path: DomainIdentityPath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
+		DomainRoute{Path: DomainSettingsPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainSettingsPath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainInboundsPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainInboundsPath, Method: http.MethodPut, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainInboundsPath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainInboundsPath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainInboundsPath, Method: http.MethodDelete, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainInboundProtocolsPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainInboundStatePath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainRuntimeReloadPath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainConfigRestorePath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
+	)
 }
 
 func DomainRoutes() []DomainRoute {
