@@ -25,7 +25,7 @@ func bearerLane(name string, server *Runtime) *CarrierBinding {
 }
 
 func TestCarrierGroupsOverBearerLanesPreservePayload(t *testing.T) {
-	for _, strategy := range []string{"selector", "race", "bond", "peak"} {
+	for _, strategy := range []string{"selector", "race", "bond"} {
 		t.Run(strategy, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -37,8 +37,6 @@ func TestCarrierGroupsOverBearerLanesPreservePayload(t *testing.T) {
 				t.Fatal(err)
 			}
 			group := &CarrierBinding{Strategy: strategy, Children: []*CarrierBinding{bearerLane("primary", target), bearerLane("secondary", target)}}
-			// A peak group without peak targets compiles to a selector, as
-			// in Rendr v1; peak targets fail closed.
 			conn, err := origin.DialWithCarrier(ctx, "bearer-group", destinationFromAddr(t, echo.Addr().String()), group)
 			if err != nil {
 				t.Fatal(err)

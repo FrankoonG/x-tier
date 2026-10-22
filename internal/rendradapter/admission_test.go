@@ -108,11 +108,6 @@ func TestAdmissionConsumesEachCarrierClaimOnce(t *testing.T) {
 func TestUnsupportedGroupShapesFailClosed(t *testing.T) {
 	runtime := newTestRuntime(t)
 	for name, build := range map[string]func(dial func(context.Context) (net.Conn, error), release func() error) *CarrierBinding{
-		"peak-targets": func(dial func(context.Context) (net.Conn, error), release func() error) *CarrierBinding {
-			return &CarrierBinding{Strategy: "peak", PeakTargets: []string{"b"}, Release: release, Children: []*CarrierBinding{
-				{Name: "a", Dial: dial}, {Name: "b", Dial: dial},
-			}}
-		},
 		"nested": func(dial func(context.Context) (net.Conn, error), release func() error) *CarrierBinding {
 			return &CarrierBinding{Strategy: "selector", Release: release, Children: []*CarrierBinding{
 				{Name: "a", Dial: dial},

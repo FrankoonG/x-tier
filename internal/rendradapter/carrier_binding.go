@@ -24,10 +24,9 @@ type CarrierBinding struct {
 	// the session's is refused (instance_mismatch). Rendr v2 schedules one
 	// flat set of carriers per session, so a group may only contain leaves
 	// (see cloneCarrierGroup).
-	Name        string
-	Strategy    string
-	Children    []*CarrierBinding
-	PeakTargets []string
+	Name     string
+	Strategy string
+	Children []*CarrierBinding
 }
 
 var (

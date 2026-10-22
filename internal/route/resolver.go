@@ -4,8 +4,6 @@ import (
 	"strings"
 )
 
-const leafTransport = "xtier-chain"
-
 func ResolveIntent(t Topology, intent RouteIntent) ([]ResolvedPath, error) {
 	if t.Local == "" {
 		return nil, errf("topology.local_missing", "", "local node id is required")
@@ -69,11 +67,8 @@ func ResolvePath(t Topology, expr string, endpoint EndpointKind) (ResolvedPath, 
 			}
 			return ResolvedPath{}, errf("path.node_disabled", expr, "node %s is disabled: %s", to, reason)
 		}
-		edge, ok := t.DialEdge(from, to)
+		edge, ok := t.Edge(from, to)
 		if !ok {
-			if exact, exactOK := t.Edge(from, to); exactOK && !exact.Direction.CanDialOutbound() {
-				return ResolvedPath{}, errf("path.edge_not_outbound", expr, "edge %s -> %s is %s, not outbound", from, to, exact.Direction)
-			}
 			return ResolvedPath{}, errf("path.edge_missing", expr, "edge %s -> %s is not known", from, to)
 		}
 		if !edge.Enabled {
@@ -82,12 +77,6 @@ func ResolvePath(t Topology, expr string, endpoint EndpointKind) (ResolvedPath, 
 				reason = "edge is disabled"
 			}
 			return ResolvedPath{}, errf("path.edge_disabled", expr, "edge %s -> %s is disabled: %s", from, to, reason)
-		}
-		if !edge.Direction.CanDialOutbound() {
-			return ResolvedPath{}, errf("path.edge_not_outbound", expr, "edge %s -> %s is %s, not outbound", from, to, edge.Direction)
-		}
-		if i < len(hops)-2 && !edge.NestedEnabled {
-			return ResolvedPath{}, errf("path.nested_disabled", expr, "edge %s -> %s does not allow nested expansion", from, to)
 		}
 		edges = append(edges, edge)
 	}
@@ -103,10 +92,6 @@ func ResolvePath(t Topology, expr string, endpoint EndpointKind) (ResolvedPath, 
 		}
 	}
 
-	carrier := CarrierDirect
-	if len(hops) > 2 {
-		carrier = CarrierRelayChain
-	}
 	return ResolvedPath{
 		ID:                         PathID(expr),
 		Expression:                 expr,
@@ -114,12 +99,8 @@ func ResolvePath(t Topology, expr string, endpoint EndpointKind) (ResolvedPath, 
 		FinalPeer:                  final,
 		RendrTerminal:              final,
 		ExpectedTerminalInstanceID: finalNode.InstanceID,
-		CarrierKind:                carrier,
-		CarrierEntry:               hops[1],
 		EndpointKind:               endpoint,
 		SessionKind:                sessionKind,
-		LeafTransport:              leafTransport,
-		Dialable:                   true,
 		Edges:                      edges,
 	}, nil
 }
