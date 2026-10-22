@@ -104,6 +104,7 @@ type Daemon struct {
 	server        *controlserver.Server
 	web           *webbridge.Server
 	plane         runtimePlane
+	realm         realmState
 	lease         *instanceLease
 	stateStore    *statestore.Store
 	reconcileDone chan struct{}
@@ -331,6 +332,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 		d.serverMu.Unlock()
 	}
 	d.refreshOperationalStateFrom(cfg.Revision, configuredDigest, runtimePlane.Status())
+	d.ensureRealmRuntime(cfg)
 	_ = d.startVPN(daemonCtx, cfg)
 	_ = d.startForward(daemonCtx, cfg)
 	go d.reconcileLoop(cfg.Revision)
@@ -523,7 +525,15 @@ func (d *Daemon) Reload(ctx context.Context, expectedRevision int64, dryRun bool
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), nil
 	}
 	before := d.plane.Status()
-	if appliedRuntimeHealthy(before, cfg.Revision, configuredDigest) {
+	if appliedRuntimeHealthy(before, cfg.Revision, configuredDigest) && d.realmPending() {
+		// Only the realm generation moved (12 §12.2).
+		if err := d.applyPlane(applyCtx, cfg); err != nil {
+			d.recordReconcileFailure(cfg.Revision, time.Now())
+			return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.reload_apply", err)
+		}
+		before = d.plane.Status()
+	}
+	if appliedRuntimeHealthy(before, cfg.Revision, configuredDigest) && !d.realmPending() {
 		d.clearConfigReadFailureAfterRuntimeRecovery()
 		d.clearStartupRollback()
 		d.clearReconcileFailure()
@@ -545,7 +555,7 @@ func (d *Daemon) Reload(ctx context.Context, expectedRevision int64, dryRun bool
 	if err := d.stopVPN(applyCtx); err != nil {
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
 	}
-	if err := d.plane.Apply(applyCtx, cfg); err != nil {
+	if err := d.applyPlane(applyCtx, cfg); err != nil {
 		d.setOperationalState(true)
 		d.recordReconcileFailure(cfg.Revision, time.Now())
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.reload_apply", err)
@@ -704,6 +714,8 @@ func (d *Daemon) finish(err error) {
 			shutdownDeadline = time.Now().Add(shutdownLimit)
 		}
 	}
+	// The realm channel stops before the plane that serves it.
+	err = errors.Join(err, d.stopRealmRuntime())
 	if d.plane != nil {
 		cleanupVPN, cancelVPN := context.WithDeadline(context.Background(), shutdownDeadline)
 		vpnErr := errors.Join(d.stopForward(cleanupVPN), d.stopVPN(cleanupVPN))
@@ -995,7 +1007,11 @@ func (d *Daemon) reconcileLoop(initialRevision int64) {
 		cleanupPending := xrayCleanupPending(status.Xray)
 		rendrHealthy := status.Rendr.State == "running"
 		listenersHealthy := runtimeListenersHealthy(status.Listeners)
-		if appliedConfigurationMatches(status, cfg.Revision, configuredDigest) && status.LastError == "" && !cleanupPending && rendrHealthy && listenersHealthy {
+		d.ensureRealmRuntime(cfg)
+		// A new realm generation (keys, epochs) is applied like a new
+		// config revision (12 §12.2).
+		realmPending := d.realmPending()
+		if appliedConfigurationMatches(status, cfg.Revision, configuredDigest) && status.LastError == "" && !cleanupPending && rendrHealthy && listenersHealthy && !realmPending {
 			d.clearConfigReadFailureAfterRuntimeRecovery()
 			d.clearStartupRollback()
 			d.clearReconcileFailure()
@@ -1025,6 +1041,18 @@ func (d *Daemon) reconcileLoop(initialRevision int64) {
 		}
 		needsApply := !appliedConfigurationMatches(status, cfg.Revision, configuredDigest) ||
 			status.LastError != "" || cleanupPending || !rendrHealthy || !listenersHealthy
+		if !needsApply && realmPending {
+			// Only the realm generation moved: recompile node accounts and
+			// routes without restarting VPN services or port forwards.
+			applyCtx, cancel := context.WithTimeout(d.ctx, 15*time.Second)
+			err := d.applyPlane(applyCtx, cfg)
+			cancel()
+			if err != nil && d.ctx.Err() == nil {
+				d.recordReconcileFailure(cfg.Revision, time.Now())
+			}
+			d.applyPersistMu.Unlock()
+			continue
+		}
 		if !needsApply {
 			d.applyPersistMu.Unlock()
 			continue
@@ -1036,7 +1064,7 @@ func (d *Daemon) reconcileLoop(initialRevision int64) {
 			err = errors.Join(d.stopForward(applyCtx), d.stopVPN(applyCtx))
 		}
 		if err == nil {
-			err = d.plane.Apply(applyCtx, cfg)
+			err = d.applyPlane(applyCtx, cfg)
 		}
 		if err == nil {
 			err = errors.Join(d.startForward(applyCtx, cfg), d.startVPN(applyCtx, cfg))
