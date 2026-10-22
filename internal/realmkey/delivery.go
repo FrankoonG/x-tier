@@ -16,8 +16,7 @@ const RecipientPublicKeySize = 32
 // deliveries addressed to this node and is never stored on its own.
 type RecipientKey struct {
 	public RecipientPublicKey
-	value  [32]byte
-	valid  bool
+	ikm    *secret
 }
 
 // DeriveRecipientKey derives the recipient key pair from the node seed.

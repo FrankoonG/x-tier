@@ -74,8 +74,11 @@ type RealityPin struct {
 // TokenText is the encoded token text. It is as secret as the key it carries:
 // it never enters logs, URLs, local storage or table preferences.
 type TokenText struct {
-	text []byte
+	text *secretText
 }
+
+// secretText keeps the token bytes two pointers deep, like secret.
+type secretText struct{ b *[]byte }
 
 // Bytes returns a copy of the text for the reviewed exits: the CLI's stdout
 // or 0600 exclusive file, and the token API response.
