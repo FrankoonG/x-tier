@@ -253,27 +253,3 @@ func ValidateJSONObject(block json.RawMessage) error {
 	}
 	return nil
 }
-
-// Frozen v1 nested shape: future inbound fields must never enter historical
-// migration through the current struct's JSON tags.
-type inboundConfigV1 struct {
-	Kind          string `json:"kind"`
-	Purpose       string `json:"purpose,omitempty"`
-	Listen        string `json:"listen"`
-	Enabled       bool   `json:"enabled"`
-	XrayProfileID string `json:"xray_profile_id,omitempty"`
-	CertificateID string `json:"certificate_id,omitempty"`
-	ExitPeer      string `json:"exit_peer,omitempty"`
-	DisabledCause string `json:"disabled_cause,omitempty"`
-}
-
-func migrateV1Inbounds(legacy []inboundConfigV1) []InboundConfig {
-	if legacy == nil {
-		return nil
-	}
-	result := make([]InboundConfig, len(legacy))
-	for i, in := range legacy {
-		result[i] = InboundConfig{Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, XrayProfileID: in.XrayProfileID, CertificateID: in.CertificateID, ExitPeer: in.ExitPeer, DisabledCause: in.DisabledCause}
-	}
-	return result
-}

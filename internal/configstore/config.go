@@ -184,19 +184,6 @@ type EgressPortRange struct {
 	To   uint16 `json:"to"`
 }
 
-// configV1 is deliberately frozen. Keeping a separate wire shape makes an
-// explicit v1 migration reject fields that did not exist in that schema.
-type configV1 struct {
-	SchemaVersion int                       `json:"schema_version"`
-	Revision      int64                     `json:"revision"`
-	Node          NodeConfig                `json:"node"`
-	System        settings.Config           `json:"system"`
-	NodeInbound   []inboundConfigV1         `json:"node_inbound,omitempty"`
-	Peers         []PeerConfig              `json:"peers,omitempty"`
-	XrayProfiles  map[string]XrayProfile    `json:"xray_profiles,omitempty"`
-	PeerTrust     map[string]PeerTrustGrant `json:"peer_trust,omitempty"`
-}
-
 // UpdateResult identifies the committed revision transition of one CAS update.
 type UpdateResult struct {
 	BeforeRevision int64
@@ -430,17 +417,9 @@ func decodeMigratableConfig(payload []byte, schemaVersion int, versioned bool) (
 }
 
 func decodeConfigV1(payload []byte) (Config, error) {
-	if err := preflightConfigJSON(payload); err != nil {
-		return Config{}, err
-	}
 	var legacy configV1
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&legacy); err != nil {
-		return Config{}, markContentError(err)
-	}
-	if err := ensureJSONEOF(decoder); err != nil {
-		return Config{}, markContentError(err)
+	if err := decodeFrozen(payload, &legacy); err != nil {
+		return Config{}, err
 	}
 	if legacy.SchemaVersion != 1 {
 		return Config{}, markContentError(configErrorf(
@@ -448,20 +427,21 @@ func decodeConfigV1(payload []byte) (Config, error) {
 			legacy.SchemaVersion, CurrentSchemaVersion,
 		))
 	}
-	cfg := Config{
-		SchemaVersion:    CurrentSchemaVersion,
-		Revision:         legacy.Revision,
-		Node:             legacy.Node,
-		System:           legacy.System,
-		NodeInbound:      migrateV1Inbounds(legacy.NodeInbound),
-		Peers:            legacy.Peers,
-		XrayProfiles:     legacy.XrayProfiles,
-		PeerTrust:        legacy.PeerTrust,
-		NodeEgressGrants: map[string]NodeEgressGrant{},
-	}
-	normalize(&cfg)
-	if err := validateLoadableConfig(cfg); err != nil {
+	return currentFromV2(migrateV1ToV2(legacy))
+}
+
+// currentFromV2 converts the frozen v2 shape into the live configuration.
+// While the live schema is still 2 the shapes agree field for field.
+func currentFromV2(legacy configV2) (Config, error) {
+	legacy.SchemaVersion = CurrentSchemaVersion
+	raw, err := json.Marshal(legacy)
+	if err != nil {
 		return Config{}, markContentError(err)
+	}
+	defer clear(raw)
+	cfg, err := decodeRepairableConfig(raw)
+	if err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }

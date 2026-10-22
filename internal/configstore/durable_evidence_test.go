@@ -459,13 +459,11 @@ func TestCurrentConfigWithoutHistoricalQuarantinesStillRequiresMissingLedgerReco
 }
 
 func TestLegacyConfigCannotRecreateMissingCredentialLedger(t *testing.T) {
-	legacy := configV1{
-		SchemaVersion: 1,
-		Revision:      7,
-		Node:          DefaultConfig().Node,
-		System:        DefaultConfig().System,
-		XrayProfiles:  map[string]XrayProfile{},
-		PeerTrust:     map[string]PeerTrustGrant{},
+	legacy := map[string]any{
+		"schema_version": 1,
+		"revision":       7,
+		"node":           DefaultConfig().Node,
+		"system":         DefaultConfig().System,
 	}
 	payload, err := json.Marshal(legacy)
 	if err != nil {

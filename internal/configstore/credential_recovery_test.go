@@ -646,19 +646,29 @@ func credentialRecoveryRecord(t *testing.T, credential string, nodeIDs ...string
 
 func encodeCredentialRecoveryV1(t *testing.T, cfg Config) []byte {
 	t.Helper()
-	legacyInbounds := make([]inboundConfigV1, len(cfg.NodeInbound))
-	for index, in := range cfg.NodeInbound {
-		legacyInbounds[index] = inboundConfigV1{Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, XrayProfileID: in.XrayProfileID, CertificateID: in.CertificateID, ExitPeer: in.ExitPeer, DisabledCause: in.DisabledCause}
+	type legacyInbound struct {
+		Kind          string `json:"kind"`
+		Purpose       string `json:"purpose,omitempty"`
+		Listen        string `json:"listen"`
+		Enabled       bool   `json:"enabled"`
+		XrayProfileID string `json:"xray_profile_id,omitempty"`
+		CertificateID string `json:"certificate_id,omitempty"`
+		ExitPeer      string `json:"exit_peer,omitempty"`
+		DisabledCause string `json:"disabled_cause,omitempty"`
 	}
-	payload, err := json.Marshal(configV1{
-		SchemaVersion: 1,
-		Revision:      cfg.Revision,
-		Node:          cfg.Node,
-		System:        cfg.System,
-		NodeInbound:   legacyInbounds,
-		Peers:         cfg.Peers,
-		XrayProfiles:  cfg.XrayProfiles,
-		PeerTrust:     cfg.PeerTrust,
+	legacyInbounds := make([]legacyInbound, len(cfg.NodeInbound))
+	for index, in := range cfg.NodeInbound {
+		legacyInbounds[index] = legacyInbound{Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, XrayProfileID: in.XrayProfileID, CertificateID: in.CertificateID, ExitPeer: in.ExitPeer, DisabledCause: in.DisabledCause}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"schema_version": 1,
+		"revision":       cfg.Revision,
+		"node":           cfg.Node,
+		"system":         cfg.System,
+		"node_inbound":   legacyInbounds,
+		"peers":          cfg.Peers,
+		"xray_profiles":  cfg.XrayProfiles,
+		"peer_trust":     cfg.PeerTrust,
 	})
 	if err != nil {
 		t.Fatal(err)
