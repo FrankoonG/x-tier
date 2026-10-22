@@ -5,13 +5,13 @@ import {
   Switch, Tag, Timestamp, Tooltip,
 } from '@stratum/ui';
 import type { DataTableColumn, TableColumn } from '@stratum/ui';
-import { batchMutation } from '../api/control';
 import { getUserRuntime, getUsers, userMutations, type PublicUser, type UserRuntimeResponse, type UserSession, type UsersResponse } from '../api/users';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
 import { UserDetail, UserStatus, type DetailTab } from './users/UserDetail';
 import { useNavigate, useScreenView } from '../shell/view';
 import { useTablePrefs } from '../state/useTablePrefs';
@@ -144,28 +144,15 @@ export function Users() {
   const checkedUsers = (users ?? []).filter((user) => checked.has(user.id));
   const bulkTargets = (kind: Bulk) => kind === 'enable' ? checkedUsers.filter((user) => !user.enabled)
     : kind === 'disable' ? checkedUsers.filter((user) => user.enabled) : checkedUsers;
-  const reviewBulk = (kind: Bulk) => {
-    const targets = bulkTargets(kind);
-    const [only] = targets;
-    if (!only || !read.data) return;
-    // One user reads exactly as the row's own action.
-    if (targets.length === 1) {
-      if (kind === 'delete') reviewRemove(only);
-      else if (kind === 'reset') reviewReset(only);
-      else reviewState(only, kind === 'enable');
-      return;
-    }
-    const names = targets.map(label);
-    const help: Record<Bulk, MessageKey> = { enable: 'users.enableHelp', disable: 'users.disableHelp', reset: 'users.resetHelp', delete: 'users.deleteHelp' };
-    review({
-      operation: batchMutation(targets.map((user) => kind === 'delete' ? userMutations.remove(user.id)
-        : kind === 'reset' ? userMutations.resetTraffic(user.id) : userMutations.state(user.id, kind === 'enable'))),
-      expectedRevision: read.data.revision, destructive: kind === 'delete', items: names,
-      title: t(`users.bulk.${kind}`, { count: targets.length }),
-      confirmLabel: t(kind === 'enable' ? 'users.enable' : kind === 'disable' ? 'users.disable' : kind === 'reset' ? 'users.reset' : 'users.delete'),
-      description: <>{t(help[kind])} {t('users.bulk.items', { names: names.join(t('users.bulk.separator')) })}</>,
-    });
-  };
+  const bulk = (kind: Bulk) => reviewBulk({
+    targets: bulkTargets(kind), label, expectedRevision: read.data?.revision, destructive: kind === 'delete',
+    operation: (user) => kind === 'delete' ? userMutations.remove(user.id)
+      : kind === 'reset' ? userMutations.resetTraffic(user.id) : userMutations.state(user.id, kind === 'enable'),
+    single: (user) => kind === 'delete' ? reviewRemove(user) : kind === 'reset' ? reviewReset(user) : reviewState(user, kind === 'enable'),
+    title: (count) => t(`users.bulk.${kind}`, { count }),
+    confirmLabel: t(kind === 'enable' ? 'users.enable' : kind === 'disable' ? 'users.disable' : kind === 'reset' ? 'users.reset' : 'users.delete'),
+    help: t(kind === 'enable' ? 'users.enableHelp' : kind === 'disable' ? 'users.disableHelp' : kind === 'reset' ? 'users.resetHelp' : 'users.deleteHelp'),
+  }, review, t);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -325,10 +312,10 @@ export function Users() {
           meta={countBadge(users ? total : null, 'users.count.one', 'users.count.other')}
           actions={<>
             <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
-              <Button size="sm" disabled={!current || !bulkTargets('enable').length} onClick={() => reviewBulk('enable')}>{t('users.enable')}</Button>
-              <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => reviewBulk('disable')}>{t('users.disable')}</Button>
-              <Button size="sm" disabled={!current} onClick={() => reviewBulk('reset')}>{t('users.reset')}</Button>
-              <Button size="sm" variant="danger-subtle" disabled={!current} onClick={() => reviewBulk('delete')}>{t('users.delete')}</Button>
+              <Button size="sm" disabled={!current || !bulkTargets('enable').length} onClick={() => bulk('enable')}>{t('users.enable')}</Button>
+              <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => bulk('disable')}>{t('users.disable')}</Button>
+              <Button size="sm" disabled={!current} onClick={() => bulk('reset')}>{t('users.reset')}</Button>
+              <Button size="sm" variant="danger-subtle" disabled={!current} onClick={() => bulk('delete')}>{t('users.delete')}</Button>
             </SelectionActions>
             <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>
           </>} />}>
