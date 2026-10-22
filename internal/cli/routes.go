@@ -31,9 +31,6 @@ func localRoute(g globals, args []string, out io.Writer) error {
 		return invalid()
 	}
 	action := args[0]
-	if action == "manifest" {
-		return localRouteManifest(g, args[1:], out)
-	}
 	if action == "list" || action == "show" || action == "explain" {
 		if action == "list" && len(args) != 1 || action != "list" && len(args) != 2 {
 			return invalid()
