@@ -21,15 +21,10 @@
  *
  * LAYOUT
  * ------
- * The card follows the framework's own table composition: `padding="none"` on
- * the card, an explicitly padded header, a filter row that is its own band, and
- * a `padding="none"` body so the table's cell padding is the only inset. The
- * previous version omitted the header padding, which is what put every cell one
- * pixel from the card border.
- *
- * The card also `fill`s, so the screen is one card from the banner to the
- * bottom of the window and the table scrolls inside it. A short address book
- * used to stop halfway down and leave the rest of the page bare.
+ * The list page model: one page header carrying the count, the actions on
+ * checked rows and Add; directly beneath, a DataTable framed by itself, with
+ * search and the dial/status facets in its toolbar. The badge glossary sits
+ * folded under the table it explains.
  * ======================================================================== */
 import { Fragment, useMemo, useState } from 'react';
 import {
@@ -38,14 +33,12 @@ import {
   Badge,
   Banner,
   Button,
-  Card,
-  CardBody,
-  CardFooter,
-  CardHeader,
   Code,
+  DataTable,
   Disclosure,
   Drawer,
   EmptyState,
+  FacetMenu,
   IconArrowBoth,
   IconArrowLeft,
   IconArrowRight,
@@ -60,14 +53,13 @@ import {
   PageHeader,
   Screen,
   SearchInput,
-  SegmentedControl,
+  SelectionActions,
   Separator,
   Switch,
-  Table,
   Tag,
   Tooltip,
 } from '@stratum/ui';
-import type { BadgeVariant, TableColumn } from '@stratum/ui';
+import type { BadgeVariant, DataTableColumn } from '@stratum/ui';
 import type {
   Direction,
   MutationResponse,
@@ -78,10 +70,12 @@ import type {
 } from '../api/types';
 import { getNodeEgressGrants, getPeers, getXrayProfiles, mutations } from '../api/control';
 import { useDomainRead } from '../state/useDomainRead';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { useControl } from '../state/store';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
 import { Absent } from '../components/Absent';
 import { PeerForm, type PeerDraft } from './peers/PeerForm';
 import { PeerDetail } from './peers/PeerDetail';
@@ -122,8 +116,6 @@ const TRANSIT = {
   permitted: 'peers.transit.permittedMeaning',
   endpoint: 'peers.transit.endpointMeaning',
 } as const satisfies Record<string, MessageKey>;
-
-type DirectionFilter = 'all' | Direction;
 
 /**
  * A GLOSSARY, WHICH IS NOT A STATE MATRIX
@@ -269,7 +261,11 @@ export function Peers() {
   const { t } = useT();
 
   const [query, setQuery] = useState('');
-  const [direction, setDirection] = useState<DirectionFilter>('all');
+  const [directionFacets, setDirectionFacets] = useState<Set<Direction>>(new Set());
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled'>>(new Set());
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const prefs = useTablePrefs('peers');
   const [detail, setDetail] = useState<PeerConfig | null>(null);
   const [editing, setEditing] = useState<PeerConfig | 'new' | null>(null);
   const [editingDraft, setEditingDraft] = useState<PeerDraft | null>(null);
@@ -318,7 +314,8 @@ export function Peers() {
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return peers.filter((p) => {
-      if (direction !== 'all' && p.direction !== direction) return false;
+      if (directionFacets.size && !directionFacets.has(p.direction)) return false;
+      if (statusFacets.size && !statusFacets.has(p.enabled ? 'enabled' : 'disabled')) return false;
       if (!q) return true;
       // Exactly the fields an operator types from memory. `node_id` is included
       // because it is what a path expression resolves — the value they will be
@@ -327,15 +324,100 @@ export function Peers() {
         .filter(Boolean)
         .some((v) => v!.toLowerCase().includes(q));
     });
-  }, [peers, query, direction]);
+  }, [peers, query, directionFacets, statusFacets]);
 
-  const filtered = query.trim() !== '' || direction !== 'all';
+  const filtered = query.trim() !== '' || directionFacets.size > 0 || statusFacets.size > 0;
+  const clearFilters = () => {
+    setQuery('');
+    setDirectionFacets(new Set());
+    setStatusFacets(new Set());
+  };
 
-  const columns: TableColumn<PeerConfig>[] = [
+  const reviewState = (p: PeerConfig, next: boolean) => {
+    if (peerRevision === null) return;
+    mutation.open({
+      operation: mutations.peerState(
+        p.name,
+        next,
+        next ? '' : 'disabled from the panel',
+      ),
+      expectedRevision: peerRevision,
+      title: t(next ? 'peers.enableNamed' : 'peers.disableNamed', { name: p.name }),
+      description: next ? t('peers.enableHelp') : t('peers.disableHelp'),
+      confirmLabel: next ? t('peers.enable') : t('peers.disable'),
+      destructive: !next,
+      summarise: (payload) => {
+        const peer = resultPeer(payload);
+        return (
+          <ChangeSummary
+            rows={[
+              {
+                label: t('peers.col.enabled'),
+                from: p.enabled ? t('peers.yes') : t('peers.no'),
+                to: (peer ? peer.enabled : next) ? t('peers.yes') : t('peers.no'),
+              },
+              ...(peer && !peer.enabled && peer.disabled_cause
+                ? [{ label: t('peers.recordedCause'), from: p.disabled_cause || null, to: peer.disabled_cause }]
+                : []),
+            ]}
+            note={
+              next ? t('peers.enableNote') : t('peers.disableNote')
+            }
+          />
+        );
+      },
+    });
+  };
+  const reviewRemove = (p: PeerConfig) => {
+    if (peerRevision === null) return;
+    mutation.open({
+      operation: mutations.peerRemove(p.name),
+      expectedRevision: peerRevision,
+      title: t('peers.removeNamed', { name: p.name }),
+      description: t('peers.removeHelp'),
+      confirmLabel: t('peers.remove'),
+      destructive: true,
+      summarise: () => (
+        <ChangeSummary
+          rows={[
+            { label: t('peers.col.peer'), from: p.name, to: null },
+            { label: t('peers.col.nodeId'), from: p.node_id, to: null },
+          ]}
+          note={t(grantFor(p) ? 'peers.removeNoteGranted' : 'peers.removeNote', { nodeId: p.node_id })}
+        />
+      ),
+    });
+  };
+
+  type Bulk = 'enable' | 'disable' | 'remove';
+  const checkedPeers = peers.filter((p) => checked.has(p.name));
+  const bulkTargets = (kind: Bulk) => kind === 'enable' ? checkedPeers.filter((p) => !p.enabled)
+    : kind === 'disable' ? checkedPeers.filter((p) => p.enabled) : checkedPeers;
+  const bulk = (kind: Bulk) => {
+    if (peerRevision === null) return;
+    reviewBulk({
+      targets: bulkTargets(kind),
+      label: (p) => p.name,
+      expectedRevision: peerRevision,
+      // As the row's own action: disabling a peer reads as destructive too.
+      destructive: kind !== 'enable',
+      operation: (p) => kind === 'remove'
+        ? mutations.peerRemove(p.name)
+        : mutations.peerState(p.name, kind === 'enable', kind === 'enable' ? '' : 'disabled from the panel'),
+      single: (p) => kind === 'remove' ? reviewRemove(p) : reviewState(p, kind === 'enable'),
+      title: (count) => t(`peers.bulk.${kind}`, { count }),
+      confirmLabel: t(kind === 'enable' ? 'peers.enable' : kind === 'disable' ? 'peers.disable' : 'peers.remove'),
+      help: t(kind === 'enable' ? 'peers.enableHelp' : kind === 'disable' ? 'peers.disableHelp' : 'peers.removeHelp'),
+    }, mutation.open, t);
+  };
+
+  const columns: DataTableColumn<PeerConfig>[] = [
     {
       key: 'name',
       header: t('peers.col.peer'),
       width: 190,
+      value: (p) => p.name,
+      hideable: false,
       cell: (p) => (
         <div style={{ display: 'grid', gap: '1px', minWidth: 0 }}>
           <span style={{ fontWeight: 500 }}>{p.name}</span>
@@ -359,6 +441,7 @@ export function Peers() {
       key: 'node_id',
       header: t('peers.col.nodeId'),
       width: 170,
+      value: (p) => p.node_id,
       /* A v2 node ID is canonical (`xtier-v2-ed25519-` + base32 of the key
        * fingerprint), so it gets the same truncation as the local ID and a copy
        * button; the full value would wrap the row onto four lines. Legacy
@@ -374,6 +457,7 @@ export function Peers() {
       key: 'direction',
       header: t('peers.col.mayDial'),
       width: 160,
+      value: (p) => t(DIRECTION[p.direction].label),
       cell: (p) => {
         const d = DIRECTION[p.direction];
         return (
@@ -393,12 +477,14 @@ export function Peers() {
       key: 'addr',
       header: t('peers.col.address'),
       width: 160,
+      value: (p) => p.addr ?? null,
       cell: (p) => (p.addr ? <Code variant="plain">{p.addr}</Code> : <Absent>{t('peers.notSet')}</Absent>),
     },
     {
       key: 'transit',
       header: t('peers.col.transit'),
       width: 130,
+      value: (p) => p.nested_enabled,
       cell: (p) =>
         p.nested_enabled ? (
           <Tooltip
@@ -426,6 +512,7 @@ export function Peers() {
       key: 'profile',
       header: t('peers.col.profile'),
       width: 120,
+      value: (p) => p.xray_profile_id || null,
       /* `not set`, not a bare dash. A peer with no profile is a peer nobody
        * named one for — a fact about the configuration — and the glyph alone
        * reads as the unobserved marker used everywhere else in this panel for
@@ -458,6 +545,8 @@ export function Peers() {
       key: 'enabled',
       header: t('peers.col.enabled'),
       width: 140,
+      value: (p) => p.enabled,
+      hideable: false,
       /* A Switch, because this is a decision an operator makes — not a reading
        * the system took. The cause sits underneath because "why" is the first
        * question anyone asks about a disabled peer. */
@@ -467,41 +556,7 @@ export function Peers() {
             size="sm"
             checked={p.enabled}
             disabled={peerRevision === null}
-            onCheckedChange={(next) => {
-              if (peerRevision === null) return;
-              mutation.open({
-                operation: mutations.peerState(
-                  p.name,
-                  next,
-                  next ? '' : 'disabled from the panel',
-                ),
-                expectedRevision: peerRevision,
-                title: t(next ? 'peers.enableNamed' : 'peers.disableNamed', { name: p.name }),
-                description: next ? t('peers.enableHelp') : t('peers.disableHelp'),
-                confirmLabel: next ? t('peers.enable') : t('peers.disable'),
-                destructive: !next,
-                summarise: (payload) => {
-                  const peer = resultPeer(payload);
-                  return (
-                    <ChangeSummary
-                      rows={[
-                        {
-                          label: t('peers.col.enabled'),
-                          from: p.enabled ? t('peers.yes') : t('peers.no'),
-                          to: (peer ? peer.enabled : next) ? t('peers.yes') : t('peers.no'),
-                        },
-                        ...(peer && !peer.enabled && peer.disabled_cause
-                          ? [{ label: t('peers.recordedCause'), from: p.disabled_cause || null, to: peer.disabled_cause }]
-                          : []),
-                      ]}
-                      note={
-                        next ? t('peers.enableNote') : t('peers.disableNote')
-                      }
-                    />
-                  );
-                },
-              });
-            }}
+            onCheckedChange={(next) => reviewState(p, next)}
             aria-label={t(p.enabled ? 'peers.disableNamed' : 'peers.enableNamed', { name: p.name })}
           />
           {!p.enabled && p.disabled_cause ? (
@@ -520,6 +575,7 @@ export function Peers() {
       headerLabel: t('peers.col.actions'),
       width: 48,
       align: 'end',
+      hideable: false,
       cell: (p) => (
         <Menu
           trigger={
@@ -546,26 +602,7 @@ export function Peers() {
             icon={<IconTrash />}
             closeOnSelect={false}
             disabled={peerRevision === null}
-            onSelect={() => {
-              if (peerRevision === null) return;
-              mutation.open({
-                operation: mutations.peerRemove(p.name),
-                expectedRevision: peerRevision,
-                title: t('peers.removeNamed', { name: p.name }),
-                description: t('peers.removeHelp'),
-                confirmLabel: t('peers.remove'),
-                destructive: true,
-                summarise: () => (
-                  <ChangeSummary
-                    rows={[
-                      { label: t('peers.col.peer'), from: p.name, to: null },
-                      { label: t('peers.col.nodeId'), from: p.node_id, to: null },
-                    ]}
-                    note={t(grantFor(p) ? 'peers.removeNoteGranted' : 'peers.removeNote', { nodeId: p.node_id })}
-                  />
-                ),
-              });
-            }}
+            onSelect={() => reviewRemove(p)}
           >
             {t('peers.removeMenu')}
           </MenuItem>
@@ -574,9 +611,47 @@ export function Peers() {
     },
   ];
 
+  const directionCount = (value: Direction) => known ? known.filter((p) => p.direction === value).length : null;
+  const enabledCount = peers.filter((p) => p.enabled).length;
+  const toolbar = (
+    <>
+      <SearchInput
+        size="sm"
+        placeholder={t('peers.filterPlaceholder')}
+        value={query}
+        onChange={(e) => setQuery(e.currentTarget.value)}
+        onSearch={setQuery}
+        aria-label={t('peers.filter')}
+      />
+      <FacetMenu
+        label={t('peers.col.mayDial')}
+        value={[...directionFacets]}
+        onChange={(next) => setDirectionFacets(new Set(next))}
+        options={[
+          { value: 'outbound', label: t('peers.filter.outbound'), count: directionCount('outbound') },
+          { value: 'inbound', label: t('peers.filter.inbound'), count: directionCount('inbound') },
+          { value: 'bidirectional', label: t('peers.filter.both'), count: directionCount('bidirectional') },
+        ]}
+      />
+      <FacetMenu
+        label={t('console.facet.status')}
+        value={[...statusFacets]}
+        onChange={(next) => setStatusFacets(new Set(next))}
+        options={[
+          { value: 'enabled', label: t('peers.col.enabled'), count: known ? enabledCount : null },
+          { value: 'disabled', label: t('peers.filter.disabled'), count: known ? known.length - enabledCount : null },
+        ]}
+      />
+      {filtered && (
+        <Button size="sm" variant="ghost" onClick={clearFilters}>
+          {t('peers.clearFilters')}
+        </Button>
+      )}
+    </>
+  );
+
   return (
     <Screen
-      fill
       header={
         <PageHeader
           title={t('nav.peers')}
@@ -592,16 +667,30 @@ export function Peers() {
             )
           }
           actions={
-            <Button
-              variant="primary"
-              icon={<IconPlus />}
-              disabled={!peerFormCurrent}
-              onClick={() => {
-                beginEditing('new');
-              }}
-            >
-              {t('peers.add')}
-            </Button>
+            <>
+              <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+                <Button size="sm" disabled={peerRevision === null || !bulkTargets('enable').length} onClick={() => bulk('enable')}>
+                  {t('peers.enable')}
+                </Button>
+                <Button size="sm" disabled={peerRevision === null || !bulkTargets('disable').length} onClick={() => bulk('disable')}>
+                  {t('peers.disable')}
+                </Button>
+                <Button size="sm" variant="danger-subtle" disabled={peerRevision === null} onClick={() => bulk('remove')}>
+                  {t('peers.remove')}
+                </Button>
+              </SelectionActions>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<IconPlus />}
+                disabled={!peerFormCurrent}
+                onClick={() => {
+                  beginEditing('new');
+                }}
+              >
+                {t('peers.add')}
+              </Button>
+            </>
           }
         />
       }
@@ -658,160 +747,71 @@ export function Peers() {
         />
       )}
 
-      {/* `fill` + `flex: 1`: the card takes whatever height the window has left
-        * and its body scrolls inside it, instead of a 28rem table sitting on
-        * top of several hundred pixels of empty page. `Card[data-fill]` already
-        * declares `min-block-size: 0`, which is what lets it shrink past the
-        * table's natural height — and what keeps it from contributing that
-        * height to the page and re-introducing a document scroll. */}
-      <Card variant="outlined" padding="none" fill style={{ flex: 1 }}>
-        {/* An unpadded table card needs an explicitly padded header. */}
-        <CardHeader
-          padding="sm"
-          headingLevel={2}
-          title={t('peers.addressBook')}
-          actions={
-            known ? (
-              <Badge variant="neutral" size="sm">
-                {t('peers.shown', { shown: visible.length, total: known.length })}
-              </Badge>
-            ) : undefined
-          }
-        />
-
-        {/* The filter bar is its own band with its own rule — not crammed into
-          * the header's action slot, where it fought the title for width. */}
-        <div
-          style={{
-            display: 'flex',
-            gap: 'var(--stratum-space-6)',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            padding: 'var(--stratum-space-5) var(--stratum-space-6)',
-            borderBlockEnd: '1px solid var(--stratum-border-subtle)',
-          }}
-        >
-            <SearchInput
-              size="sm"
-              placeholder={t('peers.filterPlaceholder')}
-              value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
-              onSearch={setQuery}
-              aria-label={t('peers.filter')}
-              style={{ inlineSize: '15rem' }}
+      <DataTable
+        data={visible}
+        columns={columns}
+        rowKey={(p) => p.name}
+        {...prefs}
+        stackBelow={720}
+        toolbar={toolbar}
+        selected={checked}
+        onSelectedChange={setChecked}
+        labelSelectRow={(p) => t('peers.selectNamed', { name: p.name })}
+        resetPageKey={`${query}|${[...directionFacets].join()}|${[...statusFacets].join()}`}
+        loading={read.pristine && read.loading}
+        onRowClick={(p) => setDetail(p)}
+        activeRowKey={detail?.name ?? (editing !== null && editing !== 'new' ? editing.name : null)}
+        aria-label={t('peers.caption')}
+        emptyState={
+          !known ? (
+            <EmptyState
+              title={t('peers.empty.notRead')}
+              headingLevel={3}
+              description={t('peers.empty.notReadHelp')}
             />
-            <SegmentedControl
-              size="sm"
-              label={t('peers.col.mayDial')}
-              value={direction}
-              onValueChange={(v) => setDirection(v as DirectionFilter)}
-              items={[
-                { value: 'all', children: t('peers.filter.all') },
-                { value: 'outbound', children: t('peers.filter.outbound') },
-                { value: 'inbound', children: t('peers.filter.inbound') },
-                { value: 'bidirectional', children: t('peers.filter.both') },
-              ]}
-            />
-            {filtered && (
-              <>
-                <Separator orientation="vertical" decorative style={{ blockSize: 18 }} />
+          ) : known.length === 0 ? (
+            <EmptyState
+              title={t('peers.empty.none')}
+              headingLevel={3}
+              description={t('peers.empty.noneHelp')}
+              actions={
                 <Button
-                  size="xs"
-                  variant="ghost"
+                  variant="primary"
+                  icon={<IconPlus />}
+                  disabled={!peerFormCurrent}
                   onClick={() => {
-                    setQuery('');
-                    setDirection('all');
+                    beginEditing('new');
                   }}
                 >
+                  {t('peers.add')}
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              title={t('peers.empty.noMatch')}
+              headingLevel={3}
+              description={t('peers.empty.noMatchHelp', { count: known.length })}
+              actions={
+                <Button variant="default" onClick={clearFilters}>
                   {t('peers.clearFilters')}
                 </Button>
-              </>
-            )}
-        </div>
+              }
+            />
+          )
+        }
+      />
 
-        {/* No `ScrollArea` of its own any more. Inside a `fill` card `CardBody`
-          * is already the scrolling region, and it names that region from the
-          * card's own title — two nested scroll boxes would put two tab stops
-          * around one table. The sticky header still pins, because it pins to
-          * the nearest scrollport and that is now the body's. */}
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table
-            data={visible}
-            columns={columns}
-            rowKey={(p) => p.name}
-            layout="fixed"
-            /* `default`, not `compact`. Compact is 2px block padding — right
-             * for a 10k-row log, wrong for rows carrying a name over a
-             * subtitle, where it closes the gap between one peer's second
-             * line and the next peer's first. */
-           
-            stickyHeader
-            zebra
-            loading={read.pristine && read.loading}
-            onRowClick={(p) => setDetail(p)}
-            captionHidden caption={t('peers.caption')}
-            emptyState={
-              !known ? (
-                <EmptyState
-                  title={t('peers.empty.notRead')}
-                  headingLevel={3}
-                  description={t('peers.empty.notReadHelp')}
-                />
-              ) : known.length === 0 ? (
-                <EmptyState
-                  title={t('peers.empty.none')}
-                  headingLevel={3}
-                  description={t('peers.empty.noneHelp')}
-                  actions={
-                    <Button
-                      variant="primary"
-                      icon={<IconPlus />}
-                      disabled={!peerFormCurrent}
-                      onClick={() => {
-                        beginEditing('new');
-                      }}
-                    >
-                      {t('peers.add')}
-                    </Button>
-                  }
-                />
-              ) : (
-                <EmptyState
-                  title={t('peers.empty.noMatch')}
-                  headingLevel={3}
-                  description={t('peers.empty.noMatchHelp', { count: known.length })}
-                  actions={
-                    <Button
-                      variant="default"
-                      onClick={() => {
-                        setQuery('');
-                        setDirection('all');
-                      }}
-                    >
-                      {t('peers.clearFilters')}
-                    </Button>
-                  }
-                />
-              )
-            }
-          />
-        </CardBody>
-
-        {/* At the foot of the table it explains, and pinned there: a `fill`
-          * card gives its footer `flex: 0 0 auto`, so opening the glossary
-          * takes height from the scrolling body rather than from the page. */}
-        <CardFooter padding="sm" align="start">
-          <Disclosure
-            size="sm"
-            variant="plain"
-            headingLevel={3}
-            title={t('peers.permissions')}
-            style={{ flex: 1, minInlineSize: 0 }}
-          >
-            <BadgeGlossary />
-          </Disclosure>
-        </CardFooter>
-      </Card>
+      {/* Below the table it explains, folded shut: the column headers and
+        * badge labels do most of the work. */}
+      <Disclosure
+        size="sm"
+        variant="plain"
+        headingLevel={2}
+        title={t('peers.permissions')}
+      >
+        <BadgeGlossary />
+      </Disclosure>
 
       <PeerDetail
         peer={detail}
@@ -931,6 +931,7 @@ export function Peers() {
         }}
         onApplied={() => {
           closeEditor();
+          setChecked(new Set());
           void refresh();
         }}
       />
