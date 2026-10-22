@@ -1199,11 +1199,15 @@ function publicInbounds(value: unknown): InboundConfig[] | null {
       throw new TransportFailure('control.response_invalid: inbound identity is invalid');
     }
     const row: InboundConfig = { listen: item.listen, enabled: item.enabled };
-    for (const key of ['id', 'name', 'protocol', 'kind', 'purpose', 'disabled_cause', 'certificate_id', 'runtime_tag'] as const) {
+    for (const key of ['id', 'name', 'protocol', 'kind', 'purpose', 'route_intent_id', 'disabled_cause', 'certificate_id', 'runtime_tag'] as const) {
       if (item[key] !== undefined) {
         if (typeof item[key] !== 'string') throw new TransportFailure('control.response_invalid: inbound field is invalid');
         row[key] = item[key];
       }
+    }
+    if (item.managed_users !== undefined) {
+      if (typeof item.managed_users !== 'boolean') throw new TransportFailure('control.response_invalid: inbound field is invalid');
+      row.managed_users = item.managed_users;
     }
     if (item.native !== undefined) {
       const flags = item.native;

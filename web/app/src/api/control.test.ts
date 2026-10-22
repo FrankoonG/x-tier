@@ -950,3 +950,22 @@ test('the panel calls no route the realm model removed', () => {
     for (const route of retired) assert.equal(text.includes(route), false, `${name} calls ${route}`);
   }
 });
+
+test('inbound reads keep the route an inbound exits through and its user source', async () => {
+  const originalFetch = globalThis.fetch;
+  resetControlSession();
+  globalThis.fetch = async () => Response.json({ api_version: 1, ok: true, revision: 3, inbounds: [
+    { id: 'socks-users', protocol: 'socks', listen: '127.0.0.1:1080', enabled: true, route_intent_id: 'via-tokyo', managed_users: true },
+  ] });
+  try {
+    const [inbound] = (await getInbounds()).inbounds ?? [];
+    assert.equal(inbound?.route_intent_id, 'via-tokyo');
+    assert.equal(inbound?.managed_users, true);
+    globalThis.fetch = async () => Response.json({ api_version: 1, ok: true, revision: 3, inbounds: [
+      { id: 'socks-users', listen: '127.0.0.1:1080', enabled: true, managed_users: 'yes' },
+    ] });
+    await assert.rejects(getInbounds(), (error: unknown) => error instanceof TransportFailure);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
