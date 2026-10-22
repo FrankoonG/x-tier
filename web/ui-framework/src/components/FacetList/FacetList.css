@@ -1,0 +1,27 @@
+@layer stratum.components {
+  .stratum-facets {
+    display: grid;
+    gap: var(--stratum-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .stratum-facets__item {
+    display: flex;
+    align-items: center;
+    gap: var(--stratum-space-4);
+    min-inline-size: 0;
+  }
+  .stratum-facets__item > :first-child {
+    flex: 1;
+    min-inline-size: 0;
+  }
+  .stratum-facets__item[data-empty] {
+    color: var(--stratum-text-subtle);
+  }
+  .stratum-facets__count {
+    font-size: var(--stratum-text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--stratum-text-muted);
+  }
+}

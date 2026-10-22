@@ -9,7 +9,7 @@
 import type { ReactNode } from 'react';
 import {
   Badge, Button, ByteSize, Card, CardBody, CardHeader, Columns, IconAlert, IconCheck, PageHeader, Screen,
-  Stat, StatGroup, StatusDot, Timestamp,
+  Stat, StatGroup, StateMatrix, StatusDot, Timestamp, ConsolePanelSection, BarList, EmptyState, Table, IconDaemon, IconDiagnostics, IconPath, IconSettings,
 } from '@stratum/ui';
 import type { IdentityState } from '../api/types';
 import { runtimeStatus } from '../api/runtimeStatus';
@@ -22,9 +22,8 @@ import { FailureNotice } from '../components/FailureNotice';
 import { NodeId } from '../components/NodeId';
 import { isExpired } from './users/userDraft';
 import { useT } from '../i18n';
-import { ConsolePanel, PanelGroup, PanelLinks } from '../shell/panelSlot';
-import { PanelCard, PanelFacts, PanelHealth } from '../shell/panel';
-import '../shell/overview.css';
+import { ConsolePanel } from '../shell/panelSlot';
+import { Word } from '../components/Word';
 
 function identityStatus(state: IdentityState | undefined) {
   if (!state) return undefined;
@@ -102,47 +101,44 @@ export function Overview() {
       .filter((item) => item.bytes > 0).sort((a, b) => b.bytes - a.bytes).slice(0, 6)
     : null;
   const bound = daemon && !daemonError ? daemon.xray.inbounds.filter((item) => item.state === 'bound').length : null;
-  const health = (state: string | undefined) => state === 'running' ? 'ok' as const : state === 'failed' ? 'failed' as const : state ? 'degraded' as const : 'unknown' as const;
+  const health = (state: string | undefined) => daemonError ? 'unknown' as const : state === 'running' ? 'ok' as const : state === 'failed' ? 'failed' as const : state ? 'degraded' as const : 'unknown' as const;
 
   const panel = (
     <ConsolePanel>
-      <PanelGroup>
-        <PanelCard>
-          <strong style={{ fontSize: 'var(--stratum-text-md)' }}>{local?.display_name || t('shell.thisNode')}</strong>
-          {identity?.node_id && <NodeId value={identity.node_id} />}
-          {local && (
-            <div style={{ display: 'flex', gap: 'var(--stratum-space-3)', flexWrap: 'wrap' }}>
-              <Badge size="xs" variant={identity?.state === 'backed' ? 'success' : 'warning'}>{identity ? stateWord(identity.state) : '—'}</Badge>
-              <Badge size="xs" variant="neutral">{t('console.revision', { revision: local.revision })}</Badge>
+      <ConsolePanelSection>
+        <Card variant="outlined" padding="sm">
+          <CardBody>
+            <div style={{ display: 'grid', gap: 'var(--stratum-space-3)', minInlineSize: 0 }}>
+              <strong>{local?.display_name || t('shell.thisNode')}</strong>
+              {identity?.node_id && <NodeId value={identity.node_id} />}
+              {local && (
+                <div style={{ display: 'flex', gap: 'var(--stratum-space-3)', flexWrap: 'wrap' }}>
+                  <Badge size="xs" variant={identity?.state === 'backed' ? 'success' : 'warning'}>{identity ? stateWord(identity.state) : '—'}</Badge>
+                  <Badge size="xs" variant="neutral">{t('console.revision', { revision: local.revision })}</Badge>
+                </div>
+              )}
             </div>
-          )}
-        </PanelCard>
-      </PanelGroup>
-      <PanelGroup title={t('overview.runtime')}>
-        <PanelHealth items={[
-          { label: t('overview.daemon'), status: daemonError ? 'unknown' : health(daemon?.state), value: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : '—' },
-          { label: 'Xray', status: daemonError ? 'unknown' : health(daemon?.xray.state), value: daemon && !daemonError ? stateWord(daemon.xray.state) : '—' },
-          { label: 'rendr', status: daemonError ? 'unknown' : health(daemon?.rendr.state), value: daemon && !daemonError ? stateWord(daemon.rendr.state) : '—' },
+          </CardBody>
+        </Card>
+      </ConsolePanelSection>
+      <ConsolePanelSection title={t('overview.runtime')}>
+        <StateMatrix label={t('overview.runtime')} layout="stack" size="sm" dimensions={[
+          { key: 'daemon', label: t('overview.daemon'), value: daemonError ? null : daemon ? <Word>{stateWord(daemon.state)}</Word> : null, status: health(daemon?.state) },
+          { key: 'xray', label: 'Xray', value: daemon && !daemonError ? <Word>{stateWord(daemon.xray.state)}</Word> : null, status: health(daemon?.xray.state) },
+          { key: 'rendr', label: 'rendr', value: daemon && !daemonError ? <Word>{stateWord(daemon.rendr.state)}</Word> : null, status: health(daemon?.rendr.state) },
+          { key: 'started', label: t('overview.started'), value: daemon && !daemonError ? <Timestamp value={daemon.started_at} display="relative" size="sm" /> : null },
+          { key: 'applied', label: t('overview.applied'), value: daemon && !daemonError ? <Word>{t('overview.revisionN', { n: daemon.reconcile.applied_revision })}</Word> : null },
+          { key: 'listeners', label: t('console.listeners'), value: bound !== null && inbounds ? `${bound} / ${inbounds.filter((item) => item.enabled).length}` : null },
         ]} />
-        <PanelFacts items={[
-          { label: t('overview.started'), value: daemon && !daemonError ? <Timestamp value={daemon.started_at} display="relative" size="sm" /> : '—' },
-          { label: t('overview.applied'), value: daemon && !daemonError ? t('overview.revisionN', { n: daemon.reconcile.applied_revision }) : '—' },
-          { label: t('console.listeners'), value: bound !== null && inbounds ? `${bound} / ${inbounds.filter((item) => item.enabled).length}` : '—' },
-          { label: t('nav.peers'), value: peerCount ?? '—' },
-        ]} />
-      </PanelGroup>
-      <PanelGroup>
-        <div style={{ display: 'grid', gap: 'var(--stratum-space-4)' }}>
-          <Button variant="default" size="sm" onClick={() => goTo('paths')}>{t('nav.paths')}</Button>
-          <Button variant="default" size="sm" onClick={() => goTo('diagnostics')}>{t('nav.diagnostics')}</Button>
+      </ConsolePanelSection>
+      <ConsolePanelSection>
+        <div style={{ display: 'grid', justifyItems: 'start', gap: 'var(--stratum-space-2)' }}>
+          <Button size="sm" variant="ghost" icon={<IconPath />} onClick={() => goTo('paths')}>{t('nav.paths')}</Button>
+          <Button size="sm" variant="ghost" icon={<IconDiagnostics />} onClick={() => goTo('diagnostics')}>{t('nav.diagnostics')}</Button>
+          <Button size="sm" variant="ghost" icon={<IconSettings />} onClick={() => goTo('config')}>{t('console.settingsOverviewLink')}</Button>
+          <Button size="sm" variant="ghost" icon={<IconDaemon />} onClick={() => goTo('runtime')}>{t('console.daemonDetails')}</Button>
         </div>
-      </PanelGroup>
-      <PanelGroup>
-        <PanelLinks links={[
-          { label: t('console.settingsOverviewLink'), onClick: () => goTo('config') },
-          { label: t('console.daemonDetails'), onClick: () => goTo('runtime') },
-        ]} />
-      </PanelGroup>
+      </ConsolePanelSection>
     </ConsolePanel>
   );
 
@@ -191,38 +187,23 @@ export function Overview() {
         <Card variant="outlined">
           <CardHeader headingLevel={2} title={t('overview.topTraffic')} description={t('overview.topTrafficHelp')} />
           <CardBody>
-            {topUsers === null ? <p style={{ margin: 0, color: 'var(--stratum-text-muted)' }}>{t('overview.daemonNotObserved')}</p>
-              : topUsers.length === 0 ? <p style={{ margin: 0, color: 'var(--stratum-text-muted)' }}>{t('overview.noTraffic')}</p>
-              : <ul className="xtier-bars">
-                  {topUsers.map((item) => (
-                    <li key={item.id}>
-                      <span className="xtier-bars__label">{item.name}</span>
-                      <span className="xtier-bars__track"><span style={{ inlineSize: `${Math.max(2, (item.bytes / topUsers[0]!.bytes) * 100)}%` }} /></span>
-                      <span className="xtier-bars__value"><ByteSize bytes={item.bytes} base="decimal" size="sm" /></span>
-                    </li>
-                  ))}
-                </ul>}
+            {topUsers === null || topUsers.length === 0
+              ? <EmptyState headingLevel={3} size="sm" title={topUsers === null ? t('overview.daemonNotObserved') : t('overview.noTraffic')} />
+              : <BarList label={t('overview.topTraffic')} items={topUsers.map((item) => ({ key: item.id, label: item.name, value: item.bytes }))}
+                  format={(bytes) => <ByteSize bytes={bytes} base="decimal" size="sm" />} />}
           </CardBody>
         </Card>
-        <Card variant="outlined">
-          <CardHeader headingLevel={2} title={t('nav.routes')} description={t('overview.routesHelp')} />
+        <Card variant="outlined" padding="none">
+          <CardHeader headingLevel={2} padding="sm" title={t('nav.routes')} description={t('overview.routesHelp')} />
           <CardBody padding="none">
-            {routeList === null ? <p style={{ margin: 0, padding: 'var(--stratum-space-6) var(--stratum-space-8)', color: 'var(--stratum-text-muted)' }}>{t('overview.notRead')}</p> : (
-              <ul className="xtier-routelist">
-                {routeList.map((route) => (
-                  <li key={route.id}>
-                    <StatusDot status={route.enabled ? 'ok' : 'inactive'} label={route.enabled ? t('console.users.enabled') : t('console.users.disabled')} size="sm" />
-                    <div style={{ display: 'grid', gap: 2, minInlineSize: 0, flex: 1 }}>
-                      <strong>{route.name || route.id}</strong>
-                      <span style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)' }}>
-                        {route.strategy} · {route.networks.join('/').toUpperCase()} · {route.bound_inbounds.length ? route.bound_inbounds.join(', ') : t('overview.routeUnused')}
-                      </span>
-                    </div>
-                  </li>
-                ))}
-                {routeList.length === 0 && <li style={{ color: 'var(--stratum-text-muted)' }}>{t('console.empty.routes')}</li>}
-              </ul>
-            )}
+            <Table data={routeList ?? []} rowKey={(route) => route.id} density="compact" captionHidden caption={t('nav.routes')}
+              columns={[
+                { key: 'name', header: t('console.col.name'), cell: (route) => <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <StatusDot status={route.enabled ? 'ok' : 'inactive'} label={t(route.enabled ? 'console.users.enabled' : 'console.users.disabled')} size="sm" />{route.name || route.id}</span> },
+                { key: 'strategy', header: t('console.col.strategy'), cell: (route) => route.strategy },
+                { key: 'used', header: t('console.col.usedBy'), cell: (route) => route.bound_inbounds.length ? route.bound_inbounds.join(', ') : t('overview.routeUnused') },
+              ]}
+              emptyState={<EmptyState headingLevel={3} size="sm" title={routeList === null ? t('overview.notRead') : t('console.empty.routes')} />} />
           </CardBody>
         </Card>
       </Columns>

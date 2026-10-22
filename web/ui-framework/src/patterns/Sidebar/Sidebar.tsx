@@ -18,6 +18,8 @@ export interface SidebarSection {
   key: string;
   /** Omit for an unlabelled group. */
   title?: string;
+  /** `end` pins the section to the foot of the sidebar (settings, logs). */
+  placement?: 'start' | 'end';
   items: SidebarItem[];
 }
 
@@ -88,7 +90,7 @@ export const Sidebar = forwardRef<HTMLElement, SidebarProps>(function Sidebar(pr
 
       <div className="stratum-sidebar__scroll">
         {sections.map((section) => (
-          <div key={section.key} className="stratum-sidebar__section">
+          <div key={section.key} className="stratum-sidebar__section" data-placement={section.placement === 'end' ? 'end' : undefined}>
             {section.title && !collapsed && (
               <h2 className="stratum-sidebar__section-title">{section.title}</h2>
             )}

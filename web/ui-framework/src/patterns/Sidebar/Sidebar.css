@@ -17,11 +17,21 @@
   }
 
   .stratum-sidebar__scroll {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     position: relative; /* containing block — keeps abspos children (a11y labels) inside this scroller */
     overflow-y: auto;
     padding: var(--stratum-space-5) var(--stratum-space-4);
+  }
+
+  /* Pinned to the foot: the first end-placed section takes the free space above it. */
+  .stratum-sidebar__scroll > .stratum-sidebar__section[data-placement='end'] {
+    margin-block-start: auto;
+  }
+  .stratum-sidebar__scroll > .stratum-sidebar__section[data-placement='end'] ~ .stratum-sidebar__section[data-placement='end'] {
+    margin-block-start: var(--stratum-space-6);
   }
 
   .stratum-sidebar__section + .stratum-sidebar__section {

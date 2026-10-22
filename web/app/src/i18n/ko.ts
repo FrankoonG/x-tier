@@ -3489,4 +3489,12 @@ export const ko: Dictionary = {
   'overview.routeUnused': '사용 안 함',
   'console.settingsOverviewLink': '설정 개요',
   'console.daemonDetails': '데몬 상세',
+  'shell.theme.label': '모양',
+  'shell.content': '콘텐츠',
+  'shell.sections': '섹션',
+  'stratum.consoleLayout.collapsePanel': '패널 접기',
+  'stratum.consoleLayout.expandPanel': '패널 펼치기',
+  'stratum.consoleLayout.content': '주요 콘텐츠',
+  'console.itemCount': '{count}개 구성됨',
+  'console.settingsOverviewHelp': '모든 구성 영역을 한눈에.',
 };

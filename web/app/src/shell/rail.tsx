@@ -7,7 +7,32 @@ import {
 } from '@stratum/ui';
 import { useControl } from '../state/store';
 import { useT } from '../i18n';
-import type { ConsoleEntry, RailPage } from './ConsoleShell';
+import type { ReactNode } from 'react';
+
+export type EntryTone = 'ok' | 'warning' | 'danger' | 'inactive';
+
+export interface ConsoleEntry {
+  key: string;
+  label: string;
+  icon?: ReactNode;
+  screen: string;
+  view: string | null;
+  tone?: EntryTone;
+}
+
+export interface RailPage {
+  key: string;
+  title: string;
+  icon: ReactNode;
+  /** Screens this page owns; the first is where the rail button goes. */
+  screens: string[];
+  view?: string | null;
+  foot?: boolean;
+  /** Section navigation in the panel (Settings). */
+  nav?: { key: string; title?: string; entries: ConsoleEntry[] }[];
+  navSearchLabel?: string;
+  footnote?: ReactNode;
+}
 
 export function useRailPages(): RailPage[] {
   const { t } = useT();

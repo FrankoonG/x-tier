@@ -3489,4 +3489,12 @@ export const zh: Dictionary = {
   'overview.routeUnused': '未使用',
   'console.settingsOverviewLink': '设置总览',
   'console.daemonDetails': '守护进程详情',
+  'shell.theme.label': '外观',
+  'shell.content': '内容',
+  'shell.sections': '分区',
+  'stratum.consoleLayout.collapsePanel': '收起侧栏',
+  'stratum.consoleLayout.expandPanel': '展开侧栏',
+  'stratum.consoleLayout.content': '主要内容',
+  'console.itemCount': '已配置 {count} 项',
+  'console.settingsOverviewHelp': '所有配置分区一览。',
 };

@@ -80,8 +80,7 @@ import { Connectivity } from './screens/Connectivity';
 import { NodeSecurity } from './screens/NodeSecurity';
 import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
-import { ConsoleShell } from './shell/ConsoleShell';
-import { useRailPages } from './shell/rail';
+import { Shell } from './shell/Shell';
 import { SettingsOverview } from './screens/SettingsOverview';
 import { NavigateContext, ScreenViewContext } from './shell/view';
 import { LanguageSwitcher, useT, type MessageKey } from './i18n';
@@ -211,118 +210,8 @@ function useHashRoute(): [Route, (screen: ScreenKey, sub?: string | null) => voi
  * what stood here, is not an icon: it renders in the platform's colour font at
  * a size nobody controls and ignores `currentColor` entirely.
  */
-function ThemeControl() {
-  const { preference, theme, cycle } = useTheme();
-  const { t } = useT();
 
-  const icon =
-    preference === 'system' ? <IconSystem /> : preference === 'dark' ? <IconMoon /> : <IconSun />;
-  const next = preference === 'light' ? 'dark' : preference === 'dark' ? 'system' : 'light';
-  const words = { preference: t(`shell.theme.${preference}`), theme: t(`shell.theme.${theme}`), next: t(`shell.theme.${next}`) };
-  const system = preference === 'system';
 
-  return (
-    <Tooltip
-      trigger={
-        <Button
-          variant="ghost"
-          size="sm"
-          iconOnly
-          icon={icon}
-          aria-label={t(system ? 'shell.theme.ariaSystem' : 'shell.theme.aria', words)}
-          onClick={cycle}
-        />
-      }
-    >
-      {t(system ? 'shell.theme.tipSystem' : 'shell.theme.tip', words)}
-    </Tooltip>
-  );
-}
-
-function ControlIndicator({ compact = false }: { compact?: boolean }) {
-  const { revision, revisionRead, fetchedAt, loading, refresh, daemon, daemonError } = useControl();
-  const { t, stateWord } = useT();
-
-  return (
-    <Row gap="var(--stratum-space-6)" wrap={false}>
-      <Tooltip
-        trigger={
-          <span style={{ display: 'inline-flex' }}>
-            <StatusDot
-              status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
-              label={daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread')}
-              labelVisible={!compact}
-              size="sm"
-            />
-          </span>
-        }
-      >
-        {daemonError
-          ? t('shell.daemonTip.error')
-          : daemon
-            ? t('shell.daemonTip.state', { state: stateWord(daemon.state) })
-            : t('shell.daemonTip.unread')}
-      </Tooltip>
-
-      {!compact && (
-        <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
-      )}
-
-      <Tooltip
-        trigger={
-          /* `rev 0` is not a safe placeholder: 0 is a real revision on a node
-           * that has never been written, so the fallback is indistinguishable
-           * from a reading. Unread says so instead — the dot to the left is
-           * already careful about exactly this distinction, and a badge beside
-           * it asserting a number nobody read undoes that. */
-          <Badge variant={revisionRead ? 'neutral' : 'unknown'} size="xs">
-            {revisionRead ? `rev ${revision}` : t('shell.revNotRead')}
-          </Badge>
-        }
-      >
-        {revisionRead ? t('shell.revTip.read') : t('shell.revTip.unread')}
-      </Tooltip>
-
-      {!compact && fetchedAt && (
-        <span style={{ fontSize: 'var(--stratum-text-2xs)', color: 'var(--stratum-text-subtle)' }}>
-          {t('shell.read')} <Timestamp value={fetchedAt} display="relative" size="sm" />
-        </span>
-      )}
-
-      <Button
-        size="xs"
-        variant="default"
-        iconOnly={compact}
-        icon={<IconRefresh />}
-        aria-label={compact ? t('shell.refresh') : undefined}
-        loading={loading}
-        onClick={() => void refresh()}
-      >
-        {compact ? null : t('shell.refresh')}
-      </Button>
-    </Row>
-  );
-}
-
-function SignOutControl({ onSignOut }: { onSignOut: () => void }) {
-  const { t } = useT();
-  return (
-    <Tooltip
-      trigger={
-        <Button
-          variant="ghost"
-          size="sm"
-          iconOnly
-          icon={<IconSignOut />}
-          aria-label={t('shell.signOut')}
-          onClick={onSignOut}
-        />
-      }
-    >
-      {t('shell.signOut')}
-    </Tooltip>
-  );
-}
 
 function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [route, navigate] = useHashRoute();
@@ -330,7 +219,6 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const { refresh, local, daemon, daemonError } = useControl();
   const { t, stateWord } = useT();
 
-  const railPages = useRailPages();
   const isNarrow = useMediaQuery('(max-width: 767px)');
 
 
@@ -384,38 +272,11 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   );
 
   return (
-      <ConsoleShell
-        brand={<Mark size={22} />}
-        pages={railPages}
-        screen={screen}
-        view={SUB_RENDER[`${screen}/${sub}`] ? null : sub}
-        onNavigate={(key, view) => navigate(key as ScreenKey, view)}
-        railLabel="Panel sections"
-        contentLabel="Panel content"
-        railFooter={
-          <>
-            <StatusDot
-              status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
-              label={t('shell.daemonLabel', { state: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread') })}
-              size="sm"
-            />
-          </>
-        }
-        collapseLabel={t('console.collapsePanel')}
-        expandLabel={t('console.expandPanel')}
-        barStart={<strong style={{ fontSize: 'var(--stratum-text-sm)' }}>{local?.display_name || t('shell.thisNode')}</strong>}
-        barEnd={
-          <>
-            <ControlIndicator compact={isNarrow} />
-            <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
-            <LanguageSwitcher compact />
-            <ThemeControl />
-            <SignOutControl onSignOut={onSignOut} />
-          </>
-        }
-      >
-        {screenBody}
-      </ConsoleShell>
+    <Shell screen={screen} view={SUB_RENDER[`${screen}/${sub}`] ? null : sub}
+      screenTitle={SCREEN_TITLE_KEYS[screen] ? t(SCREEN_TITLE_KEYS[screen]!) : SCREENS[screen].title}
+      onNavigate={(key, view) => navigate(key as ScreenKey, view)} onSignOut={onSignOut}>
+      {screenBody}
+    </Shell>
   );
 }
 

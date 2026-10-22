@@ -1,0 +1,41 @@
+@layer stratum.components {
+  .stratum-barlist {
+    display: grid;
+    gap: var(--stratum-space-5);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--stratum-text-sm);
+  }
+  .stratum-barlist__item {
+    display: grid;
+    grid-template-columns: minmax(0, 8rem) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--stratum-space-6);
+  }
+  .stratum-barlist__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stratum-barlist__track {
+    block-size: 0.5rem;
+    overflow: hidden;
+    border-radius: var(--stratum-radius-full);
+    background: var(--stratum-surface-sunken);
+  }
+  .stratum-barlist__fill {
+    display: block;
+    block-size: 100%;
+    border-radius: inherit;
+    background: var(--stratum-accent);
+  }
+  .stratum-barlist__value {
+    font-variant-numeric: tabular-nums;
+    color: var(--stratum-text-secondary);
+  }
+  @media (forced-colors: active) {
+    .stratum-barlist__fill { background: Highlight; }
+    .stratum-barlist__track { outline: 1px solid CanvasText; }
+  }
+}

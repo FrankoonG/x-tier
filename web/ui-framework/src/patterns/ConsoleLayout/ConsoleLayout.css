@@ -1,0 +1,154 @@
+@layer stratum.components {
+  .stratum-console {
+    --_rail: var(--stratum-sidebar-width-collapsed);
+    --_panel: var(--stratum-console-panel-width, 16.5rem);
+    --_edge: var(--_rail);
+
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--_rail) minmax(0, 1fr);
+    block-size: 100dvh;
+    overflow: hidden;
+    background: var(--stratum-bg);
+    color: var(--stratum-text);
+  }
+  .stratum-console[data-panel-open]:not([data-narrow]) {
+    --_edge: calc(var(--_rail) + var(--_panel));
+    grid-template-columns: var(--_rail) var(--_panel) minmax(0, 1fr);
+  }
+
+  .stratum-console__rail {
+    min-block-size: 0;
+    border-inline-end: 1px solid var(--stratum-border);
+  }
+
+  .stratum-console__panel {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+    overflow: hidden auto;
+    background: var(--stratum-surface);
+    border-inline-end: 1px solid var(--stratum-border);
+  }
+  .stratum-console__panel-title {
+    margin: 0;
+    padding: var(--stratum-space-10) var(--stratum-space-8) var(--stratum-space-6);
+    font-size: var(--stratum-text-lg);
+    font-weight: var(--stratum-weight-semibold);
+    line-height: var(--stratum-leading-tight);
+  }
+  .stratum-console__panel:not([data-open]) {
+    display: none;
+  }
+
+  /* The toggle straddles the panel's edge (or the rail's, when the panel is
+   * closed): half over each side, at the middle of the edge's height. */
+  .stratum-console__toggle {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: var(--_edge);
+    z-index: calc(var(--stratum-z-drawer) + 1);
+    display: grid;
+    place-items: center;
+    inline-size: 1.25rem;
+    block-size: 2.5rem;
+    padding: 0;
+    translate: -50% -50%;
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-full);
+    background: var(--stratum-surface-elevated);
+    color: var(--stratum-text-muted);
+    box-shadow: var(--stratum-shadow-sm);
+    cursor: pointer;
+    transition: color var(--stratum-duration-sm) var(--stratum-ease-standard),
+      border-color var(--stratum-duration-sm) var(--stratum-ease-standard);
+  }
+  [dir='rtl'] .stratum-console__toggle {
+    translate: 50% -50%;
+  }
+  [dir='rtl'] .stratum-console__toggle svg {
+    scale: -1 1;
+  }
+  .stratum-console__toggle:hover {
+    color: var(--stratum-text);
+    border-color: var(--stratum-border-strong);
+  }
+  .stratum-console__toggle svg {
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+  }
+
+  .stratum-console__main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    min-inline-size: 0;
+    min-block-size: 0;
+  }
+  .stratum-console__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--stratum-space-8);
+    min-block-size: var(--stratum-topbar-height);
+    padding-inline: var(--stratum-space-10);
+    background: var(--stratum-surface);
+    border-block-end: 1px solid var(--stratum-border);
+  }
+  .stratum-console__content {
+    position: relative; /* containing block — keeps abspos children (a11y labels) inside this scroller */
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: auto;
+  }
+
+  /* -- Narrow: the panel is an overlay beside the rail --------------------- */
+  .stratum-console[data-narrow][data-panel-open] {
+    --_edge: calc(var(--_rail) + min(var(--_panel), 100vw - var(--_rail)));
+  }
+  .stratum-console[data-narrow] .stratum-console__panel {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: var(--_rail);
+    z-index: var(--stratum-z-drawer);
+    inline-size: min(var(--_panel), 100vw - var(--_rail));
+    box-shadow: var(--stratum-shadow-xl);
+  }
+  .stratum-console[data-narrow] .stratum-console__bar {
+    gap: var(--stratum-space-4);
+    padding-inline: var(--stratum-space-6);
+  }
+
+  /* -- Panel sections ------------------------------------------------------- */
+  .stratum-console-section {
+    display: grid;
+    gap: var(--stratum-space-4);
+    min-inline-size: 0;
+    padding: var(--stratum-space-6) var(--stratum-space-8);
+    border-block-start: 1px solid var(--stratum-divider);
+  }
+  .stratum-console-section:first-child {
+    border-block-start: 0;
+  }
+  .stratum-console-section__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--stratum-space-4);
+  }
+  .stratum-console-section__title {
+    margin: 0;
+    font-size: var(--stratum-text-xs);
+    font-weight: var(--stratum-weight-semibold);
+    line-height: var(--stratum-leading-tight);
+    color: var(--stratum-text);
+  }
+
+  @media (forced-colors: active) {
+    .stratum-console__toggle {
+      border-color: ButtonText;
+      background: ButtonFace;
+      color: ButtonText;
+    }
+  }
+}

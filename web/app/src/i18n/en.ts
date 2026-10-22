@@ -3489,6 +3489,14 @@ export const en = {
   'overview.routeUnused': 'not used',
   'console.settingsOverviewLink': 'Settings overview',
   'console.daemonDetails': 'Daemon details',
+  'shell.theme.label': 'Appearance',
+  'shell.content': 'Content',
+  'shell.sections': 'Sections',
+  'stratum.consoleLayout.collapsePanel': 'Collapse the panel',
+  'stratum.consoleLayout.expandPanel': 'Expand the panel',
+  'stratum.consoleLayout.content': 'Main content',
+  'console.itemCount': '{count} configured',
+  'console.settingsOverviewHelp': 'Every configuration area at a glance.',
 } as const;
 
 export type MessageKey = keyof typeof en;

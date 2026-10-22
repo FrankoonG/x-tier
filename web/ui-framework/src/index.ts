@@ -290,3 +290,14 @@ export { Sidebar } from './patterns/Sidebar/Sidebar';
 export type { SidebarItem, SidebarItemRenderProps, SidebarProps, SidebarSection } from './patterns/Sidebar/Sidebar';
 export { Topbar } from './patterns/Topbar/Topbar';
 export type { TopbarProps } from './patterns/Topbar/Topbar';
+
+export { ConsoleLayout, ConsolePanelSection } from './patterns/ConsoleLayout/ConsoleLayout';
+export type { ConsoleLayoutProps } from './patterns/ConsoleLayout/ConsoleLayout';
+export { FacetList } from './components/FacetList/FacetList';
+export type { FacetListProps, FacetOption } from './components/FacetList/FacetList';
+export { Flag } from './components/Flag/Flag';
+export type { FlagCode, FlagProps } from './components/Flag/Flag';
+export { BarList } from './data/BarList/BarList';
+export type { BarListItem, BarListProps } from './data/BarList/BarList';
+export { DescriptionList } from './components/DescriptionList/DescriptionList';
+export type { DescriptionItem, DescriptionListProps } from './components/DescriptionList/DescriptionList';

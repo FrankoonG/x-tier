@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, Drawer, EmptyState, FormActions, IconMore, IconPlus,
   IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput,
-  SegmentedControl, Switch, Table, Tag, Timestamp, Tooltip,
+  SegmentedControl, Switch, Table, Tag, Timestamp, Tooltip, ConsolePanelSection, FacetList, Stat, StatGroup, IconFilter, IconUsers,
 } from '@stratum/ui';
 import type { TableColumn } from '@stratum/ui';
 import { getUserRuntime, getUsers, userMutations, type PublicUser, type UserRuntimeResponse, type UserSession, type UsersResponse } from '../api/users';
@@ -13,8 +13,7 @@ import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { UserDetail, UserStatus, type DetailTab } from './users/UserDetail';
 import { useNavigate, useScreenView } from '../shell/view';
-import { ConsolePanel, PanelFacets, PanelGroup, PanelLinks } from '../shell/panelSlot';
-import { PanelStats } from '../shell/panel';
+import { ConsolePanel } from '../shell/panelSlot';
 import '../shell/detail.css';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
@@ -284,48 +283,44 @@ export function Users() {
   }));
   const online = runtimeAvailable ? (users ?? []).filter((user) => (usage.get(user.id)?.active_sessions ?? 0) > 0).length : null;
   const filtering = statusFacets.size > 0 || inboundFacets.size > 0 || onlineOnly || query.trim() !== '';
-  // Shown in the console panel when there is one; inline above the list otherwise.
   const panel = viewFilter !== null && (
     <ConsolePanel>
-      <PanelGroup>
-        <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)}
+      <ConsolePanelSection>
+        <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
           placeholder={t('users.filterPlaceholder')} aria-label={t('users.filter')} />
-      </PanelGroup>
-      <PanelGroup>
-        <PanelStats items={[
-          { label: t('console.users.enabled'), value: users ? enabledCount : null, hint: users ? t('console.ofTotal', { total }) : undefined },
-          { label: t('console.online'), value: online, hint: t('console.sessionsNow'), onClick: () => navigate('users', 'sessions') },
-        ]} />
-      </PanelGroup>
-      <PanelGroup title={t('console.facet.status')}>
-        <PanelFacets selected={statusFacets} onChange={setStatusFacets} options={[
+      </ConsolePanelSection>
+      <ConsolePanelSection>
+        <StatGroup label={t('nav.users')} style={{ '--_min': '5.5rem' } as React.CSSProperties}>
+          <Stat size="sm" label={t('console.users.enabled')} value={users ? enabledCount : null} hint={users ? t('console.ofTotal', { total }) : undefined} />
+          <Stat size="sm" label={t('console.online')} value={online} hint={t('console.sessionsNow')} />
+        </StatGroup>
+      </ConsolePanelSection>
+      <ConsolePanelSection title={t('console.facet.status')}>
+        <FacetList label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
           { value: 'enabled', label: t('console.users.enabled'), count: users ? enabledCount : null },
           { value: 'disabled', label: t('console.users.disabled'), count: users ? total - enabledCount : null },
           { value: 'expired', label: t('console.users.expired'), count: users ? expiredCount : null },
         ]} />
-      </PanelGroup>
+      </ConsolePanelSection>
       {inboundOptions.length > 0 && (
-        <PanelGroup title={t('nav.inbounds')}>
-          <PanelFacets selected={inboundFacets} onChange={setInboundFacets} options={inboundOptions} />
-        </PanelGroup>
+        <ConsolePanelSection title={t('nav.inbounds')}>
+          <FacetList label={t('nav.inbounds')} value={[...inboundFacets]} onChange={(next) => setInboundFacets(new Set(next))} options={inboundOptions} />
+        </ConsolePanelSection>
       )}
-      <PanelGroup title={t('console.facet.activity')}>
-        <label className="xtier-detail__switch">
-          <Switch checked={onlineOnly} onCheckedChange={setOnlineOnly} disabled={!runtimeAvailable} aria-label={t('console.onlineOnly')} />
-          {t('console.onlineOnly')}
-        </label>
-      </PanelGroup>
-      <PanelGroup>
-        <PanelLinks links={[
-          { label: t('users.add'), onClick: () => select('new'), disabled: !current },
-          { label: t('console.users.sessions'), onClick: () => navigate('users', 'sessions') },
-          { label: t('console.clearFilters'), disabled: !filtering, onClick: () => {
+      <ConsolePanelSection title={t('console.facet.activity')}>
+        <Switch size="sm" checked={onlineOnly} onCheckedChange={setOnlineOnly} disabled={!runtimeAvailable}>{t('console.onlineOnly')}</Switch>
+      </ConsolePanelSection>
+      <ConsolePanelSection>
+        <div style={{ display: 'grid', justifyItems: 'start', gap: 'var(--stratum-space-2)' }}>
+          <Button size="sm" variant="ghost" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>
+          <Button size="sm" variant="ghost" icon={<IconUsers />} onClick={() => navigate('users', 'sessions')}>{t('console.users.sessions')}</Button>
+          <Button size="sm" variant="ghost" icon={<IconFilter />} disabled={!filtering} onClick={() => {
             setStatusFacets(new Set()); setInboundFacets(new Set()); setOnlineOnly(false); setQuery('');
             if (view !== 'all') navigate('users', 'all');
-          } },
-          { label: t('users.refresh'), onClick: () => { void read.reload(); void runtime.reload(); void refresh(); } },
-        ]} />
-      </PanelGroup>
+          }}>{t('console.clearFilters')}</Button>
+          <Button size="sm" variant="ghost" icon={<IconRefresh />} onClick={() => { void read.reload(); void runtime.reload(); void refresh(); }}>{t('users.refresh')}</Button>
+        </div>
+      </ConsolePanelSection>
     </ConsolePanel>
   );
 

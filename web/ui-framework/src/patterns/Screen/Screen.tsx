@@ -60,6 +60,8 @@ export interface RowProps {
   align?: 'center' | 'flex-start' | 'flex-end' | 'baseline';
   wrap?: boolean;
   grow?: boolean;
+  /** Main-axis distribution; `space-between` puts a control at each end. */
+  justify?: 'flex-start' | 'center' | 'flex-end' | 'space-between';
 }
 
 /** A consistently spaced row of related controls or actions. */
@@ -69,6 +71,7 @@ export function Row({
   align = 'center',
   wrap = true,
   grow,
+  justify,
 }: RowProps) {
   return (
     <div
@@ -77,6 +80,7 @@ export function Row({
         gap,
         alignItems: align,
         flexWrap: wrap ? 'wrap' : 'nowrap',
+        ...(justify ? { justifyContent: justify } : null),
         ...(grow ? { flex: 1 } : null),
       }}
     >

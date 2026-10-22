@@ -1,0 +1,10 @@
+@layer stratum.components {
+  .stratum-flag {
+    display: inline-block;
+    flex-shrink: 0;
+    border-radius: var(--stratum-radius-xs);
+    /* A hairline keeps a white field (Korea) visible on a white surface. */
+    box-shadow: 0 0 0 1px var(--stratum-border-subtle);
+    vertical-align: middle;
+  }
+}

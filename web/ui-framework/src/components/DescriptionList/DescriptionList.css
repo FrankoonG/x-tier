@@ -1,0 +1,27 @@
+@layer stratum.components {
+  .stratum-dlist {
+    display: grid;
+    gap: var(--stratum-space-8);
+    margin: 0;
+    font-size: var(--stratum-text-sm);
+    line-height: var(--stratum-leading-normal);
+  }
+  .stratum-dlist__row {
+    display: grid;
+    grid-template-columns: var(--_label) minmax(0, 1fr);
+    gap: var(--stratum-space-6);
+    min-inline-size: 0;
+  }
+  .stratum-dlist[data-layout='stacked'] .stratum-dlist__row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--stratum-space-2);
+  }
+  .stratum-dlist__label {
+    color: var(--stratum-text-muted);
+  }
+  .stratum-dlist__value {
+    margin: 0;
+    min-inline-size: 0;
+    color: var(--stratum-text);
+  }
+}

@@ -19,6 +19,11 @@ export interface NetworkStrings {
   sidebar: {
     label: string;
   };
+  consoleLayout: {
+    collapsePanel: string;
+    expandPanel: string;
+    content: string;
+  };
   metric: {
     bytesTitle: (bytes: string) => string;
     inbound: string;
@@ -312,6 +317,11 @@ export const networkStrings: Omit<NetworkStrings, 'address' | 'portList'> = {
   },
   sidebar: {
     label: 'Main',
+  },
+  consoleLayout: {
+    collapsePanel: 'Collapse the panel',
+    expandPanel: 'Expand the panel',
+    content: 'Main content',
   },
   metric: {
     bytesTitle: (bytes) => `${bytes} bytes`,
