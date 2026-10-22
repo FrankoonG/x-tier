@@ -574,3 +574,40 @@ func TestKeyRingAdapterDerivesTheCurrentDirectoryKey(t *testing.T) {
 		t.Fatal("directory key is not redacted")
 	}
 }
+
+// 12 §6.2: a node publishes at most eight inbounds per realm, and a realm
+// takes no new card past 64 members.
+func TestPublicationLimits(t *testing.T) {
+	X, a, _, _ := threeMembers(t)
+	for i := 2; i <= MaxLocatorsPerNode; i++ {
+		a.publish(t, X, a.locator("node-"+string(rune('a'+i)), "198.51.100.7:443"))
+	}
+	extra, err := a.dir.Sign(a.env(), a.signer, X, a.locator("node-extra", "198.51.100.7:443"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := a.ingest(t, Local(), bundleOf(extra))
+	if result.Applied != 0 || result.Skipped[0].Reason != SkipLimit {
+		t.Fatalf("ninth inbound accepted: %+v", result)
+	}
+	a.publish(t, X, LocatorRemoval{InboundID: "node-main", Tombstone: true})
+	if result := a.ingest(t, Local(), bundleOf(extra)); result.Applied != 1 {
+		t.Fatal("inbound slot freed by a removal was not reusable")
+	}
+
+	full := newNode(t, "full", realmID("full"))
+	full.publish(t, full.realm, full.profile())
+	var cards []addressbook.SignedRecord
+	for i := 1; i <= realm.MaxRealmMembers; i++ {
+		joiner := newNode(t, fmt.Sprintf("joiner-%02d", i), full.realm)
+		card, err := joiner.dir.Sign(joiner.env(), joiner.signer, full.realm, joiner.profile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards = append(cards, card)
+	}
+	result = full.ingest(t, Local(), bundleOf(cards...))
+	if result.Applied != realm.MaxRealmMembers-1 || len(result.Skipped) != 1 || result.Skipped[0].Reason != SkipLimit {
+		t.Fatalf("member limit: applied %d, skipped %+v", result.Applied, result.Skipped)
+	}
+}

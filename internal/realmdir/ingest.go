@@ -252,9 +252,46 @@ func (d *Directory) authorizer(env Env, source Source) addressbook.Authorizer {
 		if !ok {
 			return addressbook.AuthorizedKey{}, addressbook.ErrAuthority
 		}
+		if err := d.admitNewStream(request, env); err != nil {
+			return addressbook.AuthorizedKey{}, err
+		}
 		key.PublicKey = public
 		return key, nil
 	})
+}
+
+// admitNewStream enforces the 12 §6.2 limits on new streams: at most
+// MaxLocatorsPerNode live inbounds per node, and no new card once the realm
+// has realm.MaxRealmMembers cards under the record's epoch. Updates of an
+// existing stream always pass.
+func (d *Directory) admitNewStream(request addressbook.AuthorizationRequest, env Env) error {
+	h := request.Header
+	state, ok := d.realms[h.RealmID]
+	if !ok {
+		return nil
+	}
+	if _, exists := state.Lookup(h.StreamID, env.Now); exists {
+		return nil
+	}
+	count := 0
+	for _, view := range state.Records(env.Now) {
+		switch h.Kind {
+		case addressbook.InboundLocator:
+			if view.Header.Kind == addressbook.InboundLocator && view.Header.SignerNodeID == h.SignerNodeID && !view.Tombstone {
+				count++
+			}
+		case addressbook.MemberProfile:
+			if view.Header.Kind == addressbook.MemberProfile && view.Header.RealmEpoch == h.RealmEpoch {
+				count++
+			}
+		}
+	}
+	switch {
+	case h.Kind == addressbook.InboundLocator && !request.Tombstone && count >= MaxLocatorsPerNode,
+		h.Kind == addressbook.MemberProfile && count >= realm.MaxRealmMembers:
+		return addressbook.ErrLimit
+	}
+	return nil
 }
 
 // profileKey returns the identity key of node's profile in realm id.

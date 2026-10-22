@@ -162,8 +162,9 @@ type AuthorizedKey struct {
 // Authorizer is the trusted integration boundary. It decides who may write
 // the record and how it is bound; it must hold a consistent view for the
 // enclosing transaction. Returning an error wrapping ErrBinding reports a
-// record bound to the wrong epoch and ErrSchema a payload it could not parse;
-// any other error is reported as ErrAuthority.
+// record bound to the wrong epoch, ErrSchema a payload it could not parse
+// and ErrLimit a record over a caller limit; any other error is reported as
+// ErrAuthority.
 type Authorizer interface {
 	Authorize(context.Context, AuthorizationRequest) (AuthorizedKey, error)
 }
@@ -469,6 +470,8 @@ func verify(ctx context.Context, wire []byte, authorizer Authorizer, validator P
 			return verifiedRecord{}, ErrBinding
 		case errors.Is(err, ErrSchema):
 			return verifiedRecord{}, ErrSchema
+		case errors.Is(err, ErrLimit):
+			return verifiedRecord{}, ErrLimit
 		}
 		return verifiedRecord{}, ErrAuthority
 	}
