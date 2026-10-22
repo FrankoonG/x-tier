@@ -212,3 +212,49 @@ func TestIntegrationForkReplacesTheAdoptedKey(t *testing.T) {
 		t.Fatalf("after the fork settled: a %+v, c %+v", infoA, infoC)
 	}
 }
+
+// The inbound compiler holds the ring KeyRing returned. When a commit fails
+// the store reloads what is on disk; the compiler must see that reload, not
+// keep a ring that still carries the rolled-back key and that no later
+// rotation reaches.
+func TestReloadAfterFailedCommitKeepsTheCompilerRing(t *testing.T) {
+	raw := sha256.Sum256([]byte("reload seed"))
+	seed, err := identity.NewNodeSeed(raw[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient, err := realmkey.DeriveRecipientKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := identity.FromSeed(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := newMemoryState()
+	store, err := Open(Config{State: memory, Identity: node, Recipient: recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := store.Create("reload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := store.KeyRing()
+	memory.failCommit(1) // the rotation's ledger commit
+	if _, err := store.Rotate(created.ID, View{}); err == nil {
+		t.Fatal("rotation committed despite the failure")
+	}
+	if store.KeyRing() != ring {
+		t.Fatal("reload swapped the ring the compiler holds")
+	}
+	if current, ok := ring.Current(created.ID); !ok || current.Epoch != realm.FirstEpoch {
+		t.Fatalf("compiler ring kept the rolled-back epoch: %d", current.Epoch)
+	}
+	if _, err := store.Rotate(created.ID, View{}); err != nil {
+		t.Fatal(err)
+	}
+	if current, ok := ring.Current(created.ID); !ok || current.Epoch != realm.FirstEpoch+1 {
+		t.Fatalf("compiler ring missed the next rotation: %d", current.Epoch)
+	}
+}

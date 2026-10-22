@@ -168,16 +168,23 @@ func (b *realmkeyBackend) realms() []realm.RealmID       { return b.ring.Realms(
 func (b *realmkeyBackend) exportSecret() ([]byte, error) { return b.ring.ExportSecret() }
 
 // importSecret loads the keyring object; nil (no object yet) is an empty ring.
+// The ring is replaced in place: KeyRing hands the same pointer to the
+// inbound compiler, which must follow a reload rather than keep a ring the
+// store no longer writes to.
 func (b *realmkeyBackend) importSecret(data []byte) error {
-	if data == nil {
-		b.ring = realmkey.NewKeyRing()
+	ring := realmkey.NewKeyRing()
+	if data != nil {
+		imported, err := realmkey.ImportKeyRing(data)
+		if err != nil {
+			return err
+		}
+		ring = imported
+	}
+	if b.ring == nil {
+		b.ring = ring
 		return nil
 	}
-	ring, err := realmkey.ImportKeyRing(data)
-	if err != nil {
-		return err
-	}
-	b.ring = ring
+	b.ring.ReplaceAll(ring)
 	return nil
 }
 
