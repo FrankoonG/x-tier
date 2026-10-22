@@ -134,6 +134,10 @@ var (
 	// example the state committed but its reconciliation did not answer);
 	// read the realm back before retrying.
 	ErrRealmOutcomeUnknown = errors.New("configops: realm operation outcome unknown")
+	// ErrNoSeedInbound: this node has no node inbound a join token can
+	// describe (raw TCP with TLS or REALITY, or Hysteria2), so it cannot
+	// hand out a token.
+	ErrNoSeedInbound = errors.New("configops: no node inbound can seed a join token")
 )
 
 // Realm error codes (14 WP2.7: the realm. namespace, never domain.request_*).
@@ -159,6 +163,7 @@ const (
 	CodeRealmLeavePending        = "realm.leave_pending"
 	CodeRealmStateCorrupt        = "realm.state_corrupt"
 	CodeRealmOutcomeUnknown      = "realm.outcome_unknown"
+	CodeRealmNoSeedInbound       = "realm.no_seed_inbound"
 	CodeRealmFailed              = "realm.failed"
 )
 
@@ -184,6 +189,8 @@ func RealmErrorCode(err error) string {
 		return CodeRealmNoMemberReachable
 	case errors.Is(err, ErrRealmOutcomeUnknown):
 		return CodeRealmOutcomeUnknown
+	case errors.Is(err, ErrNoSeedInbound):
+		return CodeRealmNoSeedInbound
 	case errors.Is(err, realmkey.ErrInvalidToken):
 		return CodeRealmTokenInvalid
 	case errors.Is(err, xraycredential.ErrCredentialCollision):
