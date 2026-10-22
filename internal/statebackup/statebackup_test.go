@@ -135,18 +135,8 @@ func TestEncryptedCompleteSnapshotRoundTripAndExclusiveRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snapshot.Destroy()
-	// Restoring an identity advances only replay admission to a fresh time
-	// floor. Root keys, book fences, tokens and usage remain exact archive bytes.
-	for _, name := range []string{"circuit-replay.v1.json", "circuit-replay-fence.v1.json", "circuit-replay-enrollment.v1", "circuit-replay-pending.v1.json"} {
-		if len(snapshot.Objects[name]) == 0 {
-			t.Fatal("restore omitted replay floor evidence")
-		}
-		if old, exists := f.snapshot.Objects[name]; exists {
-			snapshot.Objects[name] = bytes.Clone(old)
-		} else {
-			delete(snapshot.Objects, name)
-		}
-	}
+	// Restore writes exact archive bytes: root keys, book fences, tokens and
+	// usage, with no state of its own added.
 	if !statestore.EqualProtectedSnapshots(f.snapshot, snapshot) {
 		t.Fatal("restore regenerated identity, fenced state or tokens")
 	}

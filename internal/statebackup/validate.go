@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/bookstore"
-	"github.com/FrankoonG/x-tier/internal/circuit"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/connectivitystate"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
@@ -135,9 +134,6 @@ func validateStore(ctx context.Context, store *statestore.Store) error {
 		return ErrInvalid
 	}
 	if forwardstate.ValidateStore(ctx, store) != nil {
-		return ErrInvalid
-	}
-	if circuit.ValidateReplay(store) != nil {
 		return ErrInvalid
 	}
 	if connectivitystate.ValidateStore(ctx, store) != nil {
