@@ -119,7 +119,7 @@ type ListenerStatus struct {
 
 // Plane owns one Xray instance and one Rendr runtime for one daemon process.
 type Plane struct {
-	buildingVPN      atomic.Pointer[configstore.Config]
+	buildingVPN   atomic.Pointer[configstore.Config]
 	applyGateOnce sync.Once
 	applyGate     chan struct{}
 	bookHeld      atomic.Bool

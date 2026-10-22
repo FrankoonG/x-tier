@@ -21,9 +21,9 @@ const MaxGroupDepth = 1
 // cannot honour. It is returned before any carrier is dialled.
 var ErrUnsupportedGroup = errors.New("rendradapter: path group shape is unsupported by rendr v2")
 
-// cloneCarrierGroup freezes shape, runtime expectations and callbacks before
-// any factory executes. Cycles, aliases, duplicate path names and mixed
-// terminal expectations cannot be interpreted as a best-effort group. Shapes that
+// cloneCarrierGroup freezes shape and callbacks before any factory executes.
+// Cycles, aliases and duplicate path names cannot be interpreted as a
+// best-effort group. Shapes that
 // Rendr v2 cannot schedule faithfully (nested groups, peak transfer targets)
 // fail closed instead of degrading to a different scheduling policy.
 func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
@@ -33,7 +33,6 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 	seen := map[*CarrierBinding]bool{}
 	names := map[string]bool{}
 	leaves := 0
-	expected := [16]byte{}
 	var visit func(*CarrierBinding, int) (*CarrierBinding, error)
 	visit = func(b *CarrierBinding, depth int) (*CarrierBinding, error) {
 		if b == nil || seen[b] {
@@ -56,14 +55,6 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 				// Leaves need no pinned terminal: Rendr v2 binds the session
 				// to the instance that answered its OPEN and refuses a lane
 				// that reaches another one (instance_mismatch).
-				if b.ExpectedRuntime != ([16]byte{}) {
-					if expected == ([16]byte{}) {
-						expected = b.ExpectedRuntime
-					}
-					if expected != b.ExpectedRuntime {
-						return nil, errors.New("rendradapter: group terminal runtimes differ")
-					}
-				}
 			}
 			if b.Strategy != "" || len(b.PeakTargets) != 0 {
 				return nil, errors.New("rendradapter: leaf cannot own group strategy")
@@ -108,11 +99,7 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 		}
 		return &copy, nil
 	}
-	copy, err := visit(binding, 0)
-	if err == nil && len(copy.Children) != 0 {
-		copy.ExpectedRuntime = expected
-	}
-	return copy, err
+	return visit(binding, 0)
 }
 
 // carrierAuthority derives a context that ends with parent or with any

@@ -266,7 +266,7 @@ func (r *Runtime) admitClaim(claim OriginClaim) (uint32, error) {
 		r.recordError(runtimeErrorProtocol)
 		return rejectOrigin, err
 	}
-	if err := r.adoptAcceptedClaim(claim); err != nil {
+	if err := r.beginAcceptedSession(); err != nil {
 		if errors.Is(err, ErrSessionCapacity) || errors.Is(err, net.ErrClosed) {
 			return rejectCapacity, err
 		}
@@ -276,15 +276,13 @@ func (r *Runtime) admitClaim(claim OriginClaim) (uint32, error) {
 	return 0, nil
 }
 
-func (r *Runtime) abandonAdopted(claim OriginClaim) {
-	finishSecureFlow(claim)
+func (r *Runtime) abandonAdopted(OriginClaim) {
 	r.wg.Done()
 	r.finishSession(&r.activeAccepted)
 }
 
 func (r *Runtime) runAccepted(claim OriginClaim, serve func() error) {
 	go func() {
-		defer finishSecureFlow(claim)
 		defer r.wg.Done()
 		defer r.finishSession(&r.activeAccepted)
 		if err := serve(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {

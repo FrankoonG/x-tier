@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/FrankoonG/rendr/v2"
-	"github.com/FrankoonG/x-tier/internal/nodesession"
 )
 
 // rawPeerToRuntime is a bare Rendr v2 dialer whose every carrier is injected
@@ -104,58 +103,20 @@ func TestAdmissionConsumesEachCarrierClaimOnce(t *testing.T) {
 	}
 }
 
-// A NodeSession reservation moves into the accepted accounting exactly once.
-func TestSecureReservationIsAdoptedOnce(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	target, origin := newTestRuntime(t), newTestRuntime(t)
-	echo := startEcho(t)
-	pair := newSecureAdapterFixture(t, ctx)
-	expected := terminalRuntimeID(t, target)
-	claims := make(chan EgressRequest, 1)
-	if err := target.SetDialers(func(context.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed }, func(ctx context.Context, request EgressRequest) (net.Conn, error) {
-		claims <- request
-		return (&net.Dialer{}).DialContext(ctx, "tcp", echo.Addr().String())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	binding, reservation, accepted := terminalBinding(t, ctx, target, pair, expected, expected)
-	stream, err := origin.DialWithCarrier(ctx, "secure-once", destinationFromAddr(t, echo.Addr().String()), binding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Close()
-	awaitTerminalAccept(t, accepted, true)
-	request := <-claims
-	if err := target.adoptAcceptedClaim(request.Claim.Origin); !errors.Is(err, nodesession.ErrIngress) {
-		t.Fatalf("second adoption of one reservation = %v, want ErrIngress", err)
-	}
-	if code, err := target.admitClaim(request.Claim.Origin); err == nil || code != rejectOrigin {
-		t.Fatalf("second admission of one reservation code=%d err=%v", code, err)
-	}
-	if err := reservation.validate(); err != nil {
-		t.Fatal("refused second adoption disturbed the live flow", err)
-	}
-	if status := target.Status(); status.ActiveAccepted != 1 || status.TotalAccepted != 1 {
-		t.Fatalf("accepted accounting after refused adoption: %+v", status)
-	}
-}
-
 // Group shapes that Rendr v2 cannot schedule faithfully fail closed before
 // any lane is dialled, and the caller's binding is released exactly once.
 func TestUnsupportedGroupShapesFailClosed(t *testing.T) {
 	runtime := newTestRuntime(t)
-	expected := [16]byte{9}
 	for name, build := range map[string]func(dial func(context.Context) (net.Conn, error), release func() error) *CarrierBinding{
 		"peak-targets": func(dial func(context.Context) (net.Conn, error), release func() error) *CarrierBinding {
 			return &CarrierBinding{Strategy: "peak", PeakTargets: []string{"b"}, Release: release, Children: []*CarrierBinding{
-				{Name: "a", ExpectedRuntime: expected, Dial: dial}, {Name: "b", ExpectedRuntime: expected, Dial: dial},
+				{Name: "a", Dial: dial}, {Name: "b", Dial: dial},
 			}}
 		},
 		"nested": func(dial func(context.Context) (net.Conn, error), release func() error) *CarrierBinding {
 			return &CarrierBinding{Strategy: "selector", Release: release, Children: []*CarrierBinding{
-				{Name: "a", ExpectedRuntime: expected, Dial: dial},
-				{Name: "inner", Strategy: "bond", Children: []*CarrierBinding{{Name: "b", ExpectedRuntime: expected, Dial: dial}}},
+				{Name: "a", Dial: dial},
+				{Name: "inner", Strategy: "bond", Children: []*CarrierBinding{{Name: "b", Dial: dial}}},
 			}}
 		},
 	} {
@@ -417,11 +378,10 @@ func TestTerminalAnswersDuplicatePacketOpenWithoutSecondEgress(t *testing.T) {
 func TestOpeningDialFailsFastWhenEveryLaneFails(t *testing.T) {
 	runtime := newTestRuntime(t)
 	laneErr := errors.New("lane refused")
-	expected := [16]byte{7}
 	var dials atomic.Int32
 	dial := func(context.Context) (net.Conn, error) { dials.Add(1); return nil, laneErr }
 	group := &CarrierBinding{Strategy: "bond", Children: []*CarrierBinding{
-		{Name: "a", ExpectedRuntime: expected, Dial: dial}, {Name: "b", ExpectedRuntime: expected, Dial: dial},
+		{Name: "a", Dial: dial}, {Name: "b", Dial: dial},
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

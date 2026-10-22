@@ -114,11 +114,6 @@ func (r *Runtime) DialPacketWithCarrier(ctx context.Context, peerTag string, tar
 		return nil, err
 	}
 	retire := func() { r.scheduleSessionTask(func() { _ = closeRendrConnection(packet, r) }) }
-	if err := verifyBoundRuntime(packet, binding); err != nil {
-		retire()
-		r.recordError(runtimeErrorProtocol)
-		return nil, err
-	}
 	if packet.MaxPayload() < MaxPacketPayload+packetHeader {
 		// The advertised limit must hold for this session; never silently
 		// lower it to whatever the OPEN negotiated.
@@ -403,17 +398,11 @@ type acceptedPacket interface {
 func (r *Runtime) servePacket(packet acceptedPacket, origin OriginClaim, dialer PacketEgressDialer) error {
 	forget := r.observe("accepted", packet)
 	defer forget()
-	flowCtx, releaseFlow := r.acceptedFlowContext(origin)
-	defer releaseFlow()
-	retirement := &sessionRetirement{owner: r, conn: packet, origin: origin}
-	defer func() {
-		// A packet session has no reset: its Close signals the end after the
-		// queued datagrams, and the receipt joins Rendr's release of it.
-		retirement.retire(false)
-		if origin.secure != nil {
-			<-retirement.done
-		}
-	}()
+	flowCtx := r.ctx
+	retirement := &sessionRetirement{owner: r, conn: packet}
+	// A packet session has no reset: its Close signals the end after the
+	// queued datagrams.
+	defer retirement.retire(false)
 	ctx, cancel := context.WithTimeout(flowCtx, r.handshakeTimeout)
 	defer cancel()
 	if err := packet.SetDeadline(time.Now().Add(r.handshakeTimeout)); err != nil {

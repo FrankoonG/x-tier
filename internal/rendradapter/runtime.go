@@ -35,17 +35,15 @@ const (
 	maxConcurrentLiveRendrCloseCallbacks         = 16
 	maxConcurrentRetiringRendrCloseCallbacks     = 32
 
-	// carrierDialTimeout bounds one lane factory call inside Rendr. A secure
-	// lane runs HopSession, terminal NodeSession and TerminalProof within
-	// its own 15 s budget; Rendr's bound only backs that up.
+	// carrierDialTimeout bounds one lane factory call inside Rendr.
 	carrierDialTimeout = 20 * time.Second
 	// sessionLinger bounds the background delivery of a gracefully closed
 	// session before Rendr resets it.
 	sessionLinger = 10 * time.Second
 
 	// The OPEN metadata names X-Tier's in-band session protocol. It carries
-	// no destination: the business OPEN is written in-band only after the
-	// dialer verified the bound terminal runtime.
+	// no destination: the business OPEN is written in-band only after Rendr
+	// bound the session to its terminal runtime.
 	streamSessionMetadata = "xtier-stream/1"
 	packetSessionMetadata = "xtier-packet/1"
 
@@ -178,8 +176,10 @@ func (e *categorizedError) Unwrap() error { return e.cause }
 // outbound tag. innerTarget is X-Tier-owned and must not be user-controlled.
 type StreamDialer func(ctx context.Context, peerTag, innerTarget string) (net.Conn, error)
 
-// OriginClaim is the Xray bearer claim bound to the initial carrier path. It is
-// not a NodeSession proof and must not be promoted to a cryptographic NodeID.
+// OriginClaim is the Xray bearer claim bound to the initial carrier path:
+// Xray authenticated the account, and that is the only proof there is.
+// ClaimedPeerNodeID is what the account maps to. It is not a cryptographic
+// NodeID; it serves display and accounting, never authorization.
 const OriginAssuranceXrayBearer = "xray_bearer"
 
 type OriginClaim struct {
@@ -187,35 +187,10 @@ type OriginClaim struct {
 	ClaimedPeerNodeID string
 	InboundTag        string
 	PrincipalHandle   string
-	secure            *TerminalIngress
-}
-
-func (c OriginClaim) CarrierPeerNodeID() string {
-	if c.secure != nil {
-		if in, ok := c.secure.conn.Ingress(); ok {
-			return in.ImmediateNodeID.String()
-		}
-	}
-	return c.ClaimedPeerNodeID
-}
-func (c OriginClaim) BookID() string {
-	if c.secure != nil {
-		return c.secure.conn.Binding().BookID
-	}
-	return ""
 }
 
 func (c OriginClaim) Validate() error {
-	if c.Assurance == OriginAssuranceNodeSession {
-		if c.secure == nil || c.secure.validate() != nil {
-			return errors.New("rendradapter: live terminal proof required")
-		}
-		binding := c.secure.conn.Binding()
-		ingress, ok := c.secure.conn.Ingress()
-		if !ok || c.ClaimedPeerNodeID != binding.SourceNodeID.String() || c.InboundTag != ingress.InboundID || c.PrincipalHandle != ingress.AccountHandle {
-			return errors.New("rendradapter: secure origin binding mismatch")
-		}
-	} else if c.Assurance != OriginAssuranceXrayBearer || c.secure != nil {
+	if c.Assurance != OriginAssuranceXrayBearer {
 		return errors.New("rendradapter: unsupported origin assurance")
 	}
 	for _, field := range []struct {
@@ -293,9 +268,11 @@ func (d Destination) Address() string {
 }
 
 type RuntimeStatus struct {
-	State            string `json:"state"`
-	ActiveClient     int64  `json:"active_client_sessions"`
-	ActiveAccepted   int64  `json:"active_accepted_sessions"`
+	State          string `json:"state"`
+	ActiveClient   int64  `json:"active_client_sessions"`
+	ActiveAccepted int64  `json:"active_accepted_sessions"`
+	// ReservedAccepted counted NodeSession ingress reservations. They are
+	// gone; it stays zero until the status contract drops it.
 	ReservedAccepted int64  `json:"reserved_accepted_sessions"`
 	PendingCleanup   int64  `json:"pending_cleanup_tasks"`
 	AcceptedFlowIDs  int    `json:"accepted_flow_ids"`
@@ -353,7 +330,6 @@ type Runtime struct {
 	dialWG                  sync.WaitGroup
 	admissionMu             sync.Mutex
 	activeSessions          int64
-	reservedAccepted        int64
 	sessionsDrained         bool
 	sessionsClosed          chan struct{}
 	sessionCloseWG          sync.WaitGroup
@@ -363,9 +339,6 @@ type Runtime struct {
 	rendrWriteHalfCallbacks chan struct{}
 	rendrCloseCallbacks     chan struct{}
 	handshakeTimeout        time.Duration
-	secureMu                sync.Mutex
-	secureWG                sync.WaitGroup
-	secureIngress           map[*TerminalIngress]struct{}
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -427,9 +400,6 @@ func (r *Runtime) SetDialers(stream StreamDialer, egress EgressDialer) error {
 // can admit at most one session. Ownership of conn transfers only after a
 // successful return.
 func (r *Runtime) InjectCarrier(ctx context.Context, claim OriginClaim, conn net.Conn) error {
-	if claim.Assurance != OriginAssuranceXrayBearer {
-		return errors.New("rendradapter: secure carrier requires reserved ingress")
-	}
 	if r == nil || r.rt == nil {
 		return errors.New("rendradapter: runtime unavailable")
 	}
@@ -590,11 +560,6 @@ func (r *Runtime) DialWithCarrier(ctx context.Context, peerTag string, target De
 	interrupt := func() {
 		interruptOnce.Do(func() { r.scheduleSessionAbort(conn, abortProtocol) })
 	}
-	if err := verifyBoundRuntime(conn, binding); err != nil {
-		interrupt()
-		r.recordError(runtimeErrorProtocol)
-		return nil, err
-	}
 	if err := r.openSession(flow.dialCtx, conn, target, interrupt); err != nil {
 		interrupt()
 		r.recordError(categoryOf(err))
@@ -641,19 +606,6 @@ func watchFlow(flow *flowDial, session applicationSession, done <-chan struct{})
 		_ = session.Close()
 	case <-done:
 	}
-}
-
-// verifyBoundRuntime compares the Rendr session's bound peer InstanceID with
-// the frozen terminal expectation. It runs before X-Tier writes the business
-// OPEN, so a mismatched runtime never learns the destination.
-func verifyBoundRuntime(conn dialedSession, binding *CarrierBinding) error {
-	if binding == nil || binding.ExpectedRuntime == ([16]byte{}) {
-		return nil
-	}
-	if [16]byte(conn.PeerInstance()) != binding.ExpectedRuntime {
-		return errors.New("rendradapter: terminal proof and Rendr session runtime differ")
-	}
-	return nil
 }
 
 func (r *Runtime) beginClientAttempt() error {
@@ -869,14 +821,10 @@ func (r *Runtime) Status() RuntimeStatus {
 	if packetSupported {
 		packetMax = MaxPacketPayload
 	}
-	r.admissionMu.Lock()
-	reservedAccepted := r.reservedAccepted
-	r.admissionMu.Unlock()
 	return RuntimeStatus{
 		State:            state,
 		ActiveClient:     r.activeClient.Load(),
 		ActiveAccepted:   r.activeAccepted.Load(),
-		ReservedAccepted: reservedAccepted,
 		PendingCleanup:   r.pendingCleanup.Load(),
 		AcceptedFlowIDs:  flows,
 		TotalClient:      r.totalClient.Load(),
@@ -1008,7 +956,6 @@ func (r *Runtime) beginClose() {
 		r.ingressMu.Lock()
 		r.ingressMu.Unlock()
 		r.revokeClientSessions()
-		r.closeTerminalIngress()
 		r.closeIngresses()
 		go r.shutdown()
 	})
@@ -1076,7 +1023,6 @@ func (r *Runtime) shutdown() {
 	for err := range closeErrors {
 		r.closeErr = errors.Join(r.closeErr, actionableCloseError(err))
 	}
-	r.secureWG.Wait()
 	r.wg.Wait()
 	r.dialWG.Wait()
 	r.clientsWG.Wait()
@@ -1161,7 +1107,7 @@ func (r *Runtime) beginAcceptedSession() error {
 	if r.closing.Load() {
 		return net.ErrClosed
 	}
-	if r.activeAccepted.Load()+r.reservedAccepted >= MaxAcceptedSessions {
+	if r.activeAccepted.Load() >= MaxAcceptedSessions {
 		r.rejectedAccepted.Add(1)
 		return ErrSessionCapacity
 	}
@@ -1179,56 +1125,39 @@ type acceptedStream interface {
 	PeerInstance() rendr.InstanceID
 }
 
-// sessionRetirement ends one accepted Rendr session exactly once and
-// returns a receipt that closes after Rendr released the session (Done), so
-// a secure generation can keep its flow owner through physical cleanup. A
-// graceful end lingers within Rendr's bound unless the origin's authority or
-// the runtime ends first, which turns it into an abort.
+// sessionRetirement ends one accepted Rendr session exactly once, joined by
+// the runtime's session cleanup. A graceful end lingers within Rendr's bound
+// unless the runtime ends first, which turns it into an abort.
 type sessionRetirement struct {
-	owner  *Runtime
-	conn   io.Closer
-	origin OriginClaim
-	once   sync.Once
-	done   <-chan struct{}
+	owner *Runtime
+	conn  io.Closer
+	once  sync.Once
 }
 
 func (s *sessionRetirement) retire(abort bool) {
 	s.once.Do(func() {
-		s.done = s.owner.scheduleJoinedTask(func() {
+		s.owner.scheduleSessionTask(func() {
 			if abort {
 				_ = abortRendrConnection(s.conn, s.owner, abortRevoked)
 			} else {
 				_ = closeRendrConnection(s.conn, s.owner)
 			}
-			authority, release := s.owner.acceptedFlowContext(s.origin)
-			defer release()
-			awaitSessionEnd(s.conn, authority)
+			awaitSessionEnd(s.conn, s.owner.ctx)
 		})
 	})
-}
-
-func (s *sessionRetirement) wait() {
-	s.retire(true)
-	<-s.done
 }
 
 func (r *Runtime) serveAccepted(conn acceptedStream, origin OriginClaim) (resultErr error) {
 	forget := r.observe("accepted", conn)
 	defer forget()
-	flowCtx, releaseFlow := r.acceptedFlowContext(origin)
-	defer releaseFlow()
-	retirement := &sessionRetirement{owner: r, conn: conn, origin: origin}
+	flowCtx := r.ctx
+	retirement := &sessionRetirement{owner: r, conn: conn}
 	closeCarrier := func() { retirement.retire(true) }
 	// graceful is set where X-Tier's last frame must still reach the dialer
 	// (a refusal acknowledgement) or the exchange completed in both
 	// directions; every other end resets the session at once.
 	graceful := false
-	defer func() {
-		retirement.retire(!graceful)
-		if origin.secure != nil {
-			retirement.wait()
-		}
-	}()
+	defer func() { retirement.retire(!graceful) }()
 	handshakeCtx, cancel := context.WithTimeout(flowCtx, r.handshakeTimeout)
 	defer cancel()
 	handshakeWatcher := watchConnectionCancellation(handshakeCtx, nil, func() {
@@ -1287,16 +1216,10 @@ func (r *Runtime) serveAccepted(conn acceptedStream, origin OriginClaim) (result
 		return categorized(category, err)
 	}
 	var upstreamCloseOnce sync.Once
-	var upstreamClosed <-chan struct{}
 	closeUpstream := func() {
-		upstreamCloseOnce.Do(func() { upstreamClosed = r.scheduleJoinedTask(func() { _ = upstream.Close() }) })
+		upstreamCloseOnce.Do(func() { r.scheduleSessionTask(func() { _ = upstream.Close() }) })
 	}
-	defer func() {
-		closeUpstream()
-		if origin.secure != nil {
-			<-upstreamClosed
-		}
-	}()
+	defer closeUpstream()
 	if err := handshakeWatcher.Commit(); err != nil {
 		category := runtimeErrorCanceled
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -1314,12 +1237,7 @@ func (r *Runtime) serveAccepted(conn acceptedStream, origin OriginClaim) (result
 		}
 		return categorized(category, err)
 	}
-	var left, right net.Conn = conn, upstream
-	if origin.secure != nil {
-		left = &authorityFlowConn{Conn: conn, ctx: flowCtx}
-		right = &authorityFlowConn{Conn: upstream, ctx: flowCtx}
-	}
-	proxyErr := proxyStreamWithInterrupt(flowCtx, left, right, func() {
+	proxyErr := proxyStreamWithInterrupt(flowCtx, conn, upstream, func() {
 		closeCarrier()
 		closeUpstream()
 	}, r.scheduleSessionTask, r, nil)
@@ -1469,16 +1387,6 @@ func (r *Runtime) scheduleSessionTask(task func()) {
 		defer r.pendingCleanup.Add(-1)
 		task()
 	}()
-}
-
-// The receipt closes only after callback and accounting complete, so a secure
-// generation can retain its flow owner through physical endpoint cleanup.
-func (r *Runtime) scheduleJoinedTask(task func()) <-chan struct{} {
-	done := make(chan struct{})
-	r.pendingCleanup.Add(1)
-	r.sessionCloseWG.Add(1)
-	go func() { defer close(done); defer r.sessionCloseWG.Done(); defer r.pendingCleanup.Add(-1); task() }()
-	return done
 }
 
 func invokeBoundedRendrCallback(

@@ -10,7 +10,21 @@ import (
 	"time"
 )
 
-func TestCarrierGroupsUseRealVerifiedRuntimeAndPreservePayload(t *testing.T) {
+// bearerLane is one group leaf whose every carrier is injected into server
+// as an Xray-authenticated bearer carrier.
+func bearerLane(name string, server *Runtime) *CarrierBinding {
+	return &CarrierBinding{Name: name, Dial: func(ctx context.Context) (net.Conn, error) {
+		left, right := net.Pipe()
+		if err := server.InjectCarrier(ctx, testOriginClaim, right); err != nil {
+			_ = left.Close()
+			_ = right.Close()
+			return nil, err
+		}
+		return left, nil
+	}}
+}
+
+func TestCarrierGroupsOverBearerLanesPreservePayload(t *testing.T) {
 	for _, strategy := range []string{"selector", "race", "bond", "peak"} {
 		t.Run(strategy, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -22,18 +36,10 @@ func TestCarrierGroupsUseRealVerifiedRuntimeAndPreservePayload(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			first := newSecureAdapterFixture(t, ctx)
-			second := replacementSecureAdapterFixture(t, ctx, first)
-			expected := terminalRuntimeID(t, target)
-			group := &CarrierBinding{Strategy: strategy}
-			for index, pair := range []*secureAdapterFixture{first, second} {
-				binding, _, _ := terminalBinding(t, ctx, target, pair, expected, expected)
-				binding.Name = []string{"primary", "secondary"}[index]
-				group.Children = append(group.Children, binding)
-			}
+			group := &CarrierBinding{Strategy: strategy, Children: []*CarrierBinding{bearerLane("primary", target), bearerLane("secondary", target)}}
 			// A peak group without peak targets compiles to a selector, as
-			// in Rendr v1; peak targets fail closed (see below).
-			conn, err := origin.DialWithCarrier(ctx, "verified-group", destinationFromAddr(t, echo.Addr().String()), group)
+			// in Rendr v1; peak targets fail closed.
+			conn, err := origin.DialWithCarrier(ctx, "bearer-group", destinationFromAddr(t, echo.Addr().String()), group)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,17 +58,19 @@ func TestCarrierGroupsUseRealVerifiedRuntimeAndPreservePayload(t *testing.T) {
 		})
 	}
 }
-func TestCarrierGroupRejectsMixedRuntimeCyclesAndReleasesOnce(t *testing.T) {
-	var a, b [16]byte
-	a[0] = 1
-	b[0] = 2
+
+func TestCarrierGroupRejectsDuplicateNamesCyclesAndReleasesOnce(t *testing.T) {
 	closed := 0
-	leaf := func(name string, id [16]byte) *CarrierBinding {
-		return &CarrierBinding{Name: name, ExpectedRuntime: id, Dial: func(context.Context) (net.Conn, error) { t.Fatal("invalid group dialed"); return nil, nil }, Release: func() error { closed++; return nil }}
+	leaf := func(name string) *CarrierBinding {
+		return &CarrierBinding{Name: name, Dial: func(context.Context) (net.Conn, error) { t.Fatal("invalid group dialed"); return nil, nil }, Release: func() error { closed++; return nil }}
 	}
-	group := &CarrierBinding{Strategy: "bond", Children: []*CarrierBinding{leaf("a", a), leaf("b", b)}}
+	group := &CarrierBinding{Strategy: "bond", Children: []*CarrierBinding{leaf("a"), leaf("a")}}
 	if _, err := cloneCarrierGroup(group); err == nil {
-		t.Fatal("mixed terminal accepted")
+		t.Fatal("duplicate lane names accepted")
+	}
+	unnamed := &CarrierBinding{Strategy: "bond", Children: []*CarrierBinding{leaf("a"), leaf("")}}
+	if _, err := cloneCarrierGroup(unnamed); err == nil {
+		t.Fatal("unnamed lane accepted")
 	}
 	release := carrierRelease(group)
 	release()

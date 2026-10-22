@@ -16,17 +16,14 @@ import (
 type CarrierBinding struct {
 	Dial    func(context.Context) (net.Conn, error)
 	Release func() error
-	// ExpectedRuntime is a frozen, verified terminal proof expectation. When
-	// set, the Rendr session's bound peer InstanceID must agree before any
-	// business OPEN is written.
-	ExpectedRuntime [16]byte
 	// Authority owns the complete logical application flow, across all carrier
 	// redials. A permission generation cancellation closes and joins that flow.
 	Authority context.Context
-	// Groups contain complete independently pinned end-to-end lanes. All leaves
-	// must prove the same terminal Runtime before returning factory success.
-	// Rendr v2 schedules one flat set of carriers per session, so a group may
-	// only contain leaves (see cloneCarrierGroup).
+	// Groups contain complete independently pinned end-to-end lanes. Rendr v2
+	// keeps them on one terminal: a lane that reaches another instance than
+	// the session's is refused (instance_mismatch). Rendr v2 schedules one
+	// flat set of carriers per session, so a group may only contain leaves
+	// (see cloneCarrierGroup).
 	Name        string
 	Strategy    string
 	Children    []*CarrierBinding
@@ -35,9 +32,8 @@ type CarrierBinding struct {
 
 var (
 	// errProbeCarrierRefused keeps Rendr's sessionless probe carriers off
-	// X-Tier lanes: every lane dial is a pinned, authority-bound and, for
-	// NodeSession lanes, terminal-proven carrier that must belong to exactly
-	// one application flow.
+	// X-Tier lanes: every lane dial is a pinned, authority-bound carrier that
+	// must belong to exactly one application flow.
 	errProbeCarrierRefused = errors.New("rendradapter: probe carriers are not dialled on X-Tier lanes")
 	errCarrierNil          = errors.New("rendradapter: carrier factory returned no connection")
 )
