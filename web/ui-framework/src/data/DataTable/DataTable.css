@@ -74,7 +74,7 @@
     cursor: pointer;
     transition: var(--stratum-transition-control);
   }
-  .stratum-data-table__column-toggle:hover {
+  .stratum-data-table__column-toggle:hover:not([aria-disabled='true']) {
     color: var(--stratum-text);
     background: var(--stratum-surface-hover);
   }
@@ -83,6 +83,13 @@
     font-weight: var(--stratum-weight-medium);
     background: var(--stratum-accent-subtle);
     border-color: var(--stratum-accent-border);
+  }
+  /* The last visible column's toggle: still pressed, still focusable, but it
+   * will not turn off. The cursor and the disabled text colour say so, while
+   * the pressed fill and border still tell the reader the column is showing. */
+  .stratum-data-table__column-toggle[aria-disabled='true'] {
+    color: var(--stratum-text-disabled);
+    cursor: not-allowed;
   }
 
   /* -- Resize handle --------------------------------------------------------
