@@ -215,3 +215,55 @@ func sourcePrefix(address netip.Addr) netip.Prefix {
 	}
 	return prefix
 }
+
+// PrincipalStatus is one applied node account and what it uses now. Usage
+// is attributed to a realm and tier, never a node (12 §9.4); the handle is
+// not secret (11 §13.3) and no credential appears.
+type PrincipalStatus struct {
+	InboundTag string
+	Handle     string
+	Principal  realm.Principal
+	// Carriers and RealmConns count admitted carrier streams and
+	// realm-channel connections of this account.
+	Carriers   int
+	RealmConns int
+}
+
+// NodePrincipals lists the applied principal table with current usage,
+// sorted by inbound tag and handle.
+func (p *Plane) NodePrincipals() []PrincipalStatus {
+	if p == nil {
+		return nil
+	}
+	p.applyMu.RLock()
+	routes := p.routes.Load()
+	result := make([]PrincipalStatus, 0, len(routes.nodePrincipals))
+	index := make(map[string]int, len(routes.nodePrincipals))
+	for key, principal := range routes.nodePrincipals {
+		tag, handle := accountKeyParts(key)
+		index[key] = len(result)
+		result = append(result, PrincipalStatus{InboundTag: tag, Handle: handle, Principal: principal})
+	}
+	count := func(table *admissionTable, add func(*PrincipalStatus)) {
+		for _, admission := range table.active {
+			key := xrayconfig.CarrierAccountKey(admission.inboundTag, admission.handle)
+			if position, ok := index[key]; ok && result[position].Principal == admission.principal {
+				add(&result[position])
+			}
+		}
+	}
+	p.carrierMu.Lock()
+	count(&p.carriers, func(status *PrincipalStatus) { status.Carriers++ })
+	p.carrierMu.Unlock()
+	p.serviceMu.Lock()
+	count(&p.services, func(status *PrincipalStatus) { status.RealmConns++ })
+	p.serviceMu.Unlock()
+	p.applyMu.RUnlock()
+	slices.SortFunc(result, func(a, b PrincipalStatus) int {
+		if c := strings.Compare(a.InboundTag, b.InboundTag); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Handle, b.Handle)
+	})
+	return result
+}

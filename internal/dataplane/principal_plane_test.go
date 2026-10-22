@@ -811,3 +811,43 @@ func TestPlaneForceCloseCanRetryLateRecoveryFactoryRetirement(t *testing.T) {
 		t.Fatalf("final CloseContext remained incomplete after release: %v", err)
 	}
 }
+
+// Usage is reported per principal: realm, class and tier with the handle,
+// never a node or a credential.
+func TestNodePrincipalsReportUsageByPrincipal(t *testing.T) {
+	member, grant := memberPrincipal(1), grantPrincipal(1, 1)
+	plane, runtime, _ := startPrincipalPlane(t, map[int64]map[string]realm.Principal{
+		1: principalTable(t, xrayconfig.NodeVLESSTag, member, grant),
+	})
+	holdCarrier(t, plane, runtime, mustHandle(t, member), testSource)
+	holdCarrier(t, plane, runtime, mustHandle(t, member), netip.MustParseAddr("198.51.100.7"))
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	plane.SetRealmHandler(func(context.Context, *RealmConn) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	})
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
+	go func() {
+		_ = plane.ServeRealm(context.Background(), xraybridge.RealmRequest{
+			InboundTag: xrayconfig.NodeVLESSTag, AuthenticatedUser: mustHandle(t, grant), Service: xraybridge.ServiceSync,
+		}, left)
+	}()
+	<-started
+	got := plane.NodePrincipals()
+	want := []PrincipalStatus{
+		{InboundTag: xrayconfig.NodeVLESSTag, Handle: mustHandle(t, grant), Principal: grant, RealmConns: 1},
+		{InboundTag: xrayconfig.NodeVLESSTag, Handle: mustHandle(t, member), Principal: member, Carriers: 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("NodePrincipals = %+v", got)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("NodePrincipals[%d] = %+v, want %+v", index, got[index], want[index])
+		}
+	}
+}
