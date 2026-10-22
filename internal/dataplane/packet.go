@@ -26,6 +26,9 @@ func (p *Plane) DialPacket(ctx context.Context, request xraybridge.UserRequest) 
 	if p.isManagedRequest(request.InboundTag) {
 		return p.dialManagedPacket(ctx, request)
 	}
+	if p.isNodeRequest(request.InboundTag) {
+		return nil, errNodeRouteHasNoUserEgress
+	}
 	ctx, request, finishInbound, fromManaged, err := p.bindIntentInbound(ctx, request)
 	if err != nil {
 		return nil, err
@@ -75,11 +78,17 @@ func (p *Plane) DialPacket(ctx context.Context, request xraybridge.UserRequest) 
 	return watchIntentPacket(ctx, conn)
 }
 
-func (p *Plane) dialPacketEgress(ctx context.Context, authorization *egressAuthorizationSnapshot, request rendradapter.EgressRequest) (rendradapter.PacketEndpoint, error) {
+// ErrEgressAuthorizationInvalid: the flow's origin claim is no longer the
+// current principal of its account, or may not forward.
+var ErrEgressAuthorizationInvalid = errors.New("dataplane: egress authorization is invalid")
+
+// dialPacketEgress is dialEgress for packet flows. The endpoint re-checks
+// the claim on every read and write.
+func (p *Plane) dialPacketEgress(ctx context.Context, request rendradapter.EgressRequest) (rendradapter.PacketEndpoint, error) {
 	if request.Validate() != nil {
 		return nil, ErrEgressAuthorizationInvalid
 	}
-	policy, allowed := p.egressPolicyForNetwork(authorization, request.Claim.Origin, "udp")
+	policy, allowed := p.forwardPolicy(request.Claim.Origin)
 	if !allowed {
 		p.egressDenials.Add(1)
 		return nil, errors.New("dataplane: UDP egress is not authorized")
@@ -89,7 +98,7 @@ func (p *Plane) dialPacketEgress(ctx context.Context, authorization *egressAutho
 		p.egressDenials.Add(1)
 		return nil, err
 	}
-	authorized := func() bool { _, ok := p.egressPolicyForNetwork(authorization, request.Claim.Origin, "udp"); return ok }
+	authorized := func() bool { return p.egressClaimAuthorized(request.Claim.Origin) }
 	for _, candidate := range candidates {
 		if !authorized() {
 			return nil, ErrEgressAuthorizationInvalid

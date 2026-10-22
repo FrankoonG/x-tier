@@ -52,12 +52,12 @@ func TestApplyBindFailureRestoresPreviousInboundAndAppliedRevision(t *testing.T)
 	metadataOnly := entryConfig(oldSOCKS, bCarrier)
 	metadataOnly.Revision = 2
 	metadataOnly.Node.DisplayName = "metadata-only revision"
-	previousAuthorization := a.activeEgressAuthorization()
+	previousAuthorization := a.Status().EgressAuthorizationDigest
 	if err := a.Apply(context.Background(), metadataOnly); err != nil {
 		t.Fatal(err)
 	}
 	if status := a.Status(); status.AppliedRevision != 2 || status.EgressAuthorizationRevision != 2 ||
-		a.activeEgressAuthorization() != previousAuthorization {
+		status.EgressAuthorizationDigest != previousAuthorization {
 		t.Fatalf("metadata-only apply status = %+v", status)
 	}
 
@@ -1047,6 +1047,16 @@ type fakeRendrRuntime struct {
 	closeStartOnce  sync.Once
 	closeRelease    <-chan struct{}
 	forceCalls      int
+	revokeCalls     int
+	revokeMatch     func(rendradapter.OriginClaim) bool
+	revokeRelease   <-chan struct{}
+	claims          chan rendradapter.OriginClaim
+}
+
+func (r *fakeRendrRuntime) revocations() (int, func(rendradapter.OriginClaim) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.revokeCalls, r.revokeMatch
 }
 
 // pinnedFakeRendrRuntime lets a route-bound dial, which pins its outbound,
@@ -1114,14 +1124,36 @@ func (r *fakeRendrRuntime) Dial(ctx context.Context, _ string, _ rendradapter.De
 	}
 }
 
-func (r *fakeRendrRuntime) InjectCarrier(_ context.Context, _ rendradapter.OriginClaim, conn net.Conn) error {
+func (r *fakeRendrRuntime) InjectCarrier(_ context.Context, claim rendradapter.OriginClaim, conn net.Conn) error {
 	if !r.acceptCarrier {
 		return errors.New("fake rendr carrier injection is unavailable")
+	}
+	if r.claims != nil {
+		select {
+		case r.claims <- claim:
+		default:
+		}
 	}
 	if r.injected != nil {
 		select {
 		case r.injected <- conn:
 		default:
+		}
+	}
+	return nil
+}
+
+func (r *fakeRendrRuntime) RevokeOrigins(ctx context.Context, match func(rendradapter.OriginClaim) bool) error {
+	r.mu.Lock()
+	r.revokeCalls++
+	r.revokeMatch = match
+	release := r.revokeRelease
+	r.mu.Unlock()
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return errors.Join(rendradapter.ErrRevocationIncomplete, ctx.Err())
 		}
 	}
 	return nil

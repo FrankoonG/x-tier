@@ -13,9 +13,10 @@ import (
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
-// Per-source egress grants are removed and no node carrier is authenticated
-// before realm principals exist, so egress requested over an inbound carrier
-// is denied before any DNS lookup.
+// Per-source egress grants are removed: egress over an inbound carrier is
+// allowed only for a claim whose principal is in the applied table, so a
+// well-formed claim of an account that is not there is denied before any
+// DNS lookup.
 func TestRemoteEgressIsDeniedWithoutNodePrincipals(t *testing.T) {
 	cfg := configstore.DefaultConfig()
 	cfg.Revision = 1
@@ -31,18 +32,13 @@ func TestRemoteEgressIsDeniedWithoutNodePrincipals(t *testing.T) {
 	}
 	request := rendradapter.EgressRequest{
 		Claim: rendradapter.FlowClaim{
-			Origin: rendradapter.OriginClaim{
-				Assurance:         rendradapter.OriginAssuranceXrayBearer,
-				ClaimedPeerNodeID: "node-0000000000000000000000000000000a",
-				InboundTag:        xrayconfig.NodeVLESSTag,
-				PrincipalHandle:   "xp.000000000000000000000000",
-			},
+			Origin:         testClaim(xrayconfig.NodeVLESSTag, memberPrincipal(1)),
 			FlowID:         [16]byte{1},
 			PeerInstanceID: rendradapter.PeerInstanceID{1},
 		},
 		Destination: rendradapter.Destination{Host: "origin.example", Port: 443},
 	}
-	if _, allowed := plane.egressPolicyFor(plane.activeEgressAuthorization(), request.Claim.Origin); allowed {
+	if _, allowed := plane.forwardPolicy(request.Claim.Origin); allowed {
 		t.Fatal("remote egress was authorized without a node principal")
 	}
 	if conn, err := plane.dialEgress(context.Background(), request); err == nil || conn != nil {

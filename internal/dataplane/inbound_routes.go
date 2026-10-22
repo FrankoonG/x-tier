@@ -3,7 +3,6 @@ package dataplane
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"time"
 
@@ -162,7 +161,7 @@ func (p *Plane) resolveInboundRoute(tag string) (xraybridge.RouteKind, bool) {
 	}
 	switch routes.kinds[tag] {
 	case xrayconfig.RouteCarrier:
-		return xraybridge.RouteCarrier, true
+		return xraybridge.RouteNode, true
 	case xrayconfig.RouteUser:
 		return xraybridge.RouteUserEgress, true
 	case xrayconfig.RouteNativeDirect:
@@ -242,7 +241,7 @@ func (p *Plane) dispatchNative(ctx context.Context, link *transport.Link) error 
 func nativeInboundOptions(compiled *xrayconfig.Compiled, configs []*core.InboundHandlerConfig) xrayrt.InboundOptions {
 	var options xrayrt.InboundOptions
 	for _, config := range configs {
-		if config != nil && (compiled.Routes[config.Tag].Kind == xrayconfig.RouteNativeDirect || compiled.Routes[config.Tag].Kind == xrayconfig.RouteManagedUser || compiled.Routes[config.Tag].RouteIntentID != "") {
+		if config != nil && (compiled.Routes[config.Tag].Kind == xrayconfig.RouteNativeDirect || managedUserRoute(compiled.Routes[config.Tag]) || compiled.Routes[config.Tag].RouteIntentID != "") {
 			options.InstanceTags = append(options.InstanceTags, config.Tag)
 		}
 	}
@@ -273,23 +272,26 @@ func retainNativeInstanceModes(previous, next *xrayconfig.Compiled, configs []*c
 	return retained
 }
 
-func isCarrierRoute(routes *routeTable, tag string) bool {
-	if routes == nil {
-		return false
-	}
-	if routes.kinds != nil {
-		return routes.kinds[tag] == xrayconfig.RouteCarrier
-	}
-	// Compatibility with old snapshots constructed by internal tests.
-	return tag == xrayconfig.NodeVLESSTag
+// isNodeRoute reports whether tag is a node or both inbound. The compiler's
+// kind for it is xrayconfig.RouteCarrier; the bridge dispatches it as
+// xraybridge.RouteNode.
+func isNodeRoute(routes *routeTable, tag string) bool {
+	return routes != nil && routes.kinds[tag] == xrayconfig.RouteCarrier
 }
 
-func hasCarrierForTag(routes *routeTable, tag string) bool {
+// managedUserRoute reports whether a route serves managed user accounts:
+// a user inbound with managed users, or a both inbound.
+func managedUserRoute(route xrayconfig.InboundRoute) bool {
+	return route.Kind == xrayconfig.RouteManagedUser || (route.Kind == xrayconfig.RouteCarrier && route.ManagedUsers)
+}
+
+// hasPrincipalForTag reports whether any node account is applied on tag.
+func hasPrincipalForTag(routes *routeTable, tag string) bool {
 	if routes == nil {
 		return false
 	}
-	for key := range routes.carrierPeers {
-		if tag == xrayconfig.NodeVLESSTag && !strings.ContainsRune(key, '\x00') || strings.HasPrefix(key, tag+"\x00") {
+	for key := range routes.nodePrincipals {
+		if keyTag, _ := accountKeyParts(key); keyTag == tag {
 			return true
 		}
 	}
