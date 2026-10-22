@@ -38,6 +38,9 @@ func Classify(args []string) (Operation, error) {
 			return Operation{}, ErrCommand
 		}
 	}
+	if len(args) >= 2 && args[0] == "realm" {
+		return classifyRealm(args)
+	}
 	if len(args) < 2 || args[0] != "local" {
 		return Operation{}, ErrCommand
 	}
@@ -135,6 +138,21 @@ func Classify(args []string) (Operation, error) {
 		return op, ErrCommand
 	}
 	return op, nil
+}
+
+// classifyRealm admits the realm reads to SSH remote as node reads and
+// nothing else: exporting a token would carry the realm key out over a
+// channel that is not the reviewed exit, and joining, leaving, kicking,
+// rotating, creating or renaming would change the target's realm membership,
+// which no remote path may do (11 §13.2, §14.2). An unknown realm command
+// fails closed like every other unknown command.
+func classifyRealm(args []string) (Operation, error) {
+	switch args[1] {
+	case "list", "show", "members", "events", "credentials", "tree":
+		return Operation{Scope: "node.read"}, nil
+	default:
+		return Operation{}, ErrCommand
+	}
 }
 
 func ValidateCommand(req controlapi.Request, allow []string) (Operation, error) {
