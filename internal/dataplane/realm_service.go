@@ -91,10 +91,6 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 	if p == nil || ctx == nil || conn == nil || request.AuthenticatedUser == "" {
 		return fmt.Errorf("dataplane: realm principal is not authorized: %w", xraybridge.ErrUnknownPrincipal)
 	}
-	handler := p.realmHandler.Load()
-	if handler == nil || *handler == nil {
-		return ErrRealmServiceUnavailable
-	}
 	p.applyMu.RLock()
 	tag := p.logicalInboundTag(request.InboundTag)
 	principal, ok := p.routes.Load().nodePrincipal(tag, request.AuthenticatedUser)
@@ -105,6 +101,11 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 	if !serviceAllowed(request.Service, principal.Class) {
 		p.applyMu.RUnlock()
 		return fmt.Errorf("dataplane: realm service is not allowed: %w", xraybridge.ErrServiceRefused)
+	}
+	handler := p.realmHandler.Load()
+	if handler == nil || *handler == nil {
+		p.applyMu.RUnlock()
+		return ErrRealmServiceUnavailable
 	}
 	tracked := newCloseObservedConn(conn)
 	p.lifecycleMu.RLock()
