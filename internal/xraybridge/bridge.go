@@ -44,6 +44,33 @@ const (
 	RouteUserEgress
 	RouteNativeDirect
 	RouteNativePeer
+	// RouteNode marks a node or both inbound (12 §10.1). The authenticated
+	// handle is resolved to a realm.Principal first: user principals take
+	// the user egress path, node principals are dispatched by request target
+	// to the reserved services below. New rejects it until that dispatch
+	// exists, so the kind fails closed.
+	RouteNode
+)
+
+// Reserved request targets of node principals (12 §10.2). The .invalid
+// top-level domain never resolves (RFC 6761), so a target leaking to a real
+// egress fails instead of reaching a host.
+const (
+	// ReservedTargetSuffix is the host suffix shared by every reserved target;
+	// any host ending in it belongs to the realm service handler.
+	ReservedTargetSuffix = ".xtier.invalid"
+	// ReservedTargetPort is the port of every reserved target.
+	ReservedTargetPort = 1
+
+	// CarrierTarget hands the stream to the rendr carrier, replacing the
+	// magic 127.0.0.1:1 target.
+	CarrierTarget = "carrier.xtier.invalid:1"
+	// ControlTarget is remote full control over the /v1/domain/* contract.
+	ControlTarget = "control.xtier.invalid:1"
+	// SyncTarget is directory sync: summary, fetch, push and catchup.
+	SyncTarget = "sync.xtier.invalid:1"
+	// TransitTarget is the transit service: port-mapping requests.
+	TransitTarget = "transit.xtier.invalid:1"
 )
 
 // UserRequest is the authenticated request passed to the user egress.
@@ -333,7 +360,7 @@ func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserReques
 		return 0, UserRequest{}, ErrInvalidTarget
 	}
 	if target.Network == xnet.Network_UDP {
-		if route == RouteCarrier || h.packetEgress == nil {
+		if route == RouteCarrier || route == RouteNode || h.packetEgress == nil {
 			return 0, UserRequest{}, ErrUnsupportedUDP
 		}
 	}
