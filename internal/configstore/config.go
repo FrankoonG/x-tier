@@ -246,6 +246,7 @@ func loadOrMigrateWithLock(path string, persistMissing bool, withLock func(func(
 	}
 	return cfg, migrated, nil
 }
+
 // decodeMigratableConfig decodes a document of an older schema with its
 // frozen decoder and migrates it to the current schema. The report lists what
 // the migration dropped or changed; MigrationReportFor recomputes it.
@@ -816,6 +817,7 @@ func validateNodeListener(in InboundConfig) error {
 	}
 	return nil
 }
+
 // ValidateIsolatedPlaintextEndpoint confines the initial VLESS/TCP plaintext
 // carrier to explicitly isolated networks. Public deployment requires a
 // cryptographically protected Xray transport, which is not implemented yet.
@@ -856,4 +858,3 @@ func canonicalListenEndpoint(address string) (string, error) {
 	}
 	return net.JoinHostPort(ip.String(), strconv.FormatUint(port, 10)), nil
 }
-

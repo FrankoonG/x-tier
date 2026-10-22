@@ -205,4 +205,3 @@ func TestNativeSOCKSUDPAssociatePreservesDatagrams(t *testing.T) {
 		}
 	}
 }
-

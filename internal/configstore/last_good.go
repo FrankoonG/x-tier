@@ -248,6 +248,7 @@ func checkRestoreIdentity(checkpoint Config, activePayload []byte, activeReadErr
 	}
 	return nil
 }
+
 // recoverableConfigNodeID returns the node identity an active document
 // claims. An invalid document still names its node: restoring a checkpoint
 // of another node over it would silently replace this node's identity.

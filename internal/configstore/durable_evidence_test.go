@@ -174,4 +174,3 @@ func TestObjectRestoreAcceptsManagedLegacyBackupWithoutRevision(t *testing.T) {
 		t.Fatalf("legacy backup restore result=%+v error=%v", result, err)
 	}
 }
-

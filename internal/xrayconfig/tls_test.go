@@ -22,4 +22,3 @@ func (source testCertificateSource) LoadTrustAnchors(id string) ([]byte, error) 
 	}
 	return []byte(record.CertificatePEM), nil
 }
-

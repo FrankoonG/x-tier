@@ -69,4 +69,3 @@ func newCATLSRecords(t *testing.T) (statestore.TLSCertificateRecord, statestore.
 	rootPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}))
 	return statestore.TLSCertificateRecord{ID: "root", Name: "Test root", CertificatePEM: rootPEM}, statestore.TLSCertificateRecord{ID: "signed-node", Name: "Signed node", CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})) + rootPEM, PrivateKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateDER}))}
 }
-

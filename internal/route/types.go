@@ -95,7 +95,6 @@ func (t Topology) Edge(from, to NodeID) (Edge, bool) {
 	return Edge{}, false
 }
 
-
 type RouteIntent struct {
 	Paths        []string     `json:"paths"`
 	Strategy     Strategy     `json:"strategy"`

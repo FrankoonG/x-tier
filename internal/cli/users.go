@@ -150,4 +150,3 @@ func localUser(g globals, args []string, out io.Writer) error {
 		return map[string]any{"action": "user-" + action, "id": id}, nil
 	})
 }
-

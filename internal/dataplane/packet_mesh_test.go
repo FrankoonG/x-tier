@@ -34,4 +34,3 @@ func meshPacketOrigin(t *testing.T) (net.PacketConn, *atomic.Int64) {
 func meshPacketRequest(cfg configstore.Config, host string, port int) xraybridge.UserRequest {
 	return xraybridge.UserRequest{InboundTag: configstore.InboundRuntimeTag(cfg.Inbounds[0]), Target: xnet.UDPDestination(xnet.ParseAddress(host), xnet.Port(port))}
 }
-

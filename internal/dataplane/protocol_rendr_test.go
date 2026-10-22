@@ -278,4 +278,3 @@ func meshProtocolAssertUDPRefusal(t *testing.T, entry *Plane, inbound configstor
 		t.Fatal("applied native mesh route did not reject UDP without its own grant")
 	}
 }
-
