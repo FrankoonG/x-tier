@@ -61,10 +61,9 @@ have that ownership with private directory/file permissions. An incompatible
 existing owner is an error, not an invitation to recursively change ownership.
 Only the configuration directory is writable inside the service sandbox.
 
-The service starts without Web, bootstrap listeners, or public management
-listeners. Local CLI control binds to `127.0.0.1:19090`; choose a different
-unprivileged port with install-only `--control-port`. No node listener is
-created by the installer. The daemon initializes its normal empty config/state
+The service starts without Web or public management listeners. Local CLI
+control binds to `127.0.0.1:19090`; choose a different unprivileged port with
+install-only `--control-port`. No node listener is created by the installer. The daemon initializes its normal empty config/state
 on first start. Configure identity and other features through its CLI:
 
 ```sh

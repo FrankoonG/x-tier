@@ -30,15 +30,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	webRoot := fs.String("web-root", os.Getenv("XTIER_WEB_ROOT"), "built frontend directory served by --web")
 	webHosts := fs.String("web-host", os.Getenv("XTIER_WEB_HOSTS"), "comma-separated hostnames allowed to access the HTTPS panel")
 	webInsecurePrivateNetwork := fs.Bool("web-insecure-private-network", false, "removed: the panel requires HTTPS")
-	bootstrapListen := fs.String("bootstrap-listen", "", "optional direct bootstrap TLS listen IP:port")
-	bootstrapBook := fs.String("bootstrap-book", "", "book ID owned by the original governance administrator")
-	bootstrapInbound := fs.String("bootstrap-inbound", "", "bootstrap helper inbound resource explicitly covered by its grant")
 	vpnRoot := fs.String("vpn-runtime-root", "", "existing private runtime directory for owned Linux VPN services")
 	vpnHelper := fs.String("vpn-helper", "", "absolute xtierctl executable for owned PPP hooks")
 	charon := fs.String("charon", "", "absolute strongSwan charon executable")
-	nodeListen := fs.String("node-listen", "", "optional authenticated address-sync listen IP:port")
-	nodeBook := fs.String("node-book", "", "locally installed book used for address-sync")
-	nodeInbound := fs.String("node-inbound", "", "address-sync resource covered by an explicit sync grant")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -69,8 +63,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	d, err := daemon.Start(ctx, daemon.Options{VPNRuntimeRoot: *vpnRoot, VPNHelper: *vpnHelper, CharonExecutable: *charon,
-		NodeListen: *nodeListen, NodeBookID: *nodeBook, NodeInboundID: *nodeInbound,
-		BootstrapListen: *bootstrapListen, BootstrapBookID: *bootstrapBook, BootstrapInboundID: *bootstrapInbound,
 		ConfigPath:      *configPath,
 		ControlAddr:     *controlAddr,
 		WebAddr:         *webAddr,
@@ -84,12 +76,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "READY control=%s", d.Addr())
 	if d.WebAddr() != "" {
 		fmt.Fprintf(stdout, " web=https://%s", d.WebAddr())
-	}
-	if d.BootstrapAddr() != "" {
-		fmt.Fprintf(stdout, " bootstrap=tls://%s", d.BootstrapAddr())
-	}
-	if d.NodeServiceAddr() != "" {
-		fmt.Fprintf(stdout, " node=tls://%s", d.NodeServiceAddr())
 	}
 	fmt.Fprintf(stdout, " config=%s\n", d.ConfigPath())
 	if err := d.Wait(); err != nil {

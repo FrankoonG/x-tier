@@ -9,11 +9,8 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/bookruntime"
-	"github.com/FrankoonG/x-tier/internal/bootstrapauth"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/connectivity"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
@@ -32,12 +29,6 @@ type Options struct {
 	VPNRuntimeRoot             string
 	VPNHelper                  string
 	CharonExecutable           string
-	NodeListen                 string
-	NodeBookID                 string
-	NodeInboundID              string
-	BootstrapListen            string
-	BootstrapBookID            string
-	BootstrapInboundID         string
 	ConfigPath                 string
 	ControlAddr                string
 	WebAddr                    string
@@ -103,8 +94,6 @@ type Daemon struct {
 	vpnOptions        vpn.Options
 	connectivity      *connectivity.Service
 	connectivityDone  chan struct{}
-	nodeService       *bookruntime.NodeService
-	books             *bookruntime.Runtime
 	configPath        string
 	runtimeConfigPath string
 	startedAt         time.Time
@@ -126,9 +115,6 @@ type Daemon struct {
 	observedConfig configObservation
 
 	applyPersistMu       sync.Mutex
-	bookSecurityOnce     sync.Once
-	bookSecurityGate     chan struct{}
-	bookSecurityHeld     atomic.Bool
 	operationMu          sync.Mutex
 	operations           sync.WaitGroup
 	operationsClosing    bool
@@ -221,7 +207,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	if controlAddr == "" {
 		controlAddr = controlapi.DefaultAddr
 	}
-	if err := ValidateMappingListeners(ctx, stateStore, controlAddr, opts.WebAddr, opts.NodeListen, opts.BootstrapListen); err != nil {
+	if err := ValidateMappingListeners(ctx, stateStore, controlAddr, opts.WebAddr); err != nil {
 		return nil, err
 	}
 	bootID, err := newBootID()
@@ -282,32 +268,6 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	}
 	d.recordLastKnownGood(persistedRevision, "")
 	d.setStartupRollback(startupRollback)
-	books, err := bookruntime.New(daemonCtx, stateStore, bookruntime.Options{BookID: opts.BootstrapBookID, InboundID: opts.BootstrapInboundID, Listen: opts.BootstrapListen, Limits: bootstrapauth.Limits{MaxSessions: 8, SessionBudget: 10 * time.Second, AuthorizationBudget: time.Second, MonitorInterval: 50 * time.Millisecond}, MaxClients: 8, MaxAccepted: 8, DialTimeout: 3 * time.Second})
-	if err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("daemon.bootstrap_start: %w", err), closeRuntimePlane(runtimePlane, d.retryDelay, d.shutdownLimit))
-	}
-	d.books = books
-	defer func() {
-		if !started {
-			closeCtx, stop := context.WithTimeout(context.Background(), d.shutdownLimit)
-			defer stop()
-			_ = books.Close(closeCtx)
-		}
-	}()
-	nodeService, err := bookruntime.NewNodeService(daemonCtx, stateStore, bookruntime.NodeOptions{BookID: opts.NodeBookID, InboundID: opts.NodeInboundID, Listen: opts.NodeListen, MaxSessions: 8, Budget: 15 * time.Second})
-	if err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("daemon.node_service_start: %w", err), closeRuntimePlane(runtimePlane, d.retryDelay, d.shutdownLimit))
-	}
-	d.nodeService = nodeService
-	defer func() {
-		if !started {
-			closeCtx, stop := context.WithTimeout(context.Background(), d.shutdownLimit)
-			defer stop()
-			_ = nodeService.Close(closeCtx)
-		}
-	}()
 	d.connectivity, err = connectivity.NewService(daemonCtx, connectivity.Options{Store: connectivityStore{State: stateStore}, ValidateEndpoint: d.validateMappingEndpoint, ValidateCleanup: d.validateMappingCleanup, ValidateSource: connectivity.ValidateSelection})
 	if err != nil {
 		cancel()
@@ -718,24 +678,6 @@ func (d *Daemon) finish(err error) {
 		shutdownLimit = defaultRuntimePlaneShutdownLimit
 	}
 	shutdownDeadline := time.Now().Add(shutdownLimit)
-	if d.books != nil {
-		closeCtx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
-		closeErr := d.books.Close(closeCtx)
-		cancel()
-		err = errors.Join(err, closeErr)
-		if closeErr != nil {
-			err = errors.Join(err, d.books.Close(context.Background()))
-		}
-	}
-	if d.nodeService != nil {
-		closeCtx, cancel := context.WithDeadline(context.Background(), shutdownDeadline)
-		closeErr := d.nodeService.Close(closeCtx)
-		cancel()
-		err = errors.Join(err, closeErr)
-		if closeErr != nil {
-			err = errors.Join(err, d.nodeService.Close(context.Background()))
-		}
-	}
 	operationDone := d.operationsDone()
 	operationBudget := shutdownLimit / 4
 	if operationBudget <= 0 {

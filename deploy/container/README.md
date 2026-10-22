@@ -110,14 +110,10 @@ state mode 0700 and shell umask 0077. Local control is available only inside the
 container at `127.0.0.1:19090`; no control/Web port is published. Configure users,
 inbounds and other resources through `docker compose exec ... xtierctl`.
 
-To serve node synchronization or bootstrap, set all three corresponding public
-resource fields. Book IDs and grant/resource bindings must already be valid;
-setting these variables does not create authorization:
+To publish a configured node inbound, name its host binding and ports.
+Publishing a port does not create the inbound or any authorization:
 
 ```sh
-export XTIER_NODE_LISTEN="$NODE_CONTAINER_LITERAL_IP_AND_PORT"
-export XTIER_NODE_BOOK="$INSTALLED_BOOK_ID"
-export XTIER_NODE_INBOUND="$AUTHORIZED_SYNC_RESOURCE_ID"
 export XTIER_NODE_BIND_IP="$EXPLICIT_HOST_BIND_IP"
 export XTIER_NODE_TCP_PORT="$NODE_HOST_TCP_PORT"
 export XTIER_NODE_TCP_CONTAINER_PORT="$NODE_CONTAINER_TCP_PORT"
@@ -128,14 +124,10 @@ docker compose -p xtier -f deploy/container/compose.yaml \
   -f deploy/container/compose.node-tcp.yaml up -d xtier
 ```
 
-For bootstrap, use `XTIER_BOOTSTRAP_LISTEN`, `XTIER_BOOTSTRAP_BOOK`,
-`XTIER_BOOTSTRAP_INBOUND`, `XTIER_BOOTSTRAP_BIND_IP`,
-`XTIER_BOOTSTRAP_TCP_PORT`, `XTIER_BOOTSTRAP_CONTAINER_PORT` and the
-`compose.bootstrap-port.yaml` override plus preflight `--bootstrap-port`.
-For a configured TCP+UDP node listener use `compose.node-ports.yaml` and
+For a configured TCP+UDP node inbound use `compose.node-ports.yaml` and
 preflight `--node-ports` instead of the TCP-only override. Port publication is
 always explicit; use the same overrides for before/after checks and lifecycle
-commands. These variables contain resource selectors, never credentials.
+commands. These variables contain addresses and ports, never credentials.
 
 ## Stop, recreate, upgrade and rollback
 

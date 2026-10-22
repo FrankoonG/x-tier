@@ -180,7 +180,6 @@ def main():
     parser.add_argument("--phase", choices=("before", "after"), default="before")
     parser.add_argument("--node-ports", action="store_true")
     parser.add_argument("--node-tcp", action="store_true")
-    parser.add_argument("--bootstrap-port", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", args.project_name):
         parser.error("invalid project name")
@@ -201,8 +200,6 @@ def main():
         if args.node_ports:
             parser.error("choose --node-tcp or --node-ports, not both")
         files.append(directory / "compose.node-tcp.yaml")
-    if args.bootstrap_port:
-        files.append(directory / "compose.bootstrap-port.yaml")
     inspect_compose(files, args.project_name, args.phase, inventory)
 
 

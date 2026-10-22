@@ -1,4 +1,0 @@
-services:
-  xtier:
-    ports:
-      - "${XTIER_BOOTSTRAP_BIND_IP:?Set an explicit host IP}:${XTIER_BOOTSTRAP_TCP_PORT:?Set the public bootstrap port}:${XTIER_BOOTSTRAP_CONTAINER_PORT:?Set the configured bootstrap container port}/tcp"

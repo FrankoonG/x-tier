@@ -122,7 +122,6 @@ type Plane struct {
 	buildingVPN   atomic.Pointer[configstore.Config]
 	applyGateOnce sync.Once
 	applyGate     chan struct{}
-	bookHeld      atomic.Bool
 	userManager   *userruntime.Manager
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -555,10 +554,10 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		return err
 	}
 	defer p.unlockApplyGate()
-	return p.applyGated(ctx, cfg, false)
+	return p.applyGated(ctx, cfg)
 }
 
-func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, refreshBooks bool) error {
+func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config) error {
 	p.reconcileMu.Lock()
 	defer p.reconcileMu.Unlock()
 	if p.ctx == nil || p.ctx.Err() != nil {
@@ -587,7 +586,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, refreshB
 		))
 	}
 	wasFailStopped := p.failStopped
-	candidateRequired := cfg.Revision != appliedRevision || wasFailStopped || refreshBooks
+	candidateRequired := cfg.Revision != appliedRevision || wasFailStopped
 	if !candidateRequired && digest != appliedDigest {
 		return p.setFailed(cfg.Revision, publicerr.Errorf(
 			"dataplane.revision_content_mismatch",

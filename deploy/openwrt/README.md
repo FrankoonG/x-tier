@@ -73,23 +73,11 @@ refuses incompatible ownership instead of recursively changing it. Configuration
 updates use the CLI as that OS user. There is no NET_ADMIN/TUN/kernel forwarding
 capability profile in this package.
 
-The root-owned `/etc/config/xtier` UCI file contains only six optional public
-selectors for daemon startup. It is a preserved opkg conffile. Set each triplet
-together after configuring the required book/resource authorization:
-
-```sh
-uci set xtier.daemon.node_listen="$NODE_LITERAL_IP_AND_PORT"
-uci set xtier.daemon.node_book="$INSTALLED_BOOK_ID"
-uci set xtier.daemon.node_inbound="$AUTHORIZED_SYNC_RESOURCE_ID"
-uci commit xtier
-/etc/init.d/xtier restart
-```
-
-Bootstrap uses `bootstrap_listen`, `bootstrap_book` and `bootstrap_inbound` in
-the same section. Only these six flags are forwarded. Arbitrary daemon flags,
-Web flags, credentials, and public control binding are not accepted through UCI.
-Publish only the deliberately configured node/bootstrap ports through your
-existing firewall policy.
+The root-owned `/etc/config/xtier` UCI file is a preserved opkg conffile with an
+empty `daemon` section; no daemon flag is taken from UCI. Options left there by
+an older package are ignored. Daemon flags, Web flags, credentials and public
+control binding are not accepted through UCI. Publish only deliberately
+configured node inbound ports through your existing firewall policy.
 
 ## Controlled upgrade and removal
 
