@@ -51,19 +51,22 @@ var nodeIDEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // NodeSeed is the local high-value root secret. Its bytes are intentionally
 // unexported so ordinary JSON encoding and formatted logging cannot disclose it.
+//
+// The bytes sit behind a pointer: fmt bypasses Format and String for %p and
+// for values reached through unexported fields, and then prints nested
+// pointers as addresses rather than walking them. The array is never mutated
+// after construction, so copies may share it.
 type NodeSeed struct {
-	value       [SeedSize]byte
-	initialized bool
+	value *[SeedSize]byte
 }
 
 // GenerateNodeSeed obtains a new NodeSeed directly from crypto/rand.
 func GenerateNodeSeed() (NodeSeed, error) {
-	var seed NodeSeed
-	if _, err := rand.Read(seed.value[:]); err != nil {
+	value := new([SeedSize]byte)
+	if _, err := rand.Read(value[:]); err != nil {
 		return NodeSeed{}, fmt.Errorf("generate node seed: %w", err)
 	}
-	seed.initialized = true
-	return seed, nil
+	return NodeSeed{value: value}, nil
 }
 
 // NewNodeSeed validates and copies raw seed material. It is intended for
@@ -79,15 +82,14 @@ func NewNodeSeed(raw []byte) (NodeSeed, error) {
 	if nonzero == 0 {
 		return NodeSeed{}, fmt.Errorf("%w: all-zero seed", ErrInvalidNodeSeed)
 	}
-	var seed NodeSeed
-	copy(seed.value[:], raw)
-	seed.initialized = true
-	return seed, nil
+	value := new([SeedSize]byte)
+	copy(value[:], raw)
+	return NodeSeed{value: value}, nil
 }
 
 // Bytes returns an explicit copy for dedicated backup/export code.
 func (s NodeSeed) Bytes() []byte {
-	if !s.initialized {
+	if s.value == nil {
 		return nil
 	}
 	return append([]byte(nil), s.value[:]...)
@@ -95,7 +97,10 @@ func (s NodeSeed) Bytes() []byte {
 
 // Equal compares two seeds without early exit.
 func (s NodeSeed) Equal(other NodeSeed) bool {
-	return s.initialized == other.initialized && subtle.ConstantTimeCompare(s.value[:], other.value[:]) == 1
+	if s.value == nil || other.value == nil {
+		return s.value == nil && other.value == nil
+	}
+	return subtle.ConstantTimeCompare(s.value[:], other.value[:]) == 1
 }
 
 // String prevents accidental disclosure through fmt and logging.
@@ -258,14 +263,15 @@ func (p PublicIdentity) Verify(purpose SignaturePurpose, message, signature []by
 }
 
 // Identity holds the derived signing key in memory and exposes only public data.
+// The key sits behind a pointer for the same reason as NodeSeed's bytes.
 type Identity struct {
-	privateKey ed25519.PrivateKey
+	privateKey *ed25519.PrivateKey
 	public     PublicIdentity
 }
 
 // FromSeed deterministically derives the v2 Ed25519 identity from seed using HKDF-SHA256.
 func FromSeed(seed NodeSeed) (*Identity, error) {
-	if !seed.initialized {
+	if seed.value == nil {
 		return nil, ErrInvalidNodeSeed
 	}
 	edSeed, err := hkdf.Key(sha256.New, seed.value[:], nil, IdentityDomainLabel, ed25519.SeedSize)
@@ -279,7 +285,7 @@ func FromSeed(seed NodeSeed) (*Identity, error) {
 		return nil, err
 	}
 	return &Identity{
-		privateKey: privateKey,
+		privateKey: &privateKey,
 		public: PublicIdentity{
 			Version:   IdentityVersion,
 			Algorithm: IdentityAlgorithm,
@@ -302,14 +308,14 @@ func (i *Identity) NodeID() NodeID { return i.public.NodeID }
 
 // Sign signs message with the identity root key.
 func (i *Identity) Sign(purpose SignaturePurpose, message []byte) ([]byte, error) {
-	if len(i.privateKey) != ed25519.PrivateKeySize {
+	if i.privateKey == nil || len(*i.privateKey) != ed25519.PrivateKeySize {
 		return nil, errors.New("identity: signing key is unavailable")
 	}
 	framed, err := signaturePayload(purpose, message)
 	if err != nil {
 		return nil, err
 	}
-	return ed25519.Sign(i.privateKey, framed), nil
+	return ed25519.Sign(*i.privateKey, framed), nil
 }
 
 func signaturePayload(purpose SignaturePurpose, message []byte) ([]byte, error) {
