@@ -12,7 +12,8 @@ import (
 	"github.com/FrankoonG/x-tier/internal/settings"
 )
 
-const MaxRoutePaths = 16
+// MaxRoutePaths is route.MaxPaths: one route holds at most 16 paths (13 §9.2).
+const MaxRoutePaths = route.MaxPaths
 
 // RouteHop names one node of a path. How the hop is reached (inbound,
 // address, direct, mapped or nested) is derived at runtime, never configured.
