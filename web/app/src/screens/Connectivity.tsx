@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, Disclosure, Drawer, EmptyState, Field, FormActions, IconMore, IconPlus, IconRefresh,
-  InlineMessage, Input, Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, Select, StateMatrix, Table, Tag, Timestamp, Tooltip, toast,
+  Badge, Button, Card, CardBody, CardHeader, Code, DataTable, Disclosure, Drawer, EmptyState, FacetMenu, Field, FormActions, IconMore,
+  IconPlus, InlineMessage, Input, Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, SearchInput, Select, SelectionActions,
+  StateMatrix, Tag, Timestamp, Tooltip, toast,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
+import type { DataTableColumn } from '@stratum/ui';
 import {
   connectivityMutations, getConnectivity, getInterfaces, getMappings, probe, type ConnectivityProfile, type ConnectivityResponse,
   type InterfaceSource, type InterfacesResponse, type MappingLease, type MappingStatusResponse, type ProbeResponse,
@@ -11,13 +12,15 @@ import {
 import { getInbounds } from '../api/control';
 import type { InboundsResponse } from '../api/types';
 import { describeFailure, type FailureView } from '../api/errors';
-import { useShows } from '../shell/view';
+import { useScreenView, useShows } from '../shell/view';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { useT, type MessageKey } from '../i18n';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
 import { ProfileEditor, sourceOption } from './connectivity/ProfileEditor';
 import {
   PROTOCOL_LABEL, buildProbe, buildProfileInput, leaseProfileId, mappingBlocker, newProfileDraft, usableSources, type ProbeDraft,
@@ -41,6 +44,7 @@ export function Connectivity() {
   const { t } = useT();
   const { revision, revisionRead, epoch, refresh, daemon, daemonError } = useControl();
   const shows = useShows();
+  const view = useScreenView();
   const read = useDomainRead<ConnectivityResponse>('connectivity', getConnectivity, [revision, epoch]);
   const interfaces = useDomainRead<InterfacesResponse>('connectivity-interfaces', getInterfaces, [epoch]);
   const inbounds = useDomainRead<InboundsResponse>('connectivity-inbounds', getInbounds, [revision, epoch]);
@@ -51,11 +55,25 @@ export function Connectivity() {
   const [adding, setAdding] = useState<Adding | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
+  const [query, setQuery] = useState('');
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled'>>(new Set());
+  // Profile rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const profilePrefs = useTablePrefs('connectivity-profiles');
+  const mappingPrefs = useTablePrefs('connectivity-mappings');
+  const interfacePrefs = useTablePrefs('connectivity-interfaces');
   useLive(live, mappings.reload);
   const current = isVersionedReadCurrent(revisionRead, revision, read);
   const editorCurrent = current && editing?.revision === read.data?.revision;
   const profiles = read.data ? Object.entries(read.data.profiles).sort(([a], [b]) => a.localeCompare(b)).map(([id, profile]): Row2 => ({ id, profile })) : null;
   const sources = interfaces.data?.inventory.sources ?? [];
+  const visible = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return (profiles ?? []).filter(({ id, profile }) => {
+      if (statusFacets.size && !statusFacets.has(profile.enabled ? 'enabled' : 'disabled')) return false;
+      return !search || [id, profile.gateway, profile.inbound_id].some((value) => value.toLowerCase().includes(search));
+    });
+  }, [profiles, query, statusFacets]);
   const inboundList = inbounds.data?.inbounds ?? [];
   const sourceLabel = (selection: ConnectivityProfile['source']) =>
     sources.find((item) => item.interface_index === selection.interface_index && item.address === selection.address)?.interface_name;
@@ -108,6 +126,13 @@ export function Connectivity() {
     title: t('net.deleteTitle', { name: row.id }), confirmLabel: t('connectivity.delete'), description: t('connectivity.deleteDesc'),
     summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'removed'))]]} />,
   });
+  const bulkRemove = () => reviewBulk({
+    targets: (profiles ?? []).filter((row) => checked.has(row.id)), label: (row) => row.id,
+    expectedRevision: read.data?.revision, destructive: true,
+    operation: (row) => connectivityMutations.remove(row.id), single: reviewRemove,
+    title: (count) => t('connectivity.bulk.delete', { count }), confirmLabel: t('connectivity.delete'),
+    help: t('connectivity.deleteDesc'),
+  }, review, t);
   const reviewLease = async (stale: MappingLease, remove: boolean) => {
     let lease = stale;
     try {
@@ -171,21 +196,21 @@ export function Connectivity() {
     setAddError(null);
   };
 
-  const columns: TableColumn<Row2>[] = [
-    { key: 'profile', header: t('connectivity.col.profile'), cell: ({ id, profile }) => <Stack main={<strong>{id}</strong>} detail={PROTOCOL_LABEL[profile.protocol]} /> },
-    { key: 'gateway', header: t('connectivity.col.gateway'), cell: ({ profile }) => <Code variant="plain">{profile.gateway}</Code> },
+  const columns: DataTableColumn<Row2>[] = [
+    { key: 'profile', header: t('connectivity.col.profile'), value: ({ id }) => id, hideable: false, cell: ({ id, profile }) => <Stack main={<strong>{id}</strong>} detail={PROTOCOL_LABEL[profile.protocol]} /> },
+    { key: 'gateway', header: t('connectivity.col.gateway'), value: ({ profile }) => profile.gateway, cell: ({ profile }) => <Code variant="plain">{profile.gateway}</Code> },
     { key: 'source', header: t('connectivity.col.source'), cell: ({ profile }) => <Stack main={<Code variant="plain">{profile.source.address}</Code>}
       detail={sourceLabel(profile.source) ?? t('net.index', { index: profile.source.interface_index })} /> },
-    { key: 'ports', header: t('connectivity.col.ports'), width: 170, cell: ({ profile }) => <Stack main={`${profile.external_port} → ${profile.internal.slice(profile.internal.lastIndexOf(':') + 1)}`}
+    { key: 'ports', header: t('connectivity.col.ports'), width: 170, value: ({ profile }) => profile.external_port, cell: ({ profile }) => <Stack main={`${profile.external_port} → ${profile.internal.slice(profile.internal.lastIndexOf(':') + 1)}`}
       detail={t('connectivity.leaseSeconds', { transport: profile.transport.toUpperCase(), count: profile.lifetime_seconds })} /> },
-    { key: 'inbound', header: t('net.inbound'), width: 130, cell: ({ profile }) => <Tag size="sm">{profile.inbound_id}</Tag> },
+    { key: 'inbound', header: t('net.inbound'), width: 130, value: ({ profile }) => profile.inbound_id, cell: ({ profile }) => <Tag size="sm">{profile.inbound_id}</Tag> },
     { key: 'use', header: t('connectivity.col.use'), width: 150, cell: ({ profile }) => {
       const blocker = mappingBlocker(profile, inbounds.data ? inboundList : undefined);
       return blocker
         ? <Tooltip trigger={<Badge size="sm" variant="neutral" tabIndex={0}>{t(!profile.enabled ? 'net.disabled' : !profile.trusted_network ? 'connectivity.untrusted' : profile.transport !== 'tcp' ? 'connectivity.udpOnly' : 'connectivity.cannotMap')}</Badge>}>{blocker}</Tooltip>
         : <Badge size="sm" variant="success">{t('connectivity.canMap')}</Badge>;
     } },
-    { key: 'actions', header: '', headerLabel: t('connectivity.actions'), width: 58, align: 'end', cell: (row) => (
+    { key: 'actions', header: '', headerLabel: t('connectivity.actions'), width: 58, align: 'end', hideable: false, cell: (row) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: row.id })} />}>
         <MenuItem disabled={!current} onSelect={() => openEditor(row)}>{t('connectivity.edit')}</MenuItem>
         <MenuItem disabled={!current} onSelect={() => reviewEnabled(row, !row.profile.enabled)}>{t(row.profile.enabled ? 'net.disable' : 'net.enable')}</MenuItem>
@@ -197,15 +222,16 @@ export function Connectivity() {
   ];
 
   const leases = mappings.data?.leases ?? null;
-  const leaseColumns: TableColumn<MappingLease>[] = [
-    { key: 'mapping', header: t('connectivity.col.mapping'), cell: (lease) => <Stack main={<strong>{lease.handle.id}</strong>}
+  const leaseTime = (value: string | undefined) => { const at = goTime(value); return at ? new Date(at) : null; };
+  const leaseColumns: DataTableColumn<MappingLease>[] = [
+    { key: 'mapping', header: t('connectivity.col.mapping'), value: (lease) => lease.handle.id, hideable: false, cell: (lease) => <Stack main={<strong>{lease.handle.id}</strong>}
       detail={read.data ? leaseProfileId(lease, read.data.profiles) ?? t('connectivity.profileChanged') : undefined} /> },
-    { key: 'state', header: t('net.state'), width: 150, cell: (lease) => <StateBadge state={lease.state} note={lease.last_error?.replaceAll('_', ' ')} /> },
+    { key: 'state', header: t('net.state'), width: 150, value: (lease) => lease.state, cell: (lease) => <StateBadge state={lease.state} note={lease.last_error?.replaceAll('_', ' ')} /> },
     { key: 'external', header: t('connectivity.col.external'), cell: (lease) => <Stack main={<Code variant="plain">{lease.external || '—'}</Code>}
       detail={t(lease.peer_verified ? 'connectivity.peerVerified' : 'connectivity.notVerified')} /> },
-    { key: 'expires', header: t('net.expires'), width: 130, cell: (lease) => goTime(lease.expires_at) ? <Timestamp value={goTime(lease.expires_at)} display="relative" size="sm" /> : <Muted>—</Muted> },
-    { key: 'renew', header: t('connectivity.col.renewAfter'), width: 130, cell: (lease) => goTime(lease.renew_after) ? <Timestamp value={goTime(lease.renew_after)} display="relative" size="sm" /> : <Muted>—</Muted> },
-    { key: 'actions', header: '', headerLabel: t('connectivity.mappingActions'), width: 160, align: 'end', cell: (lease) => <Row gap="var(--stratum-space-3)" wrap={false}>
+    { key: 'expires', header: t('net.expires'), width: 130, value: (lease) => leaseTime(lease.expires_at), cell: (lease) => goTime(lease.expires_at) ? <Timestamp value={goTime(lease.expires_at)} display="relative" size="sm" /> : <Muted>—</Muted> },
+    { key: 'renew', header: t('connectivity.col.renewAfter'), width: 130, value: (lease) => leaseTime(lease.renew_after), cell: (lease) => goTime(lease.renew_after) ? <Timestamp value={goTime(lease.renew_after)} display="relative" size="sm" /> : <Muted>—</Muted> },
+    { key: 'actions', header: '', headerLabel: t('connectivity.mappingActions'), width: 160, align: 'end', hideable: false, cell: (lease) => <Row gap="var(--stratum-space-3)" wrap={false}>
       <Button size="xs" variant="ghost" disabled={!current} onClick={() => void reviewLease(lease, false)}>{t('connectivity.renew')}</Button>
       <Button size="xs" variant="ghost" disabled={!current} onClick={() => void reviewLease(lease, true)}>{t('connectivity.remove')}</Button>
     </Row> },
@@ -217,50 +243,71 @@ export function Connectivity() {
     return { value: id, label: id, description: blocker ?? `${profile.gateway} · ${t('connectivity.portLine', { port: profile.external_port })}`, disabled: !!blocker };
   });
 
+  const enabledCount = (profiles ?? []).filter(({ profile }) => profile.enabled).length;
+  const filtering = statusFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('connectivity.filterPlaceholder')} aria-label={t('connectivity.filter')} />
+      <FacetMenu label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
+        { value: 'enabled', label: t('net.enabled'), count: profiles ? enabledCount : null },
+        { value: 'disabled', label: t('net.disabled'), count: profiles ? total - enabledCount : null },
+      ]} />
+      {filtering && <Button size="sm" variant="ghost" onClick={() => { setStatusFacets(new Set()); setQuery(''); }}>{t('console.clearFilters')}</Button>}
+    </>
+  );
+  // The mappings list carries its own header: the page's on the mappings view, a section's beneath the profiles.
+  const mappingsHeader = (level: 1 | 2) => (
+    <PageHeader level={level} size={level === 1 ? undefined : 'sm'} title={t('connectivity.mappings')}
+      description={<Observed at={mappings.data?.observed_at} fallback={t('connectivity.mappingsFallback')} />}
+      meta={level === 1 ? (leases ? <Badge size="sm">{leases.length}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>) : undefined}
+      actions={<>
+        <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('connectivity.liveWhat')} />
+        <Button variant={level === 1 ? 'primary' : 'default'} size="sm" icon={<IconPlus />}
+          disabled={!current || !runtimeObserved || !profileOptions.some((option) => !option.disabled)} onClick={() => openAdd()}>{t('connectivity.addMapping')}</Button>
+      </>} />
+  );
+
   return (
-    <Screen header={<PageHeader title={t('nav.connectivity')} description={t('connectivity.description')}
+    <Screen header={view === 'mappings' ? mappingsHeader(1) : <PageHeader title={t('nav.connectivity')} description={t('connectivity.description')}
       meta={profiles ? <Badge size="sm">{total === 1 ? t('connectivity.countOne') : t('connectivity.count', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
-      actions={<Row gap="var(--stratum-space-4)">
-        <Button variant="default" size="sm" icon={<IconPlus />} disabled={!current || !runtimeObserved || !profileOptions.some((option) => !option.disabled)}
-          onClick={() => openAdd()}>{t('connectivity.addMapping')}</Button>
+      actions={shows('profiles') && <>
+        <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+          <Button size="sm" variant="danger-subtle" disabled={!current} onClick={bulkRemove}>{t('connectivity.delete')}</Button>
+        </SelectionActions>
         <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current || !interfaces.data} onClick={() => openEditor(null)}>{t('connectivity.addProfile')}</Button>
-      </Row>} />}>
+      </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
 
-      {shows('profiles') && <Card variant="outlined" padding="none">
-        <CardHeader title={t('connectivity.profiles')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
-          loading={read.loading || interfaces.loading} onClick={() => { void read.reload(); void interfaces.reload(); void refresh(); }}>{t('shell.refresh')}</Button>} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={profiles ?? []} columns={columns} rowKey={(row) => row.id} stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('connectivity.caption')}
-            emptyState={<EmptyState headingLevel={3} title={t(profiles === null ? 'connectivity.notReadTitle' : 'connectivity.emptyTitle')}
-              description={t(profiles === null ? 'net.listUnknown' : 'connectivity.emptyBody')}
-              actions={profiles !== null && !profiles.length ? <Button variant="primary" disabled={!current || !interfaces.data} onClick={() => openEditor(null)}>{t('connectivity.addProfile')}</Button> : undefined} />} />
-        </CardBody>
-      </Card>}
+      {shows('profiles') && (
+        <DataTable data={visible} columns={columns} rowKey={(row) => row.id} {...profilePrefs} stackBelow={720} toolbar={toolbar}
+          selected={checked} onSelectedChange={setChecked} labelSelectRow={(row) => t('connectivity.selectNamed', { name: row.id })}
+          resetPageKey={`${query}|${[...statusFacets].join()}`}
+          onRowClick={(row) => openEditor(row)} activeRowKey={editing?.existingId ?? null}
+          loading={read.pristine && read.loading} aria-label={t('connectivity.caption')}
+          emptyState={<EmptyState headingLevel={3}
+            title={t(profiles === null ? 'connectivity.notReadTitle' : profiles.length ? 'connectivity.noMatchTitle' : 'connectivity.emptyTitle')}
+            description={t(profiles === null ? 'net.listUnknown' : profiles.length ? 'connectivity.noMatchBody' : 'connectivity.emptyBody')}
+            actions={profiles !== null && !profiles.length ? <Button variant="primary" disabled={!current || !interfaces.data} onClick={() => openEditor(null)}>{t('connectivity.addProfile')}</Button> : undefined} />} />
+      )}
 
-      {shows('mappings') && <Card variant="outlined" padding="none">
-        <CardHeader title={t('connectivity.mappings')} headingLevel={2} padding="sm" description={<Observed at={mappings.data?.observed_at} fallback={t('connectivity.mappingsFallback')} />}
-          actions={<Row gap="var(--stratum-space-4)">
-            <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('connectivity.liveWhat')} />
-            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={mappings.loading} onClick={() => void mappings.reload()}>{t('shell.refresh')}</Button>
-          </Row>} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={leases ?? []} columns={leaseColumns} rowKey={(lease) => lease.handle.id} density="compact" stickyHeader
-            loading={mappings.pristine && mappings.loading} captionHidden caption={t('connectivity.leasesCaption')}
-            emptyState={<EmptyState headingLevel={3} size="sm" title={t(leases === null ? 'connectivity.mappingsNotObserved' : 'connectivity.noMappings')}
-              description={leases === null ? <NotObserved failure={mappings.failure} /> : t('connectivity.noMappingsBody')} />} />
-        </CardBody>
-      </Card>}
+      {shows('mappings') && view !== 'mappings' && mappingsHeader(2)}
+      {shows('mappings') && (
+        <DataTable data={leases ?? []} columns={leaseColumns} rowKey={(lease) => lease.handle.id} {...mappingPrefs} stackBelow={720}
+          loading={mappings.pristine && mappings.loading} aria-label={t('connectivity.leasesCaption')}
+          emptyState={<EmptyState headingLevel={3} size="sm" title={t(leases === null ? 'connectivity.mappingsNotObserved' : 'connectivity.noMappings')}
+            description={leases === null ? <NotObserved failure={mappings.failure} /> : t('connectivity.noMappingsBody')} />} />
+      )}
 
       {shows('probe') && <ProbeCard sources={sources} interfacesFailure={interfaces.failure} />}
 
-      {shows('probe') && <Disclosure title={t('connectivity.interfaces')} headingLevel={2} variant="contained" size="sm"
+      {shows('probe') && <Disclosure title={t('connectivity.interfaces')} headingLevel={2} size="sm"
         meta={interfaces.data ? <Timestamp value={interfaces.data.inventory.observed_at} display="relative" size="sm" /> : undefined}>
-        <Table data={sources} rowKey={(source) => source.key} density="compact" captionHidden caption={t('connectivity.interfaces')}
+        <DataTable data={sources} rowKey={(source) => source.key} {...interfacePrefs} stackBelow={720} aria-label={t('connectivity.interfaces')}
+          loading={interfaces.pristine && interfaces.loading}
           columns={[
-            { key: 'name', header: t('connectivity.col.interface'), cell: (source) => <Stack main={source.interface_name} detail={t('net.index', { index: source.interface_index })} /> },
-            { key: 'address', header: t('connectivity.col.address'), cell: (source) => <Code variant="plain">{source.address}/{source.prefix_bits}</Code> },
+            { key: 'name', header: t('connectivity.col.interface'), value: (source) => source.interface_name, hideable: false, cell: (source) => <Stack main={source.interface_name} detail={t('net.index', { index: source.interface_index })} /> },
+            { key: 'address', header: t('connectivity.col.address'), value: (source) => source.address, cell: (source) => <Code variant="plain">{source.address}/{source.prefix_bits}</Code> },
             { key: 'state', header: t('connectivity.col.use'), width: 210, cell: (source) => source.excluded_reason
               ? <Badge size="sm" variant="neutral">{source.excluded_reason.replaceAll('_', ' ')}</Badge>
               : !source.up ? <Badge size="sm" variant="neutral">{t('connectivity.down')}</Badge>
@@ -307,7 +354,7 @@ export function Connectivity() {
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
         if (outcome === 'applied' || outcome === 'unknown') { closeEditor(); setAdding(null); }
-      }} onApplied={() => { closeEditor(); setAdding(null); void refresh(); void mappings.reload(); }} />
+      }} onApplied={() => { closeEditor(); setAdding(null); setChecked(new Set()); void refresh(); void mappings.reload(); }} />
     </Screen>
   );
 }
