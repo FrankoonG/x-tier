@@ -34,16 +34,11 @@
 
 /* -- Detail panel --------------------------------------------------------- */
 .xtier-detail {
-  position: sticky;
-  inset-block-start: 0;
   display: flex;
+  flex: 1;
   flex-direction: column;
-  max-block-size: calc(100dvh - 3rem - var(--stratum-space-16));
+  min-block-size: 0;
   min-inline-size: 0;
-  overflow: hidden;
-  background: var(--stratum-surface);
-  border: 1px solid var(--stratum-border);
-  border-radius: var(--stratum-radius-xl);
 }
 .xtier-detail__head {
   display: flex;

@@ -174,16 +174,18 @@
     --stratum-space-40: 5rem;      /* 80px */
 
     /* -- Radius -------------------------------------------------------------
-     * Sharper than hy2scale's 10px. Operator tools read as instruments, not
-     * cards; tighter corners increase apparent density at the same padding.
+     * Operator tools read as instruments, not cards: tight corners raise the
+     * apparent density at the same padding, and the soft 8-12px family is
+     * what makes a panel look generated. Surfaces top out at 6px; controls
+     * sit at 3-4px.
      */
     --stratum-radius-none: 0;
     --stratum-radius-xs:   2px;
-    --stratum-radius-sm:   4px;
-    --stratum-radius-md:   6px;
-    --stratum-radius-lg:   8px;
-    --stratum-radius-xl:   12px;
-    --stratum-radius-2xl:  16px;
+    --stratum-radius-sm:   3px;
+    --stratum-radius-md:   4px;
+    --stratum-radius-lg:   5px;
+    --stratum-radius-xl:   6px;
+    --stratum-radius-2xl:  8px;
     --stratum-radius-full: 9999px;
 
     /* -- Type ---------------------------------------------------------------

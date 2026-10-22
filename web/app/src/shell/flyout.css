@@ -1,0 +1,16 @@
+.xtier-flyout {
+  position: fixed;
+  inset-block: 3rem 0;
+  inset-inline-end: 0;
+  z-index: calc(var(--stratum-z-drawer, 400) - 1);
+  display: flex;
+  flex-direction: column;
+  inline-size: min(28rem, 100vw);
+  background: var(--stratum-surface);
+  border-inline-start: 1px solid var(--stratum-border);
+  box-shadow: var(--stratum-shadow-xl);
+  animation: xtier-flyout-in var(--stratum-duration-md, 180ms) var(--stratum-ease-signature, ease-out);
+}
+@keyframes xtier-flyout-in {
+  from { translate: calc(24px * var(--stratum-motion-distance, 1)) 0; opacity: 0; }
+}

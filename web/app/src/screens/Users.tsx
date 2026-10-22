@@ -16,6 +16,7 @@ import { useNavigate, useScreenView } from '../shell/view';
 import { ConsolePanel, PanelFacets, PanelGroup, PanelLinks } from '../shell/panelSlot';
 import { PanelStats } from '../shell/panel';
 import '../shell/detail.css';
+import { Flyout } from '../shell/Flyout';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
 
@@ -245,7 +246,7 @@ export function Users() {
     : viewFilter === 'disabled' ? 'console.users.disabled' : viewFilter === 'expired' ? 'console.users.expired' : 'nav.users';
   // With the detail docked beside it the list keeps the columns that identify
   // and compare users; the rest is in the panel.
-  const listColumns = detailOpen ? columns.filter((column) => ['user', 'traffic', 'sessions', 'enabled'].includes(column.key)) : columns;
+  const listColumns = columns;
 
   const accounts = (
     <Card variant="outlined" padding="none">
@@ -336,10 +337,9 @@ export function Users() {
       {panel}
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('users.tryAgain')}</Button>} />}
 
-      {showAccounts && (
-        <div className="xtier-split"><div className="xtier-split__grid" data-detail={detailOpen || undefined}>
-          <div className="xtier-split__list">{accounts}</div>
-          {detailOpen && read.data && (
+      {showAccounts && accounts}
+      <Flyout open={detailOpen && !!read.data} onClose={closeDetail} label={selectedUser ? selectedUser.username || selectedUser.id : t('users.add')}>
+        {read.data && (
             <UserDetail user={selectedUser} catalog={read.data} usage={selectedUser ? usage.get(selectedUser.id) : undefined}
               runtimeAvailable={runtimeAvailable} sessions={sessions} current={current} tab={tab} onTab={changeTab}
               onClose={closeDetail} draft={editing?.draft ?? null} editorCurrent={!!editorCurrent} formError={formError}
@@ -350,9 +350,8 @@ export function Users() {
               onReset={() => { if (selectedUser) reviewReset(selectedUser); }}
               onKick={(session) => { if (selectedUser) reviewKick(selectedUser, session); }}
               onRemove={() => { if (selectedUser) reviewRemove(selectedUser); }} />
-          )}
-        </div></div>
-      )}
+        )}
+      </Flyout>
 
       {showSessions && <Card variant="outlined" padding="none">
         <CardHeader title={t('users.sessions')} headingLevel={2} padding="sm"
