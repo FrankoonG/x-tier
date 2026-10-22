@@ -54,8 +54,10 @@ func DeriveInboundCredential(source CredentialSource, target InboundTarget) (Inb
 	return InboundCredential{}, errors.ErrUnsupported
 }
 
-// Principal returns the non-secret principal the account resolves to
-// (class realm or grant, realm, grantee and epochs; Tree is left empty).
+// Principal returns the non-secret principal the account resolves to on the
+// target node: class realm or grant, Tree = realm.TreeOf(Realm), realm,
+// grantee, epochs and tier. It passes realm.Principal.Validate. The compiler
+// re-classes superseded accounts as ClassStale; the credential never does.
 func (c InboundCredential) Principal() realm.Principal { return c.principal }
 
 // Target returns the inbound the credential opens.
