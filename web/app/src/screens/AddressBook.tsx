@@ -179,7 +179,7 @@ export function AddressBook() {
       <Card variant="outlined" padding="none">
         <CardHeader title={t('book.books')} headingLevel={2} padding="sm" />
         <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={books ?? []} columns={columns} rowKey={(book) => book.book_id} density="default" stickyHeader zebra
+          <Table data={books ?? []} columns={columns} rowKey={(book) => book.book_id} stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('book.caption')} onRowClick={(book) => setOpenBook(book.book_id)}
             emptyState={<EmptyState headingLevel={3}
               title={t(books === null ? (notReady ? 'book.notAvailable' : 'book.notReadTitle') : 'book.emptyTitle')}

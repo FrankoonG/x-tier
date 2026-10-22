@@ -167,7 +167,7 @@ export function NodeSecurity() {
               onClick={() => { void read.reload(); void status.reload(); void refresh(); }}>{t('shell.refresh')}</Button>
           </Row>} />
         <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={bindings ?? []} columns={columns} rowKey={(entry) => entry.id} density="default" stickyHeader zebra
+          <Table data={bindings ?? []} columns={columns} rowKey={(entry) => entry.id} stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('nodeSecurity.caption')}
             emptyState={<EmptyState headingLevel={3} title={t(bindings === null ? 'nodeSecurity.notReadTitle' : 'nodeSecurity.emptyTitle')}
               description={t(bindings === null ? 'net.listUnknown' : peerList.length ? 'nodeSecurity.emptyBody' : 'nodeSecurity.emptyNoPeers')}

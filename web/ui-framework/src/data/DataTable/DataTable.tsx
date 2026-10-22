@@ -2,14 +2,14 @@
  * DATA TABLE
  *
  * Table plus what a list page needs around it: sorting, pages, the reader's
- * choice of columns and density, a toolbar for the page's own tools, and a
+ * choice of columns, a toolbar for the page's own tools, and a
  * footer with the range, rows per page and page controls. No dependencies.
  *
  * The rows arrive filtered (filtering belongs to whoever owns the rows);
  * DataTable sorts them, then slices a page. Any change of `resetPageKey`
  * (a new search, a facet) returns to the first page, as does a new sort.
  *
- * The options button (columns, density) sits at the end of the toolbar when
+ * The columns button sits at the end of the toolbar when
  * there is one, otherwise in the corner of the header row — a table never
  * gains a row just to hold that button.
  * ======================================================================== */
@@ -21,7 +21,7 @@ import { useMeasure } from '../../hooks/useMeasure';
 import { Button } from '../../components/Button/Button';
 import { Pagination } from '../../components/Pagination/Pagination';
 import {
-  Menu, MenuCheckboxItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator,
+  Menu, MenuCheckboxItem, MenuLabel,
 } from '../../components/Menu/Menu';
 import { IconColumns } from '../../icons/Icon';
 import { Table, type TableColumn, type TableDensity, type TableProps, type TableSort } from '../Table/Table';
@@ -61,11 +61,10 @@ export interface DataTableProps<T>
   defaultHiddenColumns?: readonly string[];
   onHiddenColumnsChange?: (hidden: readonly string[]) => void;
 
+  /** Row spacing. A choice of the page, not the reader. Default `comfortable`. */
   density?: TableDensity;
-  defaultDensity?: TableDensity;
-  onDensityChange?: (density: TableDensity) => void;
 
-  /** The columns and density menu. Default `true`. */
+  /** The column chooser. Default `true`; absent when no column can be hidden. */
   options?: boolean;
   /** The page's own tools (search, filters, actions), at the start of the toolbar. */
   toolbar?: ReactNode;
@@ -79,8 +78,6 @@ export interface DataTableProps<T>
   style?: CSSProperties;
 }
 
-const DENSITIES: readonly TableDensity[] = ['compact', 'default', 'comfortable'];
-
 export function DataTable<T>(props: DataTableProps<T>) {
   const strings = useStratumStrings().dataTable;
   const {
@@ -92,7 +89,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
     pageSizeOptions = [10, 20, 50, 100],
     resetPageKey,
     hiddenColumns, defaultHiddenColumns = [], onHiddenColumnsChange,
-    density: densityProp, defaultDensity = 'default', onDensityChange,
+    density = 'comfortable',
     options = true, toolbar, footerNote, stackBelow,
     className, style,
     ...tableProps
@@ -102,7 +99,6 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const [page, setPage] = useControllableState<number>({ value: pageProp, defaultValue: defaultPage, onChange: onPageChange });
   const [pageSize, setPageSize] = useControllableState<number>({ value: pageSizeProp, defaultValue: defaultPageSize, onChange: onPageSizeChange });
   const [hidden, setHidden] = useControllableState<readonly string[]>({ value: hiddenColumns, defaultValue: defaultHiddenColumns, onChange: onHiddenColumnsChange });
-  const [density, setDensity] = useControllableState<TableDensity>({ value: densityProp, defaultValue: defaultDensity, onChange: onDensityChange });
 
   const lastResetKey = useRef(resetPageKey);
   useEffect(() => {
@@ -135,13 +131,13 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const stacked = stackBelow !== undefined && size !== null && size.width < stackBelow;
 
   const hideable = columns.filter((column) => column.hideable !== false);
-  const optionsMenu = options && (
+  const optionsMenu = options && hideable.length > 0 && (
     <Menu
       placement="bottom-end"
       label={strings.options}
       trigger={<Button size="xs" variant="ghost" iconOnly icon={<IconColumns />} aria-label={strings.options} />}
     >
-      {hideable.length > 0 && <MenuLabel>{strings.columns}</MenuLabel>}
+      <MenuLabel>{strings.columns}</MenuLabel>
       {hideable.map((column) => {
         const isVisible = !hidden.includes(column.key);
         return (
@@ -156,15 +152,6 @@ export function DataTable<T>(props: DataTableProps<T>) {
           </MenuCheckboxItem>
         );
       })}
-      {hideable.length > 0 && <MenuSeparator />}
-      <MenuLabel>{strings.density}</MenuLabel>
-      <MenuRadioGroup value={density} onValueChange={(value) => setDensity(value as TableDensity)} label={strings.density}>
-        {DENSITIES.map((value) => (
-          <MenuRadioItem key={value} value={value} closeOnSelect={false}>
-            {value === 'compact' ? strings.densityCompact : value === 'default' ? strings.densityDefault : strings.densityComfortable}
-          </MenuRadioItem>
-        ))}
-      </MenuRadioGroup>
     </Menu>
   );
 

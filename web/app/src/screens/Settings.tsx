@@ -104,7 +104,7 @@ export function Settings() {
           { key: 'current', header: t('settings.col.current'), cell: (key) => show(key, draft.base[key]) },
           { key: 'proposed', header: t('settings.col.proposed'), cell: (key) => show(key, proposed?.[key]) },
         ];
-        return <Table data={changed} columns={columns} rowKey={(key) => key} density="default" layout="auto" />;
+        return <Table data={changed} columns={columns} rowKey={(key) => key} layout="auto" />;
       },
     });
   }
@@ -190,7 +190,7 @@ function HostSettings({ settings }: { settings: SystemSettings }) {
   if (extra.length === 0) return null;
   return (
     <Disclosure title={t('settings.host')} headingLevel={2} variant="contained" size="sm">
-      <Table data={extra} rowKey={([key]) => key} layout="auto" density="default"
+      <Table data={extra} rowKey={([key]) => key} layout="auto"
         columns={[
           { key: 'key', header: t('settings.col.setting'), cell: ([key]) => key === 'data_dir' ? t('settings.host.dataDir') : key },
           { key: 'value', header: t('settings.col.value'), cell: ([, value]) => <Code>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</Code> },

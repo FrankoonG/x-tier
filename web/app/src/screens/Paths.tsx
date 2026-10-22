@@ -701,7 +701,7 @@ export function Paths() {
                           columns={edgeColumns(t)}
                           rowKey={(edge, i) => `${edge.from}-${edge.to}-${i}`}
                           layout="auto"
-                          density="default"
+                         
                           zebra
                           captionHidden caption={t('paths.edgesCaption')}
                           emptyState={

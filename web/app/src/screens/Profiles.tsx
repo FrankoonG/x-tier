@@ -513,7 +513,7 @@ export function Profiles() {
             columns={columns}
             rowKey={(profile) => profile.id}
             layout="auto"
-            density="default"
+           
             stickyHeader
             zebra
             loading={read.pristine && read.loading}

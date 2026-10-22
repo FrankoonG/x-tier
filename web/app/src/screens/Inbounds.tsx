@@ -161,7 +161,7 @@ export function Inbounds() {
             aria-label={t('inbounds.filter')} placeholder={t('inbounds.filterPlaceholder')} size="sm" style={{ inlineSize: 'min(100%, 24rem)' }} />
         </div>
         <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={visible} columns={columns} rowKey={inboundID} density="default" stickyHeader zebra
+          <Table data={visible} columns={columns} rowKey={inboundID} stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('inbounds.caption')}
             emptyState={<EmptyState headingLevel={3} title={rows === null ? t('inbounds.empty.notRead') : rows.length ? t('inbounds.empty.noMatch') : t('inbounds.empty.none')}
               description={rows === null ? t('inbounds.empty.notReadHelp') : rows.length ? t('inbounds.empty.noMatchHelp') : t('inbounds.empty.noneHelp')}

@@ -744,7 +744,7 @@ export function Peers() {
              * for a 10k-row log, wrong for rows carrying a name over a
              * subtitle, where it closes the gap between one peer's second
              * line and the next peer's first. */
-            density="default"
+           
             stickyHeader
             zebra
             loading={read.pristine && read.loading}

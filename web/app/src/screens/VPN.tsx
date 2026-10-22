@@ -226,7 +226,7 @@ export function VPN() {
           <InlineMessage variant="warning">{t('vpn.runtimeUnanswered')}</InlineMessage>
         </div> : null}
         <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={services ?? []} columns={columns} rowKey={(service) => service.id} density="default" stickyHeader zebra
+          <Table data={services ?? []} columns={columns} rowKey={(service) => service.id} stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('vpn.caption')}
             emptyState={<EmptyState headingLevel={3}
               title={services === null ? t('vpn.notReadTitle') : t('vpn.emptyTitle')}

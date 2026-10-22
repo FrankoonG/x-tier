@@ -157,7 +157,7 @@ export function Forwarding() {
               onClick={() => { void read.reload(); void status.reload(); void refresh(); }}>{t('shell.refresh')}</Button>
           </Row>} />
         <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={intents ?? []} columns={columns} rowKey={(intent) => intent.spec.id} density="default" stickyHeader zebra
+          <Table data={intents ?? []} columns={columns} rowKey={(intent) => intent.spec.id} stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('forwarding.caption')}
             emptyState={<EmptyState headingLevel={3} title={t(intents === null ? 'forwarding.notReadTitle' : 'forwarding.emptyTitle')}
               description={t(intents === null ? 'net.listUnknown' : 'forwarding.emptyBody')}

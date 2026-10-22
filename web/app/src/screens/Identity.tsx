@@ -624,7 +624,7 @@ export function Identity() {
               /* `default`, not `compact`. Compact is 2px block padding — right
                * for a 10k-row log, wrong for rows whose last column wraps to
                * two or three lines of explanation. */
-              density="default"
+             
               stickyHeader
               zebra
               captionHidden caption={t('identity.referenceCaption')}

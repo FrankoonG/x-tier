@@ -268,7 +268,7 @@ export function Certificates() {
         <CardHeader padding="sm" title={t('certificates.stored')} headingLevel={2} />
         <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={inventory?.certificates ?? []} columns={columns} rowKey={(cert) => cert.id}
-            density="default" stickyHeader loading={!inventory && loading} captionHidden caption={t('certificates.caption')}
+            stickyHeader loading={!inventory && loading} captionHidden caption={t('certificates.caption')}
             emptyState={<EmptyState title={inventory ? t('certificates.empty.none') : t('certificates.empty.notRead')}
               description={inventory ? t('certificates.empty.noneHelp') : t('certificates.empty.notReadHelp')} />} />
         </CardBody>

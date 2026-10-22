@@ -3498,9 +3498,5 @@ export const ko: Dictionary = {
   'console.itemCount': '{count}개 구성됨',
   'console.settingsOverviewHelp': '모든 구성 영역을 한눈에.',
   'stratum.dataTable.options': '표 옵션',
-  'stratum.dataTable.density': '밀도',
-  'stratum.dataTable.densityCompact': '조밀',
-  'stratum.dataTable.densityDefault': '기본',
-  'stratum.dataTable.densityComfortable': '여유',
   'stratum.dataTable.range': '{total}개 중 {first}–{last}',
 };

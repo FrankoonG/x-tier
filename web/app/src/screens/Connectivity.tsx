@@ -231,7 +231,7 @@ export function Connectivity() {
         <CardHeader title={t('connectivity.profiles')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
           loading={read.loading || interfaces.loading} onClick={() => { void read.reload(); void interfaces.reload(); void refresh(); }}>{t('shell.refresh')}</Button>} />
         <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={profiles ?? []} columns={columns} rowKey={(row) => row.id} density="default" stickyHeader zebra
+          <Table data={profiles ?? []} columns={columns} rowKey={(row) => row.id} stickyHeader zebra
             loading={read.pristine && read.loading} captionHidden caption={t('connectivity.caption')}
             emptyState={<EmptyState headingLevel={3} title={t(profiles === null ? 'connectivity.notReadTitle' : 'connectivity.emptyTitle')}
               description={t(profiles === null ? 'net.listUnknown' : 'connectivity.emptyBody')}
