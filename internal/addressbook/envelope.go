@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 const Version = 1
@@ -60,25 +61,26 @@ func kindShape(kind Kind) (singleton, known bool) {
 
 type Digest string
 
-// BookID is a caller-established governance commitment. Syntax checks do not
-// establish genesis trust: Authorizer must recognize this exact book.
-type BookID string
-
+// Header is the signed envelope header of one directory record (12 §3.1).
 type Header struct {
-	Version        uint32 `json:"version"`
-	Suite          string `json:"suite"`
-	Purpose        string `json:"purpose"`
-	BookID         BookID `json:"book_id"`
-	Kind           Kind   `json:"kind"`
-	LogicalOwner   string `json:"logical_owner"`
-	SignerNodeID   string `json:"signer_node_id"`
-	SignerKeyID    string `json:"signer_key_id"`
-	KeyEpoch       uint64 `json:"key_epoch"`
-	StreamID       Digest `json:"stream_id"`
-	Sequence       uint64 `json:"per_epoch_sequence"`
-	PreviousDigest Digest `json:"previous_digest"`
-	IssuedAt       uint64 `json:"issued_at"`
-	ValidUntil     uint64 `json:"valid_until"`
+	Version uint32 `json:"version"`
+	Suite   string `json:"suite"`
+	Purpose string `json:"purpose"`
+	// RealmID is the record's home realm. The syntax check still expects the
+	// old digest form; the realm directory rework (WP2.3) replaces it with
+	// realm ID syntax and the epoch-bound MAC.
+	RealmID      realm.RealmID `json:"realm_id"`
+	Kind         Kind          `json:"kind"`
+	LogicalOwner string        `json:"logical_owner"`
+	SignerNodeID string        `json:"signer_node_id"`
+	SignerKeyID  string        `json:"signer_key_id"`
+	// RealmEpoch is the home realm's epoch when the record was written.
+	RealmEpoch     realm.Epoch `json:"realm_epoch"`
+	StreamID       Digest      `json:"stream_id"`
+	Sequence       uint64      `json:"per_epoch_sequence"`
+	PreviousDigest Digest      `json:"previous_digest"`
+	IssuedAt       uint64      `json:"issued_at"`
+	ValidUntil     uint64      `json:"valid_until"`
 }
 
 type envelope struct {
@@ -94,10 +96,10 @@ type unsignedEnvelope struct {
 // SigningScope must be granted by an accepted policy/keyset view, not filled
 // from an untrusted record as an "allow all" shortcut.
 type SigningScope struct {
-	BookID                                              BookID
+	RealmID                                             realm.RealmID
 	Kind                                                Kind
 	LogicalOwner, ResourceID, SignerNodeID, SignerKeyID string
-	KeyEpoch                                            uint64
+	RealmEpoch                                          realm.Epoch
 	Purpose                                             string
 }
 type AuthorizationRequest struct {
@@ -127,9 +129,9 @@ const OwnerSnapshotMaxAdvance uint64 = 1 << 20
 // Scope and current key epoch remain bound by AuthorizedKey.Scope. It must
 // never be populated from the record merely because its signature is valid.
 type HeadAuthorization struct {
-	KeyEpoch uint64
-	Sequence uint64
-	Digest   Digest
+	RealmEpoch realm.Epoch
+	Sequence   uint64
+	Digest     Digest
 }
 
 // Authorizer is the trusted integration boundary. The caller must validate
@@ -205,7 +207,7 @@ func validToken(value string) bool {
 	return true
 }
 
-func StreamID(book BookID, kind Kind, owner, resource string) (Digest, error) {
+func StreamID(book realm.RealmID, kind Kind, owner, resource string) (Digest, error) {
 	if kind == Revocation && resource != "governance" && resource != "sponsor" {
 		return "", ErrSchema
 	}
@@ -316,8 +318,8 @@ func validateEnvelope(e envelope, limits Limits) (SigningScope, bool, error) {
 	h := e.Header
 	singleton, known := kindShape(h.Kind)
 	if h.Version != Version || h.Suite != Suite || h.Purpose != Purpose || !known ||
-		!validDigest(string(h.BookID)) || !validToken(h.LogicalOwner) || !validToken(h.SignerKeyID) ||
-		h.KeyEpoch == 0 || h.Sequence == 0 || !validDigest(string(h.StreamID)) ||
+		!validDigest(string(h.RealmID)) || !validToken(h.LogicalOwner) || !validToken(h.SignerKeyID) ||
+		h.RealmEpoch == 0 || h.Sequence == 0 || !validDigest(string(h.StreamID)) ||
 		(h.PreviousDigest != "" && !validDigest(string(h.PreviousDigest))) ||
 		h.IssuedAt == 0 || h.ValidUntil <= h.IssuedAt || h.ValidUntil > 253402300799 ||
 		h.ValidUntil-h.IssuedAt > uint64(limits.MaxRecordLifetime/time.Second) {
@@ -327,7 +329,7 @@ func validateEnvelope(e envelope, limits Limits) (SigningScope, bool, error) {
 		return SigningScope{}, false, ErrSchema
 	}
 	if h.Kind == BookPolicy || h.Kind == BookCheckpoint {
-		if h.LogicalOwner != string(h.BookID) {
+		if h.LogicalOwner != string(h.RealmID) {
 			return SigningScope{}, false, ErrSchema
 		}
 	} else if _, err := identity.ParseNodeID(h.LogicalOwner); err != nil || h.LogicalOwner != h.SignerNodeID {
@@ -362,8 +364,8 @@ func validateEnvelope(e envelope, limits Limits) (SigningScope, bool, error) {
 			return SigningScope{}, false, ErrSchema
 		}
 	}
-	scope := SigningScope{BookID: h.BookID, Kind: h.Kind, LogicalOwner: h.LogicalOwner, ResourceID: resource,
-		SignerNodeID: h.SignerNodeID, SignerKeyID: h.SignerKeyID, KeyEpoch: h.KeyEpoch, Purpose: h.Purpose}
+	scope := SigningScope{RealmID: h.RealmID, Kind: h.Kind, LogicalOwner: h.LogicalOwner, ResourceID: resource,
+		SignerNodeID: h.SignerNodeID, SignerKeyID: h.SignerKeyID, RealmEpoch: h.RealmEpoch, Purpose: h.Purpose}
 	// The stream commitment is checked after signature verification at ingest.
 	return scope, tombstone, nil
 }
@@ -419,12 +421,12 @@ func verify(ctx context.Context, wire []byte, authorizer Authorizer, validator P
 	acceptedSnapshot := false
 	if key.AcceptedSnapshot != nil {
 		accepted := *key.AcceptedSnapshot
-		if accepted.KeyEpoch != e.KeyEpoch || accepted.Sequence != e.Sequence || accepted.Digest != digest {
+		if accepted.RealmEpoch != e.RealmEpoch || accepted.Sequence != e.Sequence || accepted.Digest != digest {
 			return verifiedRecord{}, ErrAuthority
 		}
 		acceptedSnapshot = true
 	}
-	expected, err := StreamID(scope.BookID, scope.Kind, scope.LogicalOwner, scope.ResourceID)
+	expected, err := StreamID(scope.RealmID, scope.Kind, scope.LogicalOwner, scope.ResourceID)
 	if err != nil || expected != e.StreamID {
 		return verifiedRecord{}, ErrSchema
 	}

@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 type fixture struct {
-	book   BookID
+	book   realm.RealmID
 	owner  string
 	key    ed25519.PrivateKey
-	epoch  uint64
+	epoch  realm.Epoch
 	now    time.Time
 	limits Limits
 }
@@ -35,7 +36,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	book := sha256.Sum256([]byte("synthetic-governance-genesis-v1"))
-	return &fixture{book: BookID(hex.EncodeToString(book[:])), owner: id.String(), key: key, epoch: 1,
+	return &fixture{book: realm.RealmID(hex.EncodeToString(book[:])), owner: id.String(), key: key, epoch: 1,
 		now: time.Unix(1_900_000_000, 0).UTC(), limits: DefaultLimits()}
 }
 func (f *fixture) header(t *testing.T, kind Kind, resource string, sequence uint64, previous Digest) Header {
@@ -48,8 +49,8 @@ func (f *fixture) header(t *testing.T, kind Kind, resource string, sequence uint
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Header{Version: Version, Suite: Suite, Purpose: Purpose, BookID: f.book, Kind: kind, LogicalOwner: owner,
-		SignerNodeID: f.owner, SignerKeyID: "test-record-key", KeyEpoch: f.epoch, StreamID: stream,
+	return Header{Version: Version, Suite: Suite, Purpose: Purpose, RealmID: f.book, Kind: kind, LogicalOwner: owner,
+		SignerNodeID: f.owner, SignerKeyID: "test-record-key", RealmEpoch: f.epoch, StreamID: stream,
 		Sequence: sequence, PreviousDigest: previous, IssuedAt: uint64(f.now.Unix() - 1), ValidUntil: uint64(f.now.Unix() + 300)}
 }
 func mustPayload(t *testing.T, raw string) json.RawMessage {
@@ -78,7 +79,7 @@ func testSigner(t *testing.T, key ed25519.PrivateKey) RecordSigner {
 }
 func (f *fixture) auth() Authorizer {
 	return AuthorizerFunc(func(_ context.Context, request AuthorizationRequest) (AuthorizedKey, error) {
-		if request.Scope.BookID != f.book || request.Scope.SignerNodeID != f.owner || request.Scope.KeyEpoch != f.epoch ||
+		if request.Scope.RealmID != f.book || request.Scope.SignerNodeID != f.owner || request.Scope.RealmEpoch != f.epoch ||
 			request.Scope.SignerKeyID != "test-record-key" {
 			return AuthorizedKey{}, ErrAuthority
 		}
@@ -109,7 +110,7 @@ func fixtureSchema() PayloadValidator {
 		return nil
 	})
 }
-func mustState(t *testing.T, book BookID) State {
+func mustState(t *testing.T, book realm.RealmID) State {
 	t.Helper()
 	state, err := NewState(book)
 	if err != nil {
@@ -185,8 +186,8 @@ func TestEnvelopeV1GoldenVector(t *testing.T) {
 	f := newFixture(t)
 	record := f.sign(t, f.header(t, NodeProfile, "", 1, ""), `{"name":"node-a"}`)
 	wireHash := sha256.Sum256(record.Bytes())
-	if record.Digest() != "d75cc1960cb6be09bb942d0c48db8c314050955fd65f026bfb7aa0fe5d44e4e9" ||
-		hex.EncodeToString(wireHash[:]) != "7b5c2c14acb3b740402c0badb0fd1431e48a2d57086d4366b4ee0a0d27f5fb31" ||
+	if record.Digest() != "613da5d8237c275324831a570cd0c0ebc86a956bff8d568b8c43f10f954fd149" ||
+		hex.EncodeToString(wireHash[:]) != "2504e2abb32eb284b9919daa184103b3ef8da10bc5e44f6817826a8aba314899" ||
 		record.Header().StreamID != "8938d61800ddc5e6d6914a03e5c345a99eb71bf776c7935ff1131edd269e021a" {
 		t.Fatal("v1 canonical wire, signature purpose frame, or stream commitment changed")
 	}
@@ -308,7 +309,7 @@ func TestAuthorityIsMandatoryExactScopedAndCannotSelfAdvanceEpoch(t *testing.T) 
 	if _, _, err := Apply(context.Background(), state, selfSigned.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrSignature) {
 		t.Fatal("self-signed stranger became an admitted writer")
 	}
-	h.KeyEpoch = 2
+	h.RealmEpoch = 2
 	forgedEpoch := f.sign(t, h, `{"name":"a"}`)
 	if _, _, err := Apply(context.Background(), state, forgedEpoch.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrAuthority) {
 		t.Fatal("record raised its own accepted epoch")
@@ -361,7 +362,7 @@ func TestSequencePredecessorLifetimeAndAuthorizedEpochTransition(t *testing.T) {
 	rotated := f.sign(t, f.header(t, NodeProfile, "", 1, second.Digest()), `{"name":"new epoch"}`)
 	state, _ = f.apply(t, state, rotated)
 	view, _ := state.Lookup(rotated.Header().StreamID, f.now)
-	if view.Header.KeyEpoch != 2 || view.Header.Sequence != 1 {
+	if view.Header.RealmEpoch != 2 || view.Header.Sequence != 1 {
 		t.Fatal("authorized epoch transition compared sequence across epochs")
 	}
 	if _, _, err := Apply(context.Background(), state, second.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrAuthority) {
@@ -391,7 +392,7 @@ func TestForkPersistsAndHigherSequenceOrEpochNeverClearsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, epoch := range []uint64{1, 2} {
+	for _, epoch := range []realm.Epoch{1, 2} {
 		f.epoch = epoch
 		next := f.sign(t, f.header(t, NodeProfile, "", 2, a.Digest()), `{"name":"hide fork"}`)
 		if _, _, err := Apply(context.Background(), reopened, next.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrQuarantined) {
@@ -523,7 +524,7 @@ func TestConcurrentIngestPersistsForkRatherThanLastArrivalWins(t *testing.T) {
 func snapshotAuthority(base Authorizer, record SignedRecord) Authorizer {
 	return AuthorizerFunc(func(ctx context.Context, request AuthorizationRequest) (AuthorizedKey, error) {
 		key, err := base.Authorize(ctx, request)
-		key.AcceptedSnapshot = &HeadAuthorization{KeyEpoch: record.Header().KeyEpoch, Sequence: record.Header().Sequence, Digest: record.Digest()}
+		key.AcceptedSnapshot = &HeadAuthorization{RealmEpoch: record.Header().RealmEpoch, Sequence: record.Header().Sequence, Digest: record.Digest()}
 		return key, err
 	})
 }
@@ -556,7 +557,7 @@ func TestVerifiedCheckpointHeadSupportsLateJoinWithoutFullHistory(t *testing.T) 
 	}
 	for _, mutate := range []func(*HeadAuthorization){
 		func(head *HeadAuthorization) { head.Sequence-- },
-		func(head *HeadAuthorization) { head.KeyEpoch++ },
+		func(head *HeadAuthorization) { head.RealmEpoch++ },
 		func(head *HeadAuthorization) { head.Digest = Digest(strings.Repeat("b", 64)) },
 	} {
 		wrong := AuthorizerFunc(func(ctx context.Context, r AuthorizationRequest) (AuthorizedKey, error) {
@@ -572,7 +573,7 @@ func TestVerifiedCheckpointHeadSupportsLateJoinWithoutFullHistory(t *testing.T) 
 	}
 }
 
-func TestSnapshotAuthorizationCannotBypassQuarantineDeletionOrKeyEpoch(t *testing.T) {
+func TestSnapshotAuthorizationCannotBypassQuarantineDeletionOrRealmEpoch(t *testing.T) {
 	f := newFixture(t)
 	empty := mustState(t, f.book)
 	a := f.sign(t, f.header(t, NodeProfile, "", 1, ""), `{"name":"a"}`)
@@ -590,7 +591,7 @@ func TestSnapshotAuthorizationCannotBypassQuarantineDeletionOrKeyEpoch(t *testin
 		t.Fatal("snapshot revived a tombstone")
 	}
 	forged := f.header(t, NodeProfile, "", 5000, Digest(strings.Repeat("a", 64)))
-	forged.KeyEpoch = 2
+	forged.RealmEpoch = 2
 	record := f.sign(t, forged, `{"name":"unaccepted epoch"}`)
 	if _, _, err := Apply(context.Background(), empty, record.Bytes(), snapshotAuthority(f.auth(), record), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrAuthority) {
 		t.Fatal("snapshot bypassed accepted key epoch")

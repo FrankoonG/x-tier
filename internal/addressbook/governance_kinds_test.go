@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 func TestGovernanceStreamsKeepIssuerAndGrantIdentitiesDistinct(t *testing.T) {
@@ -24,7 +25,7 @@ func TestGovernanceStreamsKeepIssuerAndGrantIdentitiesDistinct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	book := BookID(strings.Repeat("a", 64))
+	book := realm.RealmID(strings.Repeat("a", 64))
 	for _, kind := range []Kind{CapabilityGrant, MembershipGrant} {
 		a, err := StreamID(book, kind, first.NodeID().String(), "grant-one")
 		if err != nil {

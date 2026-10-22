@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 // This is intentionally a test-only file adapter. It does not claim the
@@ -37,7 +39,7 @@ func (s *atomicFileFixture) read() (Snapshot, error) {
 	}
 	return Snapshot{Data: body, Fence: fence}, nil
 }
-func (s *atomicFileFixture) Update(ctx context.Context, book BookID, update func(Snapshot) (Snapshot, error)) error {
+func (s *atomicFileFixture) Update(ctx context.Context, book realm.RealmID, update func(Snapshot) (Snapshot, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, err := s.read()
@@ -51,7 +53,7 @@ func (s *atomicFileFixture) Update(ctx context.Context, book BookID, update func
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if next.Fence.BookID != book || next.Fence.Revision < current.Fence.Revision ||
+	if next.Fence.RealmID != book || next.Fence.Revision < current.Fence.Revision ||
 		len(current.Data) > 0 && next.Fence.Revision == current.Fence.Revision && next.Fence.Digest != current.Fence.Digest {
 		return ErrRollback
 	}

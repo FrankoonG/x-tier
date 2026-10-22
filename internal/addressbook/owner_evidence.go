@@ -9,7 +9,7 @@ import (
 func sameOwnerFork(first, second verifiedRecord) bool {
 	a, b := first.envelope.Header, second.envelope.Header
 	return ownerSnapshotKind(a.Kind) && first.scope.LogicalOwner == first.scope.SignerNodeID &&
-		first.scope == second.scope && a.StreamID == b.StreamID && a.KeyEpoch == b.KeyEpoch && a.Sequence == b.Sequence &&
+		first.scope == second.scope && a.StreamID == b.StreamID && a.RealmEpoch == b.RealmEpoch && a.Sequence == b.Sequence &&
 		first.digest != second.digest && bytes.Equal(first.publicKey, second.publicKey)
 }
 
@@ -19,14 +19,14 @@ func ownerEvidenceRecord(ctx context.Context, state State, wire []byte, authoriz
 		return verifiedRecord{}, err
 	}
 	h := record.envelope.Header
-	if h.BookID != state.book || !record.ownerSnapshot || record.acceptedSnapshot ||
+	if h.RealmID != state.book || !record.ownerSnapshot || record.acceptedSnapshot ||
 		!ownerSnapshotKind(h.Kind) || record.scope.LogicalOwner != record.scope.SignerNodeID {
 		return verifiedRecord{}, ErrAuthority
 	}
 	if now.Unix() < 0 || h.IssuedAt > uint64(now.Unix())+uint64(limits.MaxFutureSkew/time.Second) {
 		return verifiedRecord{}, ErrLifetime
 	}
-	if h.KeyEpoch == 1 && h.Sequence == 1 && h.PreviousDigest != "" {
+	if h.RealmEpoch == 1 && h.Sequence == 1 && h.PreviousDigest != "" {
 		return verifiedRecord{}, ErrPredecessor
 	}
 	return record, nil
@@ -39,7 +39,7 @@ func checkOwnerEvidenceAdvance(state State, incoming verifiedRecord, limits Limi
 		if h.Sequence > incoming.maxAdvance {
 			return ErrSequenceJump
 		}
-		if h.KeyEpoch == 1 && h.Sequence == 1 && h.PreviousDigest != "" {
+		if h.RealmEpoch == 1 && h.Sequence == 1 && h.PreviousDigest != "" {
 			return ErrPredecessor
 		}
 		if len(state.records) >= limits.MaxStreams {
@@ -60,7 +60,7 @@ func checkOwnerEvidenceAdvance(state State, incoming verifiedRecord, limits Limi
 		return nil
 	}
 	old := previous.head.envelope.Header
-	if h.KeyEpoch == old.KeyEpoch && h.Sequence > old.Sequence && h.Sequence-old.Sequence > incoming.maxAdvance || h.KeyEpoch > old.KeyEpoch && h.Sequence > incoming.maxAdvance {
+	if h.RealmEpoch == old.RealmEpoch && h.Sequence > old.Sequence && h.Sequence-old.Sequence > incoming.maxAdvance || h.RealmEpoch > old.RealmEpoch && h.Sequence > incoming.maxAdvance {
 		return ErrSequenceJump
 	}
 	return nil
@@ -93,10 +93,10 @@ func ApplyOwnerEvidence(ctx context.Context, state State, firstWire, secondWire 
 		}
 		if exists {
 			old := previous.head.envelope.Header
-			if h.KeyEpoch < old.KeyEpoch || h.KeyEpoch == old.KeyEpoch && h.Sequence < old.Sequence {
+			if h.RealmEpoch < old.RealmEpoch || h.RealmEpoch == old.RealmEpoch && h.Sequence < old.Sequence {
 				return fail(ErrStale)
 			}
-			if h.KeyEpoch == old.KeyEpoch && h.Sequence == old.Sequence {
+			if h.RealmEpoch == old.RealmEpoch && h.Sequence == old.Sequence {
 				if first.digest == previous.head.digest {
 					return state, Result{Outcome: Duplicate, StreamID: h.StreamID, Digest: first.digest, Revision: state.revision}, nil
 				}
@@ -105,7 +105,7 @@ func ApplyOwnerEvidence(ctx context.Context, state State, firstWire, secondWire 
 				next.records[h.StreamID] = previous
 				return finishTransition(state, next, first, ForkDetected, IsolateStream, limits)
 			}
-			if h.KeyEpoch == old.KeyEpoch && h.Sequence == old.Sequence+1 && h.PreviousDigest != previous.head.digest {
+			if h.RealmEpoch == old.RealmEpoch && h.Sequence == old.Sequence+1 && h.PreviousDigest != previous.head.digest {
 				return fail(ErrPredecessor)
 			}
 		}
@@ -150,7 +150,7 @@ func ApplyOwnerEvidence(ctx context.Context, state State, firstWire, secondWire 
 		next.records[h.StreamID] = entry{head: first, fork: &second}
 	} else {
 		old := previous.head.envelope.Header
-		if h.KeyEpoch == old.KeyEpoch && h.Sequence == old.Sequence && (previous.head.digest == first.digest || previous.head.digest == second.digest) {
+		if h.RealmEpoch == old.RealmEpoch && h.Sequence == old.Sequence && (previous.head.digest == first.digest || previous.head.digest == second.digest) {
 			contradiction := first
 			if previous.head.digest == first.digest {
 				contradiction = second

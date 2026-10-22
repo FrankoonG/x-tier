@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 // VerifiedRecord attests one canonical signature, the caller's trusted writer
@@ -60,7 +62,7 @@ func (*VerifiedRecord) UnmarshalJSON([]byte) error  { return ErrAuthority }
 // local watermark, accepts a fork, persists data, or confers membership.
 // A first-join verifier can inspect a fresh high-sequence signed checkpoint,
 // then separately verify its complete governance proof and exact-head anchor.
-func VerifyRecord(ctx context.Context, expectedBook BookID, wire []byte, authorizer Authorizer, validator PayloadValidator, now time.Time, limits Limits) (VerifiedRecord, error) {
+func VerifyRecord(ctx context.Context, expectedBook realm.RealmID, wire []byte, authorizer Authorizer, validator PayloadValidator, now time.Time, limits Limits) (VerifiedRecord, error) {
 	if !validDigest(string(expectedBook)) {
 		return VerifiedRecord{}, ErrAuthority
 	}
@@ -69,7 +71,7 @@ func VerifyRecord(ctx context.Context, expectedBook BookID, wire []byte, authori
 		return VerifiedRecord{}, err
 	}
 	h := record.envelope.Header
-	if h.BookID != expectedBook {
+	if h.RealmID != expectedBook {
 		return VerifiedRecord{}, ErrAuthority
 	}
 	stamp := now.Unix()
