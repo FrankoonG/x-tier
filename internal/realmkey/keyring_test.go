@@ -283,6 +283,33 @@ func TestKeyRingExportImportRoundTrip(t *testing.T) {
 	}
 }
 
+func TestKeyRingReplaceAllSwapsContentInPlace(t *testing.T) {
+	held := NewKeyRing()
+	mustInstall(t, held, testRealmID(9), 1, ringEpoch)
+	source := filledRing(t)
+	want, err := source.ExportSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.ReplaceAll(source)
+	got, err := held.ExportSecret()
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("ring after ReplaceAll differs from its source: %v", err)
+	}
+	if _, ok := held.Current(testRealmID(9)); ok {
+		t.Fatal("ReplaceAll kept a realm the source does not hold")
+	}
+	if len(source.Realms()) != 0 {
+		t.Fatal("source still shares its maps with the ring")
+	}
+	held.ReplaceAll(held)
+	held.ReplaceAll(nil)
+	if len(held.Realms()) != 0 {
+		t.Fatal("ReplaceAll(nil) left keys behind")
+	}
+	mustInstall(t, held, testRealmID(9), 1, ringEpoch)
+}
+
 func TestImportKeyRingRejectsMalformedDocuments(t *testing.T) {
 	exported, err := filledRing(t).ExportSecret()
 	if err != nil {

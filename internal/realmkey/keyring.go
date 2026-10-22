@@ -253,6 +253,28 @@ func (r *KeyRing) InstallGrant(grant Grant) error {
 	return nil
 }
 
+// ReplaceAll makes r hold exactly what src holds, in place, so every holder
+// of r sees the change. The realm store uses it when it reloads the
+// committed keyring after a failed commit: a fresh ring would leave the
+// inbound compiler on the old one, still serving keys the store has rolled
+// back and missing every later rotation. src must not be used afterwards.
+func (r *KeyRing) ReplaceAll(src *KeyRing) {
+	if r == src {
+		return
+	}
+	var realms map[realm.RealmID][]EpochKey
+	var grants map[grantKey]Grant
+	if src != nil {
+		src.mu.Lock()
+		realms, grants = src.realms, src.grants
+		src.realms, src.grants = nil, nil
+		src.mu.Unlock()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.realms, r.grants = realms, grants
+}
+
 // Forget drops every key of id and every grant to or from it (leave, kicked,
 // released, last-layer cut).
 func (r *KeyRing) Forget(id realm.RealmID) {
