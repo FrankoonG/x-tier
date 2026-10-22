@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -180,6 +181,8 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 			"runtime":       map[string]any{"available": false, "source": "config_only"},
 			"inbounds":      configstore.PublicInboundViews(cfg.Inbounds),
 			"warnings":      s.domainMigrationWarnings(),
+			// The realm summary replaces the peer counts (16 §6.1).
+			"realms": configops.LocalRealms(s.realmRuntime()),
 		}
 	case controlapi.DomainIdentityPath:
 		identityStatus, err := s.inspectDomainIdentityView(cfg)
@@ -1049,6 +1052,12 @@ func classifyDomainError(err error) (string, string) {
 
 func domainErrorStatus(code string) int {
 	switch {
+	case code == configops.CodeRealmUnknown:
+		return http.StatusNotFound
+	case code == configops.CodeRealmUnavailable, code == configops.CodeRealmSeedUnreachable, code == configops.CodeRealmNoMemberReachable:
+		return http.StatusServiceUnavailable
+	case code == configops.CodeRealmFailed, code == configops.CodeRealmStateCorrupt, code == configops.CodeRealmOutcomeUnknown:
+		return http.StatusInternalServerError
 	case code == "config.revision_conflict", code == "config.in_use", strings.HasSuffix(code, "_in_use"), code == "domain.request_id_conflict":
 		return http.StatusConflict
 	case strings.HasSuffix(code, "_unknown"), code == "domain.not_found":
@@ -1066,6 +1075,10 @@ func domainErrorStatus(code string) int {
 		return http.StatusBadRequest
 	case strings.HasPrefix(code, "service."):
 		return http.StatusServiceUnavailable
+	case strings.HasPrefix(code, "realm."):
+		// The realm's state does not allow the operation: kicked, behind,
+		// already a member, a pending rotation (14 WP2.7).
+		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
 	}

@@ -168,3 +168,24 @@ func mustCredential(t *testing.T, server *Server) string {
 	}
 	return credential
 }
+
+func TestRealmSecretRoutesNeedAPasswordThroughTheBridge(t *testing.T) {
+	upstream := newTestUpstream(t)
+	server := startTestBridge(t, upstream)
+	session, _ := bootstrapSession(t, server)
+	before := upstream.requests.Load()
+	for _, path := range []string{controlapi.DomainRealmTokenPath, controlapi.DomainRealmJoinPath} {
+		body, _ := json.Marshal(map[string]any{"api_version": 1, "revision": 0, "request_id": "0123456789abcdef0123456789abcdef", "realm": "x"})
+		request := newBridgeRequest(t, server, http.MethodPost, path, body)
+		request.Header.Set("Content-Type", "application/json")
+		authenticateBrowserRequest(request, session)
+		result := doBridgeRequest(t, request)
+		var failure controlapi.DomainError
+		if err := json.Unmarshal(result.body, &failure); err != nil || result.status != http.StatusForbidden || failure.ErrorCode != "webbridge.reauth_required" {
+			t.Fatalf("%s=%d %s", path, result.status, result.body)
+		}
+	}
+	if upstream.requests.Load() != before {
+		t.Fatal("a realm secret route reached the daemon without a password")
+	}
+}

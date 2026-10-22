@@ -130,6 +130,10 @@ var (
 	// ErrNoMemberReachable: a leave request could not reach any member;
 	// only a forced, local leave is possible (11 K5).
 	ErrNoMemberReachable = errors.New("configops: no member of the realm is reachable")
+	// ErrRealmOutcomeUnknown: the operation may have taken effect (for
+	// example the state committed but its reconciliation did not answer);
+	// read the realm back before retrying.
+	ErrRealmOutcomeUnknown = errors.New("configops: realm operation outcome unknown")
 )
 
 // Realm error codes (14 WP2.7: the realm. namespace, never domain.request_*).
@@ -154,6 +158,7 @@ const (
 	CodeRealmNoMemberReachable   = "realm.no_member_reachable"
 	CodeRealmLeavePending        = "realm.leave_pending"
 	CodeRealmStateCorrupt        = "realm.state_corrupt"
+	CodeRealmOutcomeUnknown      = "realm.outcome_unknown"
 	CodeRealmFailed              = "realm.failed"
 )
 
@@ -177,6 +182,8 @@ func RealmErrorCode(err error) string {
 		return CodeRealmSeedUnreachable
 	case errors.Is(err, ErrNoMemberReachable):
 		return CodeRealmNoMemberReachable
+	case errors.Is(err, ErrRealmOutcomeUnknown):
+		return CodeRealmOutcomeUnknown
 	case errors.Is(err, realmkey.ErrInvalidToken):
 		return CodeRealmTokenInvalid
 	case errors.Is(err, xraycredential.ErrCredentialCollision):

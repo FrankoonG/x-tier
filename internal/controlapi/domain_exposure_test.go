@@ -1,8 +1,11 @@
 package controlapi
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -23,16 +26,74 @@ func TestEveryDomainRouteDeclaresItsExposure(t *testing.T) {
 // §14.2); the rest of the pre-realm surface stays remote.
 func TestDomainRouteRemoteExceptions(t *testing.T) {
 	denied := map[string]bool{
-		"GET " + DomainIdentityPath:       true,
-		"PATCH " + DomainIdentityPath:     true,
-		"POST " + DomainIdentityInitPath:  true,
-		"POST " + DomainConfigRestorePath: true,
+		"GET " + DomainIdentityPath:          true,
+		"PATCH " + DomainIdentityPath:        true,
+		"POST " + DomainIdentityInitPath:     true,
+		"POST " + DomainConfigRestorePath:    true,
+		"GET " + DomainRealmsPath:            true,
+		"POST " + DomainRealmShowPath:        true,
+		"POST " + DomainRealmMembersPath:     true,
+		"POST " + DomainRealmEventsPath:      true,
+		"POST " + DomainRealmCredentialsPath: true,
+		"POST " + DomainRealmTreePath:        true,
+		"POST " + DomainRealmCreatePath:      true,
+		"POST " + DomainRealmRenamePath:      true,
+		"POST " + DomainRealmTokenPath:       true,
+		"POST " + DomainRealmJoinPath:        true,
+		"POST " + DomainRealmLeavePath:       true,
+		"POST " + DomainRealmKickPath:        true,
+		"POST " + DomainRealmRotatePath:      true,
 	}
 	for _, route := range DomainRoutes() {
 		key := route.Method + " " + route.Path
 		if denied[key] == route.RemoteCallable() {
 			t.Errorf("%s remote=%v, want %v", key, route.RemoteCallable(), !denied[key])
 		}
+	}
+}
+
+// The planned exposure of 14 §11.1: only the token leaves (after a password)
+// and only the join brings one in (after a password, except its preview).
+func TestRealmRouteExposure(t *testing.T) {
+	for _, route := range DomainRoutes() {
+		if !strings.HasPrefix(route.Path, DomainRealmsPath) {
+			continue
+		}
+		wantSecret, wantReauth := SecretNone, ReauthNone
+		switch route.Path {
+		case DomainRealmTokenPath:
+			wantSecret, wantReauth = SecretResponse, ReauthRecentPassword
+		case DomainRealmJoinPath:
+			wantSecret, wantReauth = SecretRequest, ReauthRecentPassword
+		}
+		if route.Secret != wantSecret || route.Reauth != wantReauth || route.Remote != RemoteDenied {
+			t.Errorf("%s %s: secret=%s reauth=%d remote=%d", route.Method, route.Path, route.Secret, route.Reauth, route.Remote)
+		}
+	}
+}
+
+func TestSecretTextNeverPrints(t *testing.T) {
+	secret := SecretText("XTJ1-SECRETSECRETSECRET")
+	request := RealmJoinRequest{Token: secret}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x"} {
+		if out := fmt.Sprintf(format, request); strings.Contains(out, "SECRET") {
+			t.Fatalf("%s printed the token: %s", format, out)
+		}
+	}
+	raw, err := json.Marshal(request)
+	if err != nil || !strings.Contains(string(raw), `"token":"XTJ1-SECRETSECRETSECRET"`) {
+		t.Fatalf("the request lost its token: %s %v", raw, err)
+	}
+	var decoded RealmJoinRequest
+	if err := json.Unmarshal(raw, &decoded); err != nil || string(decoded.Token) != string(secret) {
+		t.Fatalf("decode=%v", err)
+	}
+	if json.Unmarshal([]byte(`{"token":7}`), &decoded) == nil {
+		t.Fatal("a non-string token decoded")
+	}
+	decoded.Token.Clear()
+	if strings.Contains(string(decoded.Token), "SECRET") {
+		t.Fatal("Clear left the token")
 	}
 }
 
