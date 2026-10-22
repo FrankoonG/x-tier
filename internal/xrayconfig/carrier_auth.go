@@ -25,6 +25,7 @@ type carrierCompilation struct {
 	original      configstore.Config
 	credentials   *carrierauth.CompilationCredentials
 	pairwise      map[string]configstore.NodeSecurityBinding
+	bound         map[string]configstore.NodeSecurityBinding
 	denied        map[string]bool
 	outPrincipals map[string]string
 	inPrincipals  map[string]string
@@ -41,13 +42,14 @@ func pairwiseCompilationPlaceholder(peer string) string {
 }
 
 func prepareCarrierCompilation(cfg configstore.Config, credentials *carrierauth.CompilationCredentials) (configstore.Config, *carrierCompilation, error) {
-	auth := &carrierCompilation{original: cfg, pairwise: map[string]configstore.NodeSecurityBinding{}, denied: map[string]bool{}, outPrincipals: map[string]string{}, inPrincipals: map[string]string{}}
+	auth := &carrierCompilation{original: cfg, pairwise: map[string]configstore.NodeSecurityBinding{}, bound: map[string]configstore.NodeSecurityBinding{}, denied: map[string]bool{}, outPrincipals: map[string]string{}, inPrincipals: map[string]string{}}
 	if credentials != nil && credentials.Matches(cfg) {
 		auth.credentials = credentials
 		auth.digest = credentials.Digest()
 		auth.deadline = credentials.Deadline()
 	}
 	for _, binding := range cfg.NodeSecurity {
+		auth.bound[binding.PeerName] = binding
 		if binding.CredentialMode == "pairwise" {
 			auth.pairwise[binding.PeerName] = binding
 		}
@@ -125,12 +127,18 @@ func (a *carrierCompilation) inboundCredentials(inbound configstore.InboundConfi
 		if !ok || profile.Kind != "vless" || profile.VLESS == nil {
 			return nil, errors.New("xrayconfig: inbound peer transport profile unavailable")
 		}
-		binding, pairwise := a.pairwise[peer.Name]
-		if !pairwise {
+		// A node-security binding admits its peer only on its local inbound
+		// and only while it is enabled. The removed session layer enforced
+		// this after Xray; Xray's own authentication is now the only gate,
+		// so the account is not compiled anywhere else.
+		if binding, bound := a.bound[peer.Name]; bound && (!binding.Enabled || binding.LocalInboundID != configstore.EffectiveInboundID(inbound)) {
+			continue
+		}
+		if _, pairwise := a.pairwise[peer.Name]; !pairwise {
 			result = append(result, inboundPeerCredential{NodeID: peer.NodeID, Profile: profile})
 			continue
 		}
-		if !binding.Enabled || binding.LocalInboundID != configstore.EffectiveInboundID(inbound) || a.credentials == nil {
+		if a.credentials == nil {
 			continue
 		}
 		err := a.credentials.WithInboundProfile(tag, peer.NodeID, profile, func(private configstore.XrayProfile) error {
