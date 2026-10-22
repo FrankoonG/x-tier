@@ -84,7 +84,9 @@ import { Connectivity } from './screens/Connectivity';
 import { NodeSecurity } from './screens/NodeSecurity';
 import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
-import { ConsoleShell, type ConsoleGroup } from './shell/ConsoleShell';
+import { ConsoleShell } from './shell/ConsoleShell';
+import { useConsoleDomains } from './shell/domains';
+import { ScreenViewContext } from './shell/view';
 import { LanguageSwitcher, useT, type MessageKey } from './i18n';
 
 const SCREENS = {
@@ -140,6 +142,13 @@ const isScreen = (v: string): v is ScreenKey => v in SCREENS;
  */
 const SUBROUTES: Partial<Record<ScreenKey, readonly string[]>> = {
   paths: ['edit'],
+  // Views: one functional area of a screen, linked from the console panel.
+  users: ['all', 'enabled', 'disabled', 'expired', 'sessions'],
+  rules: ['list', 'test'],
+  routes: ['list', 'bindings'],
+  dns: ['policy', 'geodata', 'resolve'],
+  connectivity: ['mappings', 'profiles', 'probe'],
+  settings: ['limits', 'account'],
 };
 
 export interface Route {
@@ -345,6 +354,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [layout, setLayout] = useState<'console' | 'classic'>(() => {
     try { return localStorage.getItem('xtier.layout') === 'classic' ? 'classic' : 'console'; } catch { return 'console'; }
   });
+  const domains = useConsoleDomains(screen);
   const switchLayout = () => setLayout((current) => {
     const next = current === 'console' ? 'classic' : 'console';
     try { localStorage.setItem('xtier.layout', next); } catch { /* storage unavailable */ }
@@ -443,9 +453,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
     </Row>
   );
 
-  const GROUP_ICONS: Record<string, ReactNode> = {
-    top: <IconOverview />, access: <IconUsers />, routing: <IconRelay />, mesh: <IconPeers />, network: <IconGlobe />, system: <IconSettings />,
-  };
+
   const layoutToggle = (
     <Tooltip placement="right" trigger={
       <Button size="sm" variant="ghost" iconOnly icon={<IconMenu />}
@@ -454,25 +462,24 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
       {layout === 'console' ? t('shell.layout.toClassic') : t('shell.layout.toConsole')}
     </Tooltip>
   );
+  // A view narrows a screen to one area; keyed on the screen only, so moving
+  // between views of one screen keeps its state and reads.
   const screenBody = (
-    <div key={`${screen}/${sub ?? ''}`} className="xtier-screen" style={{ '--_dy': direction } as React.CSSProperties}>
-      {(sub && SUB_RENDER[`${screen}/${sub}`]?.(route, navigate)) ?? SCREENS[screen].render()}
+    <div key={SUB_RENDER[`${screen}/${sub}`] ? `${screen}/${sub}` : screen} className="xtier-screen" style={{ '--_dy': direction } as React.CSSProperties}>
+      <ScreenViewContext.Provider value={SUB_RENDER[`${screen}/${sub}`] ? null : sub}>
+        {(sub && SUB_RENDER[`${screen}/${sub}`]?.(route, navigate)) ?? SCREENS[screen].render()}
+      </ScreenViewContext.Provider>
     </div>
   );
 
   if (layout === 'console' && !isNarrow) {
-    const groups: ConsoleGroup[] = sections.map((section) => ({
-      key: section.key,
-      title: section.title ?? t('nav.overview'),
-      icon: GROUP_ICONS[section.key],
-      pages: section.items.map((item) => ({ key: item.key, label: String(item.label), icon: item.icon, badge: item.badge })),
-    }));
     return (
       <ConsoleShell
         brand={<Mark size={22} />}
-        groups={groups}
-        activePage={screen}
-        onNavigate={(key) => navigate(key as ScreenKey)}
+        domains={domains}
+        screen={screen}
+        view={SUB_RENDER[`${screen}/${sub}`] ? null : sub}
+        onNavigate={(key, view) => navigate(key as ScreenKey, view)}
         railLabel="Panel sections"
         contentLabel="Panel content"
         railFooter={

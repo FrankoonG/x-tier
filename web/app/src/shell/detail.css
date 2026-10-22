@@ -1,0 +1,136 @@
+/* A list with a docked detail panel beside it (console style). The list keeps
+ * the room it needs to compare rows; the panel is sticky and scrolls on its
+ * own. Below about 60rem of content width the panel replaces the list. */
+.xtier-split {
+  container-type: inline-size;
+  min-inline-size: 0;
+}
+.xtier-split__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--stratum-space-8);
+  align-items: start;
+}
+@container (min-width: 60rem) {
+  .xtier-split__grid[data-detail] {
+    grid-template-columns: minmax(0, 1fr) minmax(22rem, 28rem);
+  }
+}
+@container (max-width: calc(60rem - 1px)) {
+  .xtier-split__grid[data-detail] > .xtier-split__list {
+    display: none;
+  }
+}
+.xtier-split__list {
+  min-inline-size: 0;
+}
+
+.xtier-row-selected > td {
+  background: var(--stratum-selected-bg) !important;
+}
+.xtier-row-selected > td:first-child {
+  box-shadow: inset 3px 0 0 var(--stratum-accent);
+}
+
+/* -- Detail panel --------------------------------------------------------- */
+.xtier-detail {
+  position: sticky;
+  inset-block-start: 0;
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(100dvh - 3rem - var(--stratum-space-16));
+  min-inline-size: 0;
+  overflow: hidden;
+  background: var(--stratum-surface);
+  border: 1px solid var(--stratum-border);
+  border-radius: var(--stratum-radius-xl);
+}
+.xtier-detail__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--stratum-space-6);
+  padding: var(--stratum-space-8) var(--stratum-space-8) var(--stratum-space-6);
+}
+.xtier-detail__title {
+  display: grid;
+  flex: 1;
+  gap: var(--stratum-space-2);
+  min-inline-size: 0;
+}
+.xtier-detail__title > strong {
+  font-size: var(--stratum-text-lg);
+  line-height: var(--stratum-leading-tight);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xtier-detail__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--stratum-space-6);
+  padding: var(--stratum-space-4) var(--stratum-space-8) var(--stratum-space-6);
+  border-block-end: 1px solid var(--stratum-border-subtle);
+}
+.xtier-detail__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--stratum-space-4);
+  font-size: var(--stratum-text-sm);
+}
+.xtier-detail__tabs {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+/* Only the body shrinks; the tab strip keeps its height. */
+.xtier-detail__tabs > :not(.xtier-detail__body) {
+  flex: none;
+}
+.xtier-detail__tabs > [role='tablist'] {
+  padding-inline: var(--stratum-space-6);
+}
+.xtier-detail__body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+  padding: var(--stratum-space-8);
+}
+.xtier-detail__facts {
+  display: grid;
+  gap: var(--stratum-space-8);
+  margin: 0;
+}
+.xtier-detail__fact {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: var(--stratum-space-6);
+  font-size: var(--stratum-text-sm);
+}
+.xtier-detail__fact dt {
+  color: var(--stratum-text-muted);
+}
+.xtier-detail__fact dd {
+  margin: 0;
+  min-inline-size: 0;
+}
+.xtier-detail__form {
+  display: grid;
+  gap: var(--stratum-space-8);
+}
+.xtier-detail__sessions {
+  display: grid;
+  gap: var(--stratum-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xtier-detail__sessions > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--stratum-space-6);
+  padding: var(--stratum-space-5) 0;
+  border-block-end: 1px solid var(--stratum-border-subtle);
+}

@@ -197,3 +197,34 @@
   outline: 2px solid var(--stratum-focus-ring, var(--stratum-accent));
   outline-offset: 2px;
 }
+
+/* -- Panel sections, counts and state ------------------------------------- */
+.xtier-console__section + .xtier-console__section {
+  margin-block-start: var(--stratum-space-8);
+}
+.xtier-console__section-title {
+  margin: 0;
+  padding: 0 var(--stratum-space-10) var(--stratum-space-3);
+  font-size: var(--stratum-text-2xs);
+  font-weight: var(--stratum-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--stratum-text-subtle);
+}
+.xtier-console__count {
+  font-size: var(--stratum-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--stratum-text-muted);
+}
+.xtier-console__tone {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: var(--stratum-radius-full);
+  background: var(--stratum-text-subtle);
+}
+.xtier-console__tone[data-tone='ok'] { background: var(--stratum-success, #16a34a); }
+.xtier-console__tone[data-tone='warning'] { background: var(--stratum-warning, #d97706); }
+.xtier-console__tone[data-tone='danger'] { background: var(--stratum-danger, #dc2626); }
+.xtier-console__rail-foot .xtier-console__groups {
+  margin-block-end: var(--stratum-space-4);
+}

@@ -16,6 +16,7 @@ import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { RouteEditor } from './routes/RouteEditor';
 import { buildRouteIntent, newRouteDraft, STRATEGY_LABEL, type RouteDraft } from './routes/routeDraft';
+import { useShows } from '../shell/view';
 import { useT } from '../i18n';
 
 interface Editing {
@@ -32,6 +33,7 @@ interface Explaining {
 
 export function Routes() {
   const { revision, revisionRead, epoch, refresh } = useControl();
+  const shows = useShows();
   const read = useDomainRead<RoutesResponse>('routes', getRoutes, [revision, epoch]);
   const peers = useDomainRead<PeersResponse>('peers', getPeers, [revision, epoch]);
   const mutation = useMutationDialog();
@@ -179,7 +181,7 @@ export function Routes() {
       actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('routes.add')}</Button>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('routes.tryAgain')}</Button>} />}
 
-      <Card variant="outlined" padding="none">
+      {shows('list') && <Card variant="outlined" padding="none">
         <CardHeader title={t('nav.routes')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
           loading={read.loading} onClick={() => { void read.reload(); void refresh(); }}>{t('routes.refresh')}</Button>} />
         <CardBody padding="none" scroll scrollOrientation="both">
@@ -189,16 +191,16 @@ export function Routes() {
               description={t(routes === null ? 'routes.empty.unknown' : read.data?.peers.some((peer) => peer.can_dial_outbound) ? 'routes.empty.add' : 'routes.empty.needPeer')}
               actions={routes !== null && !routes.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('routes.add')}</Button> : undefined} />} />
         </CardBody>
-      </Card>
+      </Card>}
 
-      <Card variant="outlined" padding="none">
+      {shows('bindings') && <Card variant="outlined" padding="none">
         <CardHeader title={t('routes.exits')} headingLevel={2} padding="sm" description={t('routes.exitsHelp')} />
         <CardBody padding="none" scroll scrollOrientation="both">
           <Table data={read.data?.user_inbounds ?? []} columns={inboundColumns} rowKey={(inbound) => inbound.id} density="default"
             loading={read.pristine && read.loading} captionHidden caption={t('routes.exitsCaption')}
             emptyState={<EmptyState headingLevel={3} size="sm" title={t('routes.exits.none')} description={t('routes.exits.noneHelp')} />} />
         </CardBody>
-      </Card>
+      </Card>}
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? t('routes.editNamed', { name: editing.existing.name }) : t('routes.add')}

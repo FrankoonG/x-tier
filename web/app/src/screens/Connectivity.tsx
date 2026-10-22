@@ -11,6 +11,7 @@ import {
 import { getInbounds } from '../api/control';
 import type { InboundsResponse } from '../api/types';
 import { describeFailure, type FailureView } from '../api/errors';
+import { useShows } from '../shell/view';
 import { useT, type MessageKey } from '../i18n';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
@@ -39,6 +40,7 @@ type Row2 = { id: string; profile: ConnectivityProfile };
 export function Connectivity() {
   const { t } = useT();
   const { revision, revisionRead, epoch, refresh, daemon, daemonError } = useControl();
+  const shows = useShows();
   const read = useDomainRead<ConnectivityResponse>('connectivity', getConnectivity, [revision, epoch]);
   const interfaces = useDomainRead<InterfacesResponse>('connectivity-interfaces', getInterfaces, [epoch]);
   const inbounds = useDomainRead<InboundsResponse>('connectivity-inbounds', getInbounds, [revision, epoch]);
@@ -225,7 +227,7 @@ export function Connectivity() {
       </Row>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
 
-      <Card variant="outlined" padding="none">
+      {shows('profiles') && <Card variant="outlined" padding="none">
         <CardHeader title={t('connectivity.profiles')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
           loading={read.loading || interfaces.loading} onClick={() => { void read.reload(); void interfaces.reload(); void refresh(); }}>{t('shell.refresh')}</Button>} />
         <CardBody padding="none" scroll scrollOrientation="both">
@@ -235,9 +237,9 @@ export function Connectivity() {
               description={t(profiles === null ? 'net.listUnknown' : 'connectivity.emptyBody')}
               actions={profiles !== null && !profiles.length ? <Button variant="primary" disabled={!current || !interfaces.data} onClick={() => openEditor(null)}>{t('connectivity.addProfile')}</Button> : undefined} />} />
         </CardBody>
-      </Card>
+      </Card>}
 
-      <Card variant="outlined" padding="none">
+      {shows('mappings') && <Card variant="outlined" padding="none">
         <CardHeader title={t('connectivity.mappings')} headingLevel={2} padding="sm" description={<Observed at={mappings.data?.observed_at} fallback={t('connectivity.mappingsFallback')} />}
           actions={<Row gap="var(--stratum-space-4)">
             <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('connectivity.liveWhat')} />
@@ -249,11 +251,11 @@ export function Connectivity() {
             emptyState={<EmptyState headingLevel={3} size="sm" title={t(leases === null ? 'connectivity.mappingsNotObserved' : 'connectivity.noMappings')}
               description={leases === null ? <NotObserved failure={mappings.failure} /> : t('connectivity.noMappingsBody')} />} />
         </CardBody>
-      </Card>
+      </Card>}
 
-      <ProbeCard sources={sources} interfacesFailure={interfaces.failure} />
+      {shows('probe') && <ProbeCard sources={sources} interfacesFailure={interfaces.failure} />}
 
-      <Disclosure title={t('connectivity.interfaces')} headingLevel={2} variant="contained" size="sm"
+      {shows('probe') && <Disclosure title={t('connectivity.interfaces')} headingLevel={2} variant="contained" size="sm"
         meta={interfaces.data ? <Timestamp value={interfaces.data.inventory.observed_at} display="relative" size="sm" /> : undefined}>
         <Table data={sources} rowKey={(source) => source.key} density="compact" captionHidden caption={t('connectivity.interfaces')}
           columns={[
@@ -266,7 +268,7 @@ export function Connectivity() {
           ]}
           emptyState={<EmptyState headingLevel={3} size="sm" title={t(interfaces.data ? 'connectivity.noInterfaces' : 'connectivity.interfacesNotRead')}
             description={interfaces.failure?.title ?? t('connectivity.noInterfacesBody')} />} />
-      </Disclosure>
+      </Disclosure>}
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existingId ? t('net.editTitle', { name: editing.existingId }) : t('connectivity.addProfile')}

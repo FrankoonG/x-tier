@@ -10,7 +10,8 @@ import { SecureConnectionRequired } from './SecureConnectionRequired.tsx';
 import { useT } from '../i18n';
 
 /** Independent of daemon revisions: saving an account ends every web session. */
-export function AccountSettings() {
+/** `initiallyOpen` when the account section is the whole view (console Settings › Panel account). */
+export function AccountSettings({ initiallyOpen = false }: { initiallyOpen?: boolean } = {}) {
   const { t } = useT();
   const usernameRef = useRef<HTMLInputElement | null>(null);
   const currentRef = useRef<HTMLInputElement | null>(null);
@@ -19,7 +20,7 @@ export function AccountSettings() {
   const requestRef = useRef<AbortController | null>(null);
   const submittingRef = useRef(false);
   const liveRef = useRef(true);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const [username, setUsername] = useState('');
   const [accountReady, setAccountReady] = useState(false);
   const [reading, setReading] = useState(false);

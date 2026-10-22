@@ -14,6 +14,7 @@ import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { AccountSettings } from '../auth/AccountSettings';
+import { useScreenView, useShows } from '../shell/view';
 import { useT, type MessageKey } from '../i18n';
 import './settings.css';
 
@@ -53,6 +54,8 @@ export function Settings() {
   const { t } = useT();
   const show = (key: Key, value: unknown) => displayValue(key, value, t('settings.notReported'));
   const { revision, revisionRead, epoch, refresh } = useControl();
+  const shows = useShows();
+  const view = useScreenView();
   const read = useDomainRead<SettingsResponse>('settings', getSettings, [revision, epoch]);
   const mutation = useMutationDialog();
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -116,7 +119,7 @@ export function Settings() {
           {t('settings.stale')}
         </InlineMessage>
       )}
-      <Card variant="outlined">
+      {shows('limits') && <Card variant="outlined">
         <CardHeader headingLevel={2} title={t('settings.card')} />
         <CardBody>
           {!settings && read.loading ? <SkeletonText lines={8} /> : !base ? (
@@ -170,9 +173,9 @@ export function Settings() {
             </form>
           )}
         </CardBody>
-      </Card>
-      {settings && <HostSettings settings={settings} />}
-      <AccountSettings />
+      </Card>}
+      {shows('limits') && settings && <HostSettings settings={settings} />}
+      {shows('account') && <AccountSettings initiallyOpen={view === 'account'} />}
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
         if (outcome === 'unknown' || outcome === 'applied') setDraft(null);

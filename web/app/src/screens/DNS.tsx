@@ -13,6 +13,7 @@ import { ResolveCard } from './dns/ResolveCard';
 import { GeodataCard } from './dns/GeodataCard';
 import { buildDNSPolicy, isDNSDraftDirty, newDNSDraft, type DNSDraft } from './dns/dnsDraft';
 import { STRATEGY_KEYS } from './dns/DNSPolicyForm';
+import { useShows } from '../shell/view';
 import { useT } from '../i18n';
 
 interface Editing {
@@ -51,6 +52,7 @@ function DNSSummary({ payload }: { payload: unknown }) {
 export function DNS() {
   const { revision, revisionRead, epoch, refresh } = useControl();
   const { t } = useT();
+  const shows = useShows();
   const read = useDomainRead<DNSResponse>('dns', getDNS, [revision, epoch]);
   const geodata = useDomainRead<GeodataResponse>('geodata', getGeodata, [revision, epoch]);
   const mutation = useMutationDialog();
@@ -119,8 +121,8 @@ export function DNS() {
       meta={data ? <Badge size="sm" variant={data.dns ? 'accent' : 'neutral'}>{t(data.dns ? 'dns.custom' : 'dns.defaults')}</Badge> : <Badge variant="unknown" size="sm">{t('dns.notRead')}</Badge>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('dns.tryAgain')}</Button>} />}
 
-      <div style={{ display: 'grid', gap: 'var(--stratum-space-8)', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 30rem), 1fr))', alignItems: 'start' }}>
-        {data && editing
+      {shows('policy', 'resolve') && <div style={{ display: 'grid', gap: 'var(--stratum-space-8)', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 30rem), 1fr))', alignItems: 'start' }}>
+        {!shows('policy') ? null : data && editing
           ? <DNSPolicyForm draft={editing.draft} limits={data.limits} dirty={dirty} current={current} stale={stale && dirty}
               hasPolicy={data.dns !== null} error={formError}
               onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }}
@@ -136,11 +138,11 @@ export function DNS() {
               {data ? <Facts items={effectiveFacts(t, data.effective, data.dns !== null)} /> : <Muted>{t('dns.notReadShort')}</Muted>}
             </CardBody>
           </Card>
-          <ResolveCard />
+          {shows('resolve') && <ResolveCard />}
         </div>
-      </div>
+      </div>}
 
-      <GeodataCard read={geodata} current={geodataCurrent} onUnbind={unbind} />
+      {shows('geodata') && <GeodataCard read={geodata} current={geodataCurrent} onUnbind={unbind} />}
 
       <MutationDialog spec={mutation.spec} onClose={() => mutation.close()} onApplied={() => {
         setEditing(null);

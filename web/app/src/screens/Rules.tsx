@@ -15,6 +15,7 @@ import { RuleTester } from './rules/RuleTester';
 import { ActionBadge, MatchCell, routeName, RuleSummary, SelectorCell } from './rules/RuleCells';
 import { Facts, Muted } from './rules/Facts';
 import { buildRuleInput, newRuleDraft, type RuleDraft } from './rules/ruleDraft';
+import { useShows } from '../shell/view';
 import { useT } from '../i18n';
 
 interface Editing {
@@ -25,6 +26,7 @@ interface Editing {
 
 export function Rules() {
   const { revision, revisionRead, epoch, refresh } = useControl();
+  const shows = useShows();
   const { t } = useT();
   const read = useDomainRead<RulesResponse>('rules', getRules, [revision, epoch]);
   const mutation = useMutationDialog();
@@ -122,7 +124,7 @@ export function Rules() {
       actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current || atLimit} onClick={() => openEditor(null)}>{t('rules.add')}</Button>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('rules.tryAgain')}</Button>} />}
 
-      <Card variant="outlined" padding="none">
+      {shows('list') && <Card variant="outlined" padding="none">
         <CardHeader title={t('nav.rules')} headingLevel={2} padding="sm"
           description={catalog ? <>{t('rules.order')} {atLimit ? <Muted>{t('rules.limitReached', { max: catalog.max_rules })}</Muted> : null}</> : undefined}
           actions={<Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading}
@@ -144,9 +146,9 @@ export function Rules() {
                 description={t(rules === null ? 'rules.empty.unknown' : rules.length ? 'rules.empty.tryOther' : 'rules.empty.inboundRoute')}
                 actions={rules !== null && !rules.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('rules.add')}</Button> : undefined} />
             </CardBody>}
-      </Card>
+      </Card>}
 
-      <RuleTester catalog={catalog} />
+      {shows('test') && <RuleTester catalog={catalog} />}
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? t('rules.editNamed', { name: label(editing.existing) }) : t('rules.add')}

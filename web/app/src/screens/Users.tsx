@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, Drawer, EmptyState, FormActions, IconMore, IconPlus,
+  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, EmptyState, IconMore, IconPlus,
   IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput,
   SegmentedControl, Switch, Table, Tag, Timestamp, Tooltip,
 } from '@stratum/ui';
@@ -11,8 +11,9 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
-import { UserEditor } from './users/UserEditor';
-import { UserShare } from './users/UserShare';
+import { UserDetail, type DetailTab } from './users/UserDetail';
+import { useScreenView } from '../shell/view';
+import '../shell/detail.css';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
 
@@ -37,7 +38,15 @@ export function Users() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [live, setLive] = useState(false);
-  const [sharing, setSharing] = useState<PublicUser | null>(null);
+  // The console's docked detail: one selected user (or 'new' while adding).
+  const [selected, setSelected] = useState<string | null>(null);
+  const createdId = useRef<string | null>(null);
+  const [tab, setTab] = useState<DetailTab>('overview');
+  const view = useScreenView();
+  const viewFilter: Filter | null = view === 'all' || view === 'enabled' || view === 'disabled' || view === 'expired' ? view : null;
+  const activeFilter = viewFilter ?? filter;
+  const showAccounts = view !== 'sessions';
+  const showSessions = view === null || view === 'sessions';
   const users = read.data?.users ?? null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
   const editorCurrent = current && editing?.revision === read.data?.revision
@@ -56,12 +65,12 @@ export function Users() {
   const visible = useMemo(() => {
     const search = query.trim().toLowerCase();
     return (users ?? []).filter((user) => {
-      if (filter === 'enabled' && !user.enabled) return false;
-      if (filter === 'disabled' && user.enabled) return false;
-      if (filter === 'expired' && !isExpired(user)) return false;
+      if (activeFilter === 'enabled' && !user.enabled) return false;
+      if (activeFilter === 'disabled' && user.enabled) return false;
+      if (activeFilter === 'expired' && !isExpired(user)) return false;
       return !search || [user.id, user.username, user.comment ?? ''].some((value) => value.toLowerCase().includes(search));
     });
-  }, [users, query, filter]);
+  }, [users, query, activeFilter]);
 
   const label = (user: PublicUser) => user.username || user.id;
   const openEditor = (existing: PublicUser | null) => {
@@ -70,6 +79,23 @@ export function Users() {
     setFormError(null);
   };
   const closeEditor = () => { setEditing(null); setFormError(null); };
+  const select = (id: string | null) => {
+    setSelected(id);
+    setTab('overview');
+    closeEditor();
+    if (id === 'new') openEditor(null);
+  };
+  const changeTab = (next: DetailTab) => {
+    setTab(next);
+    const user = users?.find((item) => item.id === selected);
+    if (next === 'settings' && user && editing?.existing?.id !== user.id) openEditor(user);
+  };
+  const selectedUser = selected && selected !== 'new' ? users?.find((user) => user.id === selected) ?? null : null;
+  // A selected user that disappeared (deleted elsewhere) closes the panel.
+  useEffect(() => {
+    if (selected && selected !== 'new' && users && !users.some((user) => user.id === selected)) setSelected(null);
+  }, [users, selected]);
+  const detailOpen = selected === 'new' || selectedUser !== null;
 
   const review = (spec: Parameters<typeof mutation.open>[0]) => { if (current) mutation.open(spec); };
   const reviewState = (user: PublicUser, enabled: boolean) => review({
@@ -100,6 +126,7 @@ export function Users() {
       const input = buildUserInput(editing.draft, editing.existing, read.data, t);
       if (!editing.existing && users?.some((user) => user.id === input.id)) throw new Error(t('users.err.idExists'));
       const create = !editing.existing;
+      createdId.current = create ? input.id : null;
       mutation.open({
         operation: userMutations.put(input, create), expectedRevision: editing.revision,
         title: t(create ? 'users.addNamed' : 'users.updateNamed', { name: input.username }),
@@ -156,8 +183,8 @@ export function Users() {
       disabled={!current} onCheckedChange={(enabled) => reviewState(user, enabled)} /> },
     { key: 'actions', header: '', headerLabel: t('users.col.actions'), width: 58, align: 'end', cell: (user) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('users.actionsFor', { name: label(user) })} />}>
-        <MenuItem disabled={!current} onSelect={() => openEditor(user)}>{t('users.edit')}</MenuItem>
-        <MenuItem disabled={!user.enabled || !user.inbound_ids.length} onSelect={() => setSharing(user)}>{t('users.shareLink')}</MenuItem>
+        <MenuItem disabled={!current} onSelect={() => { select(user.id); setTab('settings'); openEditor(user); }}>{t('users.edit')}</MenuItem>
+        <MenuItem disabled={!user.enabled || !user.inbound_ids.length} onSelect={() => { select(user.id); setTab('share'); }}>{t('users.shareLink')}</MenuItem>
         <MenuItem disabled={!current} onSelect={() => reviewReset(user)}>{t('users.reset')}</MenuItem>
         <MenuItem disabled={!runtimeAvailable || !(usage.get(user.id)?.active_sessions)} onSelect={() => reviewKick(user)}>{t('users.kickSessions')}</MenuItem>
         <MenuSeparator />
@@ -190,40 +217,68 @@ export function Users() {
   const enabledCount = (users ?? []).filter((user) => user.enabled).length;
   const expiredCount = (users ?? []).filter((user) => isExpired(user)).length;
 
+  const titleKey: MessageKey = view === 'sessions' ? 'console.users.sessions' : viewFilter === 'enabled' ? 'console.users.enabled'
+    : viewFilter === 'disabled' ? 'console.users.disabled' : viewFilter === 'expired' ? 'console.users.expired' : 'nav.users';
+  // With the detail docked beside it the list keeps the columns that identify
+  // and compare users; the rest is in the panel.
+  const listColumns = detailOpen ? columns.filter((column) => ['user', 'traffic', 'sessions', 'enabled'].includes(column.key)) : columns;
+
+  const accounts = (
+    <Card variant="outlined" padding="none">
+      <CardHeader title={t('users.accounts')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
+        loading={read.loading || runtime.loading} onClick={() => { void read.reload(); void runtime.reload(); void refresh(); }}>{t('users.refresh')}</Button>} />
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--stratum-space-6)', padding: 'var(--stratum-space-5) var(--stratum-space-6)', borderBlockEnd: '1px solid var(--stratum-border-subtle)' }}>
+        <SearchInput value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+          aria-label={t('users.filter')} placeholder={t('users.filterPlaceholder')} size="sm" style={{ inlineSize: 'min(100%, 22rem)' }} />
+        {viewFilter === null && <SegmentedControl label={t('users.show')} size="sm" value={filter} onValueChange={(value) => setFilter(value as Filter)} items={[
+          { value: 'all', children: filterLabel('users.filter.all', 'users.filter.allCount', total) },
+          { value: 'enabled', children: filterLabel('users.filter.enabled', 'users.filter.enabledCount', enabledCount) },
+          { value: 'disabled', children: filterLabel('users.filter.disabled', 'users.filter.disabledCount', total - enabledCount) },
+          { value: 'expired', children: filterLabel('users.filter.expired', 'users.filter.expiredCount', expiredCount) },
+        ]} />}
+      </div>
+      {runtime.failure && !daemonError && <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
+        <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>
+      </div>}
+      <CardBody padding="none" scroll scrollOrientation="both">
+        <Table data={visible} columns={listColumns} rowKey={(user) => user.id} density="default" stickyHeader zebra
+          onRowClick={(user) => select(user.id === selected ? null : user.id)}
+          rowClassName={(user) => (user.id === selected ? 'xtier-row-selected' : undefined)}
+          loading={read.pristine && read.loading} captionHidden caption={t('users.caption')}
+          emptyState={<EmptyState headingLevel={3}
+            title={t(users === null ? 'users.empty.notRead' : users.length ? 'users.empty.noMatch' : 'users.empty.none')}
+            description={t(users === null ? 'users.empty.unknown' : users.length ? 'users.empty.tryOther'
+              : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')}
+            actions={users !== null && !users.length ? <Button variant="primary" disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button> : undefined} />} />
+      </CardBody>
+    </Card>
+  );
+
   return (
-    <Screen header={<PageHeader title={t('nav.users')} description={t('users.description')}
+    <Screen header={<PageHeader title={t(titleKey)} description={t(view === 'sessions' ? 'users.sessionsFromDaemon' : 'users.description')}
       meta={users ? <Badge size="sm">{total === 1 ? t('users.count.one') : t('users.count.other', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('users.notRead')}</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('users.add')}</Button>} />}>
+      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('users.tryAgain')}</Button>} />}
 
-      <Card variant="outlined" padding="none">
-        <CardHeader title={t('users.accounts')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
-          loading={read.loading || runtime.loading} onClick={() => { void read.reload(); void runtime.reload(); void refresh(); }}>{t('users.refresh')}</Button>} />
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--stratum-space-6)', padding: 'var(--stratum-space-5) var(--stratum-space-6)', borderBlockEnd: '1px solid var(--stratum-border-subtle)' }}>
-          <SearchInput value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
-            aria-label={t('users.filter')} placeholder={t('users.filterPlaceholder')} size="sm" style={{ inlineSize: 'min(100%, 22rem)' }} />
-          <SegmentedControl label={t('users.show')} size="sm" value={filter} onValueChange={(value) => setFilter(value as Filter)} items={[
-            { value: 'all', children: filterLabel('users.filter.all', 'users.filter.allCount', total) },
-            { value: 'enabled', children: filterLabel('users.filter.enabled', 'users.filter.enabledCount', enabledCount) },
-            { value: 'disabled', children: filterLabel('users.filter.disabled', 'users.filter.disabledCount', total - enabledCount) },
-            { value: 'expired', children: filterLabel('users.filter.expired', 'users.filter.expiredCount', expiredCount) },
-          ]} />
-        </div>
-        {runtime.failure && !daemonError && <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
-          <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>
-        </div>}
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={visible} columns={columns} rowKey={(user) => user.id} density="default" stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('users.caption')}
-            emptyState={<EmptyState headingLevel={3}
-              title={t(users === null ? 'users.empty.notRead' : users.length ? 'users.empty.noMatch' : 'users.empty.none')}
-              description={t(users === null ? 'users.empty.unknown' : users.length ? 'users.empty.tryOther'
-                : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')}
-              actions={users !== null && !users.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('users.add')}</Button> : undefined} />} />
-        </CardBody>
-      </Card>
+      {showAccounts && (
+        <div className="xtier-split"><div className="xtier-split__grid" data-detail={detailOpen || undefined}>
+          <div className="xtier-split__list">{accounts}</div>
+          {detailOpen && read.data && (
+            <UserDetail user={selectedUser} catalog={read.data} usage={selectedUser ? usage.get(selectedUser.id) : undefined}
+              runtimeAvailable={runtimeAvailable} sessions={sessions} current={current} tab={tab} onTab={changeTab}
+              onClose={() => select(null)} draft={editing?.draft ?? null} editorCurrent={!!editorCurrent} formError={formError}
+              onDraftChange={(draft) => { if (editing) { setEditing({ ...editing, draft }); setFormError(null); } }}
+              onSubmit={submit}
+              onReloadDraft={() => openEditor(selectedUser ? users?.find((user) => user.id === selectedUser.id) ?? null : null)}
+              onToggle={(enabled) => { if (selectedUser) reviewState(selectedUser, enabled); }}
+              onReset={() => { if (selectedUser) reviewReset(selectedUser); }}
+              onKick={(session) => { if (selectedUser) reviewKick(selectedUser, session); }}
+              onRemove={() => { if (selectedUser) reviewRemove(selectedUser); }} />
+          )}
+        </div></div>
+      )}
 
-      <Card variant="outlined" padding="none">
+      {showSessions && <Card variant="outlined" padding="none">
         <CardHeader title={t('users.sessions')} headingLevel={2} padding="sm"
           description={runtime.data ? tx('users.sessionsObserved', { time: <Timestamp value={runtime.data.observed_at} display="relative" size="sm" /> }) : t('users.sessionsFromDaemon')}
           actions={<Row gap="var(--stratum-space-6)" wrap={false}>
@@ -239,32 +294,16 @@ export function Users() {
               title={sessions === null ? t('users.sessions.notObserved') : t('users.sessions.none')}
               description={sessions === null ? (runtime.failure?.title ?? t('users.sessions.notReported')) : t('users.sessions.nobody')} />} />
         </CardBody>
-      </Card>
+      </Card>}
 
-      <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
-        title={editing?.existing ? t('users.editNamed', { name: label(editing.existing) }) : t('users.add')}
-        footer={<div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
-          {formError && <InlineMessage variant="danger" role="alert">{formError}</InlineMessage>}
-          <FormActions><Button type="button" variant="subtle" onClick={closeEditor}>{t('users.cancel')}</Button>
-          <Button type="submit" form="user-editor" variant="primary" disabled={!editorCurrent}>{t('users.review')}</Button></FormActions>
-        </div>}>
-        {editing && read.data && <form id="user-editor" onSubmit={submit} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
-          {!editorCurrent && <InlineMessage variant="warning">
-            {t('users.stale')}
-            <Button type="button" size="xs" variant="ghost" disabled={!current} onClick={() => openEditor(editing.existing ? users?.find((user) => user.id === editing.existing!.id) ?? null : null)}>{t('users.reload')}</Button>
-          </InlineMessage>}
-          <UserEditor existing={editing.existing} draft={editing.draft} catalog={read.data}
-            onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }} />
-        </form>}
-      </Drawer>
-      <Drawer open={sharing !== null} onOpenChange={(open) => !open && setSharing(null)} side="right" size="md"
-        title={sharing ? t('users.shareNamed', { name: label(sharing) }) : t('users.share')}>
-        {sharing && read.data && <UserShare key={sharing.id} user={sharing} inbounds={read.data.managed_inbounds} />}
-      </Drawer>
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
-        if (outcome === 'applied' || outcome === 'unknown') closeEditor();
-      }} onApplied={() => { closeEditor(); void refresh(); void runtime.reload(); }} />
+        if (outcome === 'applied' || outcome === 'unknown') { closeEditor(); setTab('overview'); }
+      }} onApplied={() => {
+        // A created user stays selected, so the operator lands on what they made.
+        if (selected === 'new') setSelected(createdId.current);
+        closeEditor(); setTab('overview'); void refresh(); void runtime.reload();
+      }} />
     </Screen>
   );
 }

@@ -1,34 +1,49 @@
-/* Console layout: an icon rail of task groups, the active group's pages in a
- * context panel beside it, and the screen in the remaining space. A group
- * with a single page (Overview) has no panel; the screen takes the room. */
+/* Console layout, after the UniFi OS consoles: an icon rail of domains, the
+ * active domain's functional areas in a context panel (views, filters,
+ * sections, with counts and state), and the work in the remaining space.
+ * Settings sit at the foot of the rail. A domain with a single entry
+ * (the dashboard) has no panel; the screen takes the room. */
 import type { ReactNode } from 'react';
 import { Tooltip } from '@stratum/ui';
 import './console.css';
 
-export interface ConsolePage {
+export type EntryTone = 'ok' | 'warning' | 'danger' | 'inactive';
+
+export interface ConsoleEntry {
   key: string;
   label: string;
-  icon: ReactNode;
-  badge?: ReactNode;
+  icon?: ReactNode;
+  screen: string;
+  /** Second route segment; null for a screen's whole page. */
+  view: string | null;
+  /** Shown at the end of the row. `null` means not read yet, and shows nothing. */
+  count?: number | null;
+  tone?: EntryTone;
 }
 
-export interface ConsoleGroup {
+export interface ConsoleSection {
+  key: string;
+  title?: string;
+  entries: ConsoleEntry[];
+}
+
+export interface ConsoleDomain {
   key: string;
   title: string;
   icon: ReactNode;
-  pages: ConsolePage[];
+  sections: ConsoleSection[];
+  /** Pinned to the foot of the rail, as console settings are. */
+  foot?: boolean;
 }
 
 interface ConsoleShellProps {
   brand: ReactNode;
-  groups: ConsoleGroup[];
-  activePage: string;
-  onNavigate: (page: string) => void;
-  /** Rail foot: daemon state, language, theme, sign out. */
+  domains: ConsoleDomain[];
+  screen: string;
+  view: string | null;
+  onNavigate: (screen: string, view: string | null) => void;
   railFooter: ReactNode;
-  /** Context-panel foot, under the page list. */
   panelFooter?: ReactNode;
-  /** The slim bar above the screen: node name on the left, readings on the right. */
   barStart: ReactNode;
   barEnd: ReactNode;
   railLabel: string;
@@ -36,74 +51,75 @@ interface ConsoleShellProps {
   children: ReactNode;
 }
 
+const entriesOf = (domain: ConsoleDomain) => domain.sections.flatMap((section) => section.entries);
+
+/** The entry for the current route: exact view first, then the screen's first entry. */
+function activeEntry(domains: ConsoleDomain[], screen: string, view: string | null) {
+  const all = domains.flatMap(entriesOf);
+  return all.find((entry) => entry.screen === screen && entry.view === view)
+    ?? all.find((entry) => entry.screen === screen)
+    ?? all[0]!;
+}
+
 export function ConsoleShell({
-  brand, groups, activePage, onNavigate, railFooter, panelFooter, barStart, barEnd, railLabel, contentLabel, children,
+  brand, domains, screen, view, onNavigate, railFooter, panelFooter, barStart, barEnd, railLabel, contentLabel, children,
 }: ConsoleShellProps) {
-  const activeGroup = groups.find((group) => group.pages.some((page) => page.key === activePage)) ?? groups[0]!;
-  const withPanel = activeGroup.pages.length > 1;
+  const current = activeEntry(domains, screen, view);
+  const domain = domains.find((item) => entriesOf(item).includes(current))!;
+  const withPanel = entriesOf(domain).length > 1;
+  const go = (entry: ConsoleEntry) => onNavigate(entry.screen, entry.view);
+
+  const railButton = (item: ConsoleDomain) => {
+    const active = item === domain;
+    return (
+      <li key={item.key}>
+        <Tooltip placement="right" trigger={
+          <button type="button" className="xtier-console__group" aria-label={item.title}
+            aria-current={active ? 'true' : undefined} data-active={active || undefined}
+            onClick={() => { if (!active) go(entriesOf(item)[0]!); }}>
+            {item.icon}
+          </button>
+        }>
+          {item.title}
+        </Tooltip>
+      </li>
+    );
+  };
 
   return (
     <div className="xtier-console" data-panel={withPanel || undefined}>
       <nav className="xtier-console__rail" aria-label={railLabel}>
-        <button type="button" className="xtier-console__brand" onClick={() => onNavigate(groups[0]!.pages[0]!.key)}>
-          {brand}
-        </button>
-        <ul className="xtier-console__groups">
-          {groups.map((group) => {
-            const active = group === activeGroup;
-            return (
-              <li key={group.key}>
-                <Tooltip
-                  placement="right"
-                  trigger={
-                    <button
-                      type="button"
-                      className="xtier-console__group"
-                      aria-label={group.title}
-                      aria-current={active ? 'true' : undefined}
-                      data-active={active || undefined}
-                      onClick={() => {
-                        // Entering a group lands on its first page unless the
-                        // current page already belongs to it.
-                        if (!active) onNavigate(group.pages[0]!.key);
-                      }}
-                    >
-                      {group.icon}
-                    </button>
-                  }
-                >
-                  {group.title}
-                </Tooltip>
-              </li>
-            );
-          })}
-        </ul>
-        <div className="xtier-console__rail-foot">{railFooter}</div>
+        <button type="button" className="xtier-console__brand" onClick={() => go(entriesOf(domains[0]!)[0]!)}>{brand}</button>
+        <ul className="xtier-console__groups">{domains.filter((item) => !item.foot).map(railButton)}</ul>
+        <div className="xtier-console__rail-foot">
+          <ul className="xtier-console__groups">{domains.filter((item) => item.foot).map(railButton)}</ul>
+          {railFooter}
+        </div>
       </nav>
 
       {withPanel && (
-        <nav className="xtier-console__panel" aria-label={activeGroup.title}>
-          <h2 className="xtier-console__panel-title">{activeGroup.title}</h2>
-          <ul className="xtier-console__pages">
-            {activeGroup.pages.map((page) => {
-              const active = page.key === activePage;
-              return (
-                <li key={page.key}>
-                  <button
-                    type="button"
-                    className="xtier-console__page"
-                    aria-current={active ? 'page' : undefined}
-                    data-active={active || undefined}
-                    onClick={() => onNavigate(page.key)}
-                  >
-                    <span className="xtier-console__page-icon" aria-hidden="true">{page.icon}</span>
-                    <span className="xtier-console__page-label">{page.label}</span>
-                    {page.badge && <span className="xtier-console__page-badge">{page.badge}</span>}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+        <nav className="xtier-console__panel" aria-label={domain.title}>
+          <h2 className="xtier-console__panel-title">{domain.title}</h2>
+          {domain.sections.map((section) => (
+            <div key={section.key} className="xtier-console__section">
+              {section.title && <h3 className="xtier-console__section-title">{section.title}</h3>}
+              <ul className="xtier-console__pages">
+                {section.entries.map((entry) => {
+                  const active = entry === current;
+                  return (
+                    <li key={entry.key}>
+                      <button type="button" className="xtier-console__page" aria-current={active ? 'page' : undefined}
+                        data-active={active || undefined} onClick={() => go(entry)}>
+                        <span className="xtier-console__page-label">{entry.label}</span>
+                        {entry.tone && <span className="xtier-console__tone" data-tone={entry.tone} aria-hidden="true" />}
+                        {entry.count != null && <span className="xtier-console__count">{entry.count}</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
           {panelFooter && <div className="xtier-console__panel-foot">{panelFooter}</div>}
         </nav>
       )}
@@ -113,9 +129,7 @@ export function ConsoleShell({
           <div className="xtier-console__bar-start">{barStart}</div>
           <div className="xtier-console__bar-end">{barEnd}</div>
         </header>
-        <main className="xtier-console__content" aria-label={contentLabel}>
-          {children}
-        </main>
+        <main className="xtier-console__content" aria-label={contentLabel}>{children}</main>
       </div>
     </div>
   );
