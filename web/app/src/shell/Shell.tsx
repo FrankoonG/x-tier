@@ -97,7 +97,8 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
 
   const crumbs = [
     { id: page.key, label: page.title, onClick: () => go(page.screens[0]!, page.view ?? null) },
-    ...(screenTitle !== page.title ? [{ id: screen, label: screenTitle }] : []),
+    // The panel entry names where you are; a screen outside the panel names itself.
+    ...((activeEntry?.label ?? screenTitle) !== page.title ? [{ id: screen, label: activeEntry?.label ?? screenTitle }] : []),
   ];
 
   return (

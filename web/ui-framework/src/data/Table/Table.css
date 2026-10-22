@@ -717,8 +717,14 @@
     border: 1px solid var(--stratum-border);
     border-radius: var(--stratum-radius-lg);
   }
+  /* A card's tint covers the whole card and its border is the rail. */
   .stratum-table[data-stacked] .stratum-table__row:is([data-selected], [data-current]) {
+    background: var(--_row-bg);
     border-color: var(--stratum-selected-border);
+  }
+  .stratum-table[data-stacked] .stratum-table__row .stratum-table__cell.stratum-table__cell {
+    background-color: transparent;
+    box-shadow: none;
   }
   .stratum-table[data-stacked] .stratum-table__cell {
     display: flex;
@@ -738,6 +744,25 @@
     flex: none;
     color: var(--stratum-text-muted);
     text-align: start;
+  }
+  /* The checkbox leads the card's first line instead of taking a line. */
+  .stratum-table[data-stacked] .stratum-table__row:has(> .stratum-table__select-cell) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--stratum-space-4);
+  }
+  .stratum-table[data-stacked] .stratum-table__row > .stratum-table__select-cell {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    inline-size: 1.5rem;
+    padding: 0;
+  }
+  .stratum-table[data-stacked] .stratum-table__row > .stratum-table__select-cell ~ .stratum-table__cell {
+    grid-column: 1 / -1;
+  }
+  .stratum-table[data-stacked] .stratum-table__row > .stratum-table__select-cell + .stratum-table__cell {
+    grid-column: 2;
   }
   .stratum-table[data-stacked] .stratum-table__row--empty,
   .stratum-table[data-stacked] .stratum-table__empty {
