@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mutations } from '../api/control.ts';
+import { batchMutation, mutations } from '../api/control.ts';
 import { mutationChangePreview, safeMutationPayload } from './mutationPreview.ts';
 
 const preview = (result: unknown) => ({
@@ -166,4 +166,15 @@ test('unknown operations do not stringify arbitrary response fields', () => {
   assert.equal(summary.rows.length, 0);
   assert.match(summary.note ?? '', /did not provide/);
   assert.equal(JSON.stringify(summary).includes('not-for-display'), false);
+});
+
+test('a batch reads as its operations, in order', () => {
+  const operation = batchMutation([mutations.peerState('peer-a', false), mutations.peerRemove('peer-b')]);
+  assert.deepEqual(mutationChangePreview(operation, preview({ action: 'batch', results: [
+    { peer: { name: 'peer-a', enabled: false } },
+    { removed: 'peer-b' },
+  ] })).rows, [
+    { label: 'Peer', proposed: 'peer-a' }, { label: 'Enabled', proposed: 'No' },
+    { label: 'Remove peer', proposed: 'peer-b' },
+  ]);
 });

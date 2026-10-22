@@ -46,6 +46,7 @@ export function FailureNotice({ failure, actions, variant = 'banner' }: FailureN
       <InlineMessage variant={INLINE[failure.severity]}>
         {failure.title} — <Code>{failure.code}</Code>
         {failure.detail ? <> · {failure.detail}</> : null}
+        {failure.item ? <> · {tx('err.batchItem', { item: failure.item })}</> : null}
       </InlineMessage>
     );
   }
@@ -54,6 +55,7 @@ export function FailureNotice({ failure, actions, variant = 'banner' }: FailureN
     <Banner variant={BANNER[failure.severity]} title={failure.title} action={actions}>
       <div style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
         <p style={{ margin: 0 }}>{failure.guidance}</p>
+        {failure.item && <p style={{ margin: 0 }}>{tx('err.batchItem', { item: <strong>{failure.item}</strong> })}</p>}
         <p style={{ margin: 0, fontSize: 'var(--stratum-text-sm)' }}>
           <Code>{failure.code}</Code>
           {failure.detail ? (

@@ -143,6 +143,31 @@ export function mutationChangePreview(operation: DomainMutation, payload: unknow
     case 'DELETE /v1/domain/inbounds':
       add('chg.removeInbound', result.removed);
       return { rows, note: t('chg.note.removeInbound') };
+    case 'PATCH /v1/domain/users/state':
+    case 'DELETE /v1/domain/users':
+    case 'POST /v1/domain/users/reset-traffic': {
+      const effect: MessageKey = operation.method === 'DELETE' ? 'chg.user.removed'
+        : operation.method === 'POST' ? 'chg.user.trafficReset'
+          : record(result.user).enabled === true ? 'chg.user.enabled' : 'chg.user.disabled';
+      if (typeof result.id === 'string') rows.push({ label: result.id, proposed: t(effect) });
+      break;
+    }
+    case 'POST /v1/domain/batch': {
+      // Each operation reads as it would alone, in order.
+      const operations = Array.isArray(operation.body.operations) ? operation.body.operations : [];
+      const results = Array.isArray(result.results) ? result.results : [];
+      results.forEach((item, index) => {
+        const sub = record(operations[index]);
+        if (typeof sub.path !== 'string' || typeof sub.method !== 'string') return;
+        const nested = mutationChangePreview(
+          { cliEquivalent: [], path: sub.path, method: sub.method as DomainMutation['method'], body: record(sub.body), secretValues: operation.secretValues },
+          { result: item },
+          t,
+        );
+        rows.push(...nested.rows);
+      });
+      break;
+    }
     case 'PATCH /v1/domain/identity':
       add('chg.displayName', record(result.node).display_name);
       break;

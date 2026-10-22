@@ -114,6 +114,13 @@ export interface TableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>, 'c
     event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>,
   ) => void;
   selection?: TableSelection;
+  /**
+   * Whether the row body replaces the selection. Default `true`. Set `false`
+   * when the row body opens the row (its details): the checkbox is then the
+   * only way to select, so looking at a row never changes what an action on
+   * the selection would reach.
+   */
+  bodySelects?: boolean;
   /** Accessible name for the select-all checkbox. */
   labelSelectAll?: string;
   /** Accessible name for a row checkbox. */
@@ -184,6 +191,7 @@ const TableRoot = forwardRef(function Table<T>(
     bordered = false,
     onRowClick,
     selection,
+    bodySelects = true,
     labelSelectAll = strings.selectAll,
     labelSelectRow = () => strings.selectRow,
     caption,
@@ -224,7 +232,7 @@ const TableRoot = forwardRef(function Table<T>(
     if (index < 0 || index >= data.length) return;
     const row = data[index] as T;
     const id = rowIds[index];
-    if (selection && id !== undefined) selection.selectOnly(id);
+    if (selection && bodySelects && id !== undefined) selection.selectOnly(id);
     onRowClick?.(row, index, event);
   };
 

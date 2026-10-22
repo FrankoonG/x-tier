@@ -12,6 +12,12 @@
  * The columns button sits at the end of the toolbar when
  * there is one, otherwise in the corner of the header row — a table never
  * gains a row just to hold that button.
+ *
+ * With `selected`, rows carry a leading checkbox for actions on several at
+ * once; the header checkbox covers the page shown. The checkbox is the only
+ * way to select when rows open on click. A row that leaves the list (filtered
+ * out, removed) leaves the selection, so an action never reaches a row the
+ * reader cannot see.
  * ======================================================================== */
 import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import clsx from 'clsx';
@@ -25,6 +31,7 @@ import {
 } from '../../components/Menu/Menu';
 import { IconColumns } from '../../icons/Icon';
 import { Table, type TableColumn, type TableDensity, type TableProps, type TableSort } from '../Table/Table';
+import { useSelection } from '../selection';
 import { compareSortValues, toSortValue, type SortableValue } from './sortValues';
 import './DataTable.css';
 
@@ -38,7 +45,7 @@ export interface DataTableColumn<T> extends TableColumn<T> {
 export interface DataTableProps<T>
   extends Pick<TableProps<T>,
     'rowKey' | 'rowClassName' | 'emptyState' | 'loading' | 'loadingRows' | 'loadingLabel' | 'zebra' | 'stickyHeader'
-    | 'onRowClick' | 'selection' | 'labelSelectAll' | 'labelSelectRow' | 'caption' | 'captionHidden' | 'activeRowKey'> {
+    | 'onRowClick' | 'labelSelectAll' | 'labelSelectRow' | 'caption' | 'captionHidden' | 'activeRowKey'> {
   data: readonly T[];
   columns: readonly DataTableColumn<T>[];
 
@@ -60,6 +67,10 @@ export interface DataTableProps<T>
   hiddenColumns?: readonly string[];
   defaultHiddenColumns?: readonly string[];
   onHiddenColumnsChange?: (hidden: readonly string[]) => void;
+
+  /** Checked row keys. Passing it gives every row a checkbox. */
+  selected?: ReadonlySet<string>;
+  onSelectedChange?: (selected: Set<string>) => void;
 
   /** Row spacing. A choice of the page, not the reader. Default `comfortable`. */
   density?: TableDensity;
@@ -90,6 +101,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
     resetPageKey,
     hiddenColumns, defaultHiddenColumns = [], onHiddenColumnsChange,
     density = 'comfortable',
+    selected, onSelectedChange,
     options = true, toolbar, footerNote, stackBelow,
     className, style,
     ...tableProps
@@ -126,6 +138,21 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const currentPage = Math.min(Math.max(1, Math.trunc(page) || 1), pageCount);
   const first = (currentPage - 1) * pageSize;
   const rows = pagination ? sorted.slice(first, first + pageSize) : sorted;
+
+  const pageIds = useMemo(() => rows.map((row, index) => rowKey(row, index)), [rows, rowKey]);
+  const selection = useSelection({
+    ids: pageIds,
+    value: selected as Set<string> | undefined,
+    onChange: onSelectedChange,
+  });
+  // Selection never outlives its rows.
+  const allIds = useMemo(() => new Set(sorted.map((row, index) => rowKey(row, index))), [sorted, rowKey]);
+  useEffect(() => {
+    if (!selected || !onSelectedChange) return;
+    let stale = false;
+    for (const id of selected) if (!allIds.has(id)) { stale = true; break; }
+    if (stale) onSelectedChange(new Set([...selected].filter((id) => allIds.has(id))));
+  }, [allIds, selected, onSelectedChange]);
 
   const { ref: measureRef, size } = useMeasure<HTMLDivElement>();
   const stacked = stackBelow !== undefined && size !== null && size.width < stackBelow;
@@ -172,6 +199,8 @@ export function DataTable<T>(props: DataTableProps<T>) {
           columns={sortableColumns(visible)}
           rowKey={rowKey}
           density={density}
+          selection={selected ? selection : undefined}
+          bodySelects={!tableProps.onRowClick}
           stacked={stacked}
           sort={sort}
           onSortChange={(next) => { setSort(next); setPage(1); }}

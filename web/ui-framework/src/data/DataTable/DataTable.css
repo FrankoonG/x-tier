@@ -55,4 +55,24 @@
   .stratum-data-table__footer > :last-child {
     margin-inline-start: auto;
   }
+
+  .stratum-selection-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--stratum-space-4);
+    min-inline-size: 0;
+  }
+  /* Followed by the page's own action: a divider between the two. */
+  .stratum-selection-actions:not(:last-child) {
+    padding-inline-end: var(--stratum-space-6);
+    border-inline-end: 1px solid var(--stratum-border);
+  }
+  .stratum-selection-actions__count {
+    font-size: var(--stratum-text-sm);
+    font-weight: var(--stratum-weight-medium);
+    font-variant-numeric: tabular-nums;
+    color: var(--stratum-text);
+    white-space: nowrap;
+  }
 }

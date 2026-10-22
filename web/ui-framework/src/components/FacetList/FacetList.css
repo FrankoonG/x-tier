@@ -19,6 +19,21 @@
   .stratum-facets__item[data-empty] {
     color: var(--stratum-text-subtle);
   }
+  .stratum-facet-menu__count {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 1.25rem;
+    block-size: 1.25rem;
+    margin-inline-start: var(--stratum-space-3);
+    padding-inline: var(--stratum-space-2);
+    border-radius: var(--stratum-radius-full);
+    background: var(--stratum-accent);
+    color: var(--stratum-text-on-accent);
+    font-size: var(--stratum-text-2xs);
+    font-weight: var(--stratum-weight-semibold);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
   .stratum-facets__count {
     font-size: var(--stratum-text-xs);
     font-variant-numeric: tabular-nums;

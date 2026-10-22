@@ -295,6 +295,8 @@ export { ConsoleLayout, ConsolePanelSection } from './patterns/ConsoleLayout/Con
 export type { ConsoleLayoutProps } from './patterns/ConsoleLayout/ConsoleLayout';
 export { FacetList } from './components/FacetList/FacetList';
 export type { FacetListProps, FacetOption } from './components/FacetList/FacetList';
+export { FacetMenu } from './components/FacetList/FacetMenu';
+export type { FacetMenuProps } from './components/FacetList/FacetMenu';
 export { Flag } from './components/Flag/Flag';
 export type { FlagCode, FlagProps } from './components/Flag/Flag';
 export { BarList } from './data/BarList/BarList';
@@ -303,4 +305,6 @@ export { DescriptionList } from './components/DescriptionList/DescriptionList';
 export type { DescriptionItem, DescriptionListProps } from './components/DescriptionList/DescriptionList';
 export { DataTable } from './data/DataTable/DataTable';
 export type { DataTableProps, DataTableColumn } from './data/DataTable/DataTable';
+export { SelectionActions } from './data/DataTable/SelectionActions';
+export type { SelectionActionsProps } from './data/DataTable/SelectionActions';
 export type { TableSort, TableSortDirection } from './data/Table/Table';

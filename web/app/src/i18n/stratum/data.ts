@@ -17,6 +17,7 @@ export function dataFunctions(t: Translate): FunctionStrings<DataStrings> {
       resizeColumn: (column) => t('stratum.dataTable.resizeColumn', { column }),
       sortBy: (column, direction) => t('stratum.dataTable.sortBy', { column, direction }),
       range: (first, last, total) => t('stratum.dataTable.range', { first, last, total }),
+      selected: (count) => t('stratum.dataTable.selected', { count }),
     },
     diffViewer: {
       expand: (hidden) =>
@@ -95,6 +96,7 @@ export const dataSamples: FunctionSamples<DataStrings> = {
   },
   dataTable: {
     range: [[1, 20, 57]],
+    selected: [[3]],
     resizeColumn: [['Name']],
     sortBy: [['Name', 'ascending'], ['Latency', 'none']],
   },

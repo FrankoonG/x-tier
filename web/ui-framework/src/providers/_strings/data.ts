@@ -50,6 +50,10 @@ export interface DataStrings {
     sortNone: string;
     options: string;
     range: (first: number, last: number, total: number) => string;
+    selected: (count: number) => string;
+    clearSelection: string;
+    selectionActions: string;
+    facetClear: string;
   };
   diffViewer: {
     label: string;
@@ -260,6 +264,10 @@ export const dataStrings: DataStrings = {
     sortNone: 'none',
     options: 'Table options',
     range: (first, last, total) => `${first}–${last} of ${total}`,
+    selected: (count) => `${count} selected`,
+    clearSelection: 'Clear selection',
+    selectionActions: 'Actions on the selected rows',
+    facetClear: 'Clear',
   },
   diffViewer: {
     label: 'Difference',

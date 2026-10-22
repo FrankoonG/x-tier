@@ -48,6 +48,8 @@ export class CommandFailure extends Error {
   readonly applied: boolean;
   readonly outcome?: Exclude<MutationOutcome, 'indeterminate'>;
   readonly preparations: readonly MutationPreparation[];
+  /** 1-based position of the batch operation that failed, when a batch failed. */
+  readonly operation?: number;
 
   constructor(
     code: string,
@@ -55,6 +57,7 @@ export class CommandFailure extends Error {
     exitCode = 1,
     outcome?: Exclude<MutationOutcome, 'indeterminate'>,
     preparations: readonly MutationPreparation[] = [],
+    operation?: number,
   ) {
     super(code === detail || !detail ? code : `${code}: ${detail}`);
     this.name = 'CommandFailure';
@@ -64,6 +67,7 @@ export class CommandFailure extends Error {
     this.outcome = outcome;
     this.applied = outcome === 'applied';
     this.preparations = preparations.map((preparation) => ({ ...preparation }));
+    this.operation = operation;
   }
 
   get isConflict(): boolean {
@@ -109,6 +113,7 @@ const ROUTES = {
   pathCompile: '/v1/domain/paths/compile',
   runtimeReload: '/v1/domain/runtime/reload',
   configRestoreLastGood: '/v1/domain/config/restore-last-good',
+  batch: '/v1/domain/batch',
 } as const;
 
 function captureOptionalCSRF(response: Response, generation: number) {
@@ -311,6 +316,7 @@ function redactThrownError(error: unknown, values: readonly string[] | undefined
       error.exitCode,
       error.outcome,
       error.preparations,
+      error.operation,
     );
   }
   if (error instanceof TransportFailure) {
@@ -418,6 +424,7 @@ interface DomainErrorEnvelope {
   applied?: boolean;
   outcome?: MutationOutcome;
   preparations?: MutationPreparation[];
+  operation?: number;
 }
 
 interface MutationMeta {
@@ -762,6 +769,22 @@ export const mutations = {
     );
   },
 } as const;
+
+/**
+ * Several item operations (state changes, removals, resets) as one change:
+ * one review, one revision, all or none. A single operation stays itself, so
+ * its review reads exactly as it would from the row.
+ */
+export function batchMutation(operations: readonly DomainMutation[]): DomainMutation {
+  if (operations.length === 1) return operations[0]!;
+  return mutation(
+    [],
+    ROUTES.batch,
+    'POST',
+    { operations: operations.map((operation) => ({ method: operation.method, path: operation.path, body: operation.body })) },
+    operations.flatMap((operation) => operation.secretValues ?? []),
+  );
+}
 
 function decodeJSON(text: string): Record<string, unknown> {
   try {
@@ -1215,6 +1238,7 @@ function typedDomainError(value: Record<string, unknown>, call: DomainCall): Dom
     error_code: value.error_code,
     message: value.message,
     ...facts,
+    ...(Number.isSafeInteger(value.operation) && (value.operation as number) > 0 ? { operation: value.operation as number } : {}),
   };
 }
 
@@ -1312,6 +1336,7 @@ async function fetchJSON<T>(call: DomainCall, expectDomainOK: boolean): Promise<
       1,
       failure.outcome,
       failure.preparations,
+      failure.operation,
     );
   }
   if (!response.ok) {

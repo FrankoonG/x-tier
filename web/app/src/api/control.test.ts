@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   CSRF_HEADER,
   CommandFailure,
+  batchMutation,
   TransportFailure,
   activateControlSession,
   clearJournal,
@@ -969,7 +970,35 @@ const mappings: MappingCase[] = [
   { name: 'path compile', path: '/v1/domain/paths/compile', method: 'POST', expected: { api_version: 1, expression: 'node-b', strategy: 'race', endpoint_kind: 'egress' }, mutating: false, invoke: () => compilePath('node-b', 'race', 'egress') },
   mutationCase('runtime reload', '/v1/domain/runtime/reload', 'POST', mutations.runtimeReload(), {}),
   mutationCase('config restore last good', '/v1/domain/config/restore-last-good', 'POST', mutations.configRestoreLastGood(), {}),
+  mutationCase('batch', '/v1/domain/batch', 'POST', batchMutation([mutations.inboundState('socks', false), mutations.peerRemove('tokyo')]), {
+    operations: [
+      { method: mutations.inboundState('socks', false).method, path: '/v1/domain/inbounds/state', body: mutations.inboundState('socks', false).body },
+      { method: 'DELETE', path: '/v1/domain/peers', body: mutations.peerRemove('tokyo').body },
+    ],
+  }),
 ];
+
+test('a batch of one is the operation itself', () => {
+  const single = mutations.peerRemove('tokyo');
+  assert.equal(batchMutation([single]), single);
+});
+
+test('a failed batch names the operation it stopped at', async () => {
+  const originalFetch = globalThis.fetch;
+  resetControlSession();
+  globalThis.fetch = async () => Response.json({
+    api_version: 1, ok: false, error_code: 'config.user_unknown', message: 'operation failed (config.user_unknown)',
+    applied: false, outcome: 'not_applied', operation: 2,
+  }, { status: 404 });
+  try {
+    await assert.rejects(
+      executeMutation(batchMutation([mutations.peerState('tokyo', false), mutations.peerRemove('nobody')]), { revision: 4 }),
+      (error: unknown) => error instanceof CommandFailure && error.code === 'config.user_unknown' && error.operation === 2,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test('all screen operations call versioned domain routes without a CLI transport', async () => {
   const originalFetch = globalThis.fetch;

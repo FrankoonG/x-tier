@@ -715,6 +715,8 @@ export interface MenuCheckboxItemProps
    */
   closeOnSelect?: boolean;
   textValue?: string;
+  /** Trailing detail such as a count. */
+  meta?: ReactNode;
 }
 
 export const MenuCheckboxItem = forwardRef<HTMLButtonElement, MenuCheckboxItemProps>(
@@ -726,6 +728,7 @@ export const MenuCheckboxItem = forwardRef<HTMLButtonElement, MenuCheckboxItemPr
       disabled = false,
       closeOnSelect = false,
       textValue,
+      meta,
       className,
       children,
       onClick,
@@ -782,6 +785,7 @@ export const MenuCheckboxItem = forwardRef<HTMLButtonElement, MenuCheckboxItemPr
           {checked && <CheckIcon />}
         </span>
         <span className="stratum-menu__item-label">{children}</span>
+        {meta != null && <span className="stratum-menu__meta">{meta}</span>}
       </button>
     );
   },

@@ -107,6 +107,15 @@ export interface MutationSpec {
   preview?: PreviewMode;
   /** Required with `preview: 'none'`: what applying will do, said before it happens. */
   unpreviewedNotice?: React.ReactNode;
+  /** A batch's item names in operation order; a failure names the item it stopped at. */
+  items?: readonly string[];
+}
+
+/** The failure, naming the batch item it stopped at when there is one. */
+function describeMutationFailure(err: unknown, spec: MutationSpec | null): FailureView {
+  const view = describeFailure(err);
+  const item = view.operation ? spec?.items?.[view.operation - 1] : undefined;
+  return item ? { ...view, item } : view;
 }
 
 export interface MutationDialogProps {
@@ -202,7 +211,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
       setPhase('ready');
     } catch (err) {
       if (ticket !== run.current) return;
-      setFailure(describeFailure(err));
+      setFailure(describeMutationFailure(err, spec));
       setPreview(null);
       setPhase('refused');
     }
@@ -295,7 +304,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
       // The response was lost in transit. The write may have landed; the panel
       // cannot tell, and must not claim either way.
       if (err instanceof TransportFailure && err.outcomeUnknown) {
-        setFailure(describeFailure(err));
+        setFailure(describeMutationFailure(err, spec));
         setPhase('unknown');
         /*
          * Pinned — `duration: null`. This is the one outcome an operator must
@@ -314,7 +323,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
         void refresh();
         return;
       }
-      const view = describeFailure(err);
+      const view = describeMutationFailure(err, spec);
       setFailure(view);
 
       /*
@@ -352,7 +361,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
           scopeRevisionRef.current = next;
           setScopeRevision(next);
         } catch (err) {
-          setFailure(describeFailure(err));
+          setFailure(describeMutationFailure(err, spec));
           setPhase('refused');
           return;
         }

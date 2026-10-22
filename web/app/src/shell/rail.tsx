@@ -3,7 +3,7 @@
  * foot, whose panel lists its sections. */
 import {
   IconArrowBoth, IconBook, IconDaemon, IconDiagnostics, IconFilter, IconForward, IconGlobe, IconIdentity, IconInbound,
-  IconLink, IconLock, IconOverview, IconPeers, IconRelay, IconSettings, IconShield, IconSignal, IconTunnel, IconUsers,
+  IconLink, IconLock, IconOverview, IconPeers, IconPlug, IconRelay, IconSettings, IconShield, IconSignal, IconTunnel, IconUsers,
 } from '@stratum/ui';
 import { useControl } from '../state/store';
 import { useT } from '../i18n';
@@ -28,7 +28,7 @@ export interface RailPage {
   screens: string[];
   view?: string | null;
   foot?: boolean;
-  /** Section navigation in the panel (Settings). */
+  /** Section navigation in the panel. */
   nav?: { key: string; title?: string; entries: ConsoleEntry[] }[];
   navSearchLabel?: string;
   footnote?: ReactNode;
@@ -43,9 +43,15 @@ export function useRailPages(): RailPage[] {
 
   return [
     { key: 'dashboard', title: t('console.domain.dashboard'), icon: <IconOverview />, screens: ['overview'] },
-    { key: 'users', title: t('nav.users'), icon: <IconUsers />, screens: ['users'], view: 'all' },
     { key: 'topology', title: t('console.topology'), icon: <IconPeers />, screens: ['peers', 'paths'] },
-    { key: 'services', title: t('console.domain.services'), icon: <IconInbound />, screens: ['inbounds'] },
+    {
+      key: 'services', title: t('console.domain.services'), icon: <IconInbound />, screens: ['inbounds', 'users'],
+      nav: [{ key: 'services', entries: [
+        e('inbounds', t('nav.inbounds'), 'inbounds', <IconInbound />),
+        e('users', t('nav.users'), 'users', <IconUsers />),
+        e('sessions', t('console.users.sessions'), 'users', <IconPlug />, { view: 'sessions' }),
+      ] }],
+    },
     { key: 'insights', title: t('console.insights'), icon: <IconArrowBoth />, screens: ['flows'] },
     {
       key: 'settings', title: t('nav.settings'), icon: <IconSettings />, foot: true,

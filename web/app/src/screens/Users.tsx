@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, ByteSize, Code, Drawer, EmptyState, FormActions, IconMore, IconPlus,
-  InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput,
-  Switch, Tag, Timestamp, Tooltip, ConsolePanelSection, FacetList, Stat, StatGroup, IconFilter, IconUsers,
+  Badge, Button, ByteSize, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconMore, IconPlus,
+  InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput, SelectionActions,
+  Switch, Tag, Timestamp, Tooltip,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
-import { DataTable, type DataTableColumn } from '@stratum/ui/data-table';
+import type { DataTableColumn, TableColumn } from '@stratum/ui';
+import { batchMutation } from '../api/control';
 import { getUserRuntime, getUsers, userMutations, type PublicUser, type UserRuntimeResponse, type UserSession, type UsersResponse } from '../api/users';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
@@ -14,7 +14,6 @@ import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { UserDetail, UserStatus, type DetailTab } from './users/UserDetail';
 import { useNavigate, useScreenView } from '../shell/view';
-import { ConsolePanel } from '../shell/panelSlot';
 import { useTablePrefs } from '../state/useTablePrefs';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
@@ -25,7 +24,6 @@ interface Editing {
   draft: UserDraft;
 }
 
-type Filter = 'all' | 'enabled' | 'disabled' | 'expired';
 
 const LIVE_INTERVAL_MS = 5000;
 
@@ -44,13 +42,14 @@ export function Users() {
   const createdId = useRef<string | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
   const view = useScreenView();
-  const viewFilter: Filter = view === 'enabled' || view === 'disabled' || view === 'expired' ? view : 'all';
   const navigate = useNavigate();
 
   const showAccounts = view !== 'sessions';
   const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled' | 'expired'>>(new Set());
   const [inboundFacets, setInboundFacets] = useState<Set<string>>(new Set());
   const [onlineOnly, setOnlineOnly] = useState(false);
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
   const accountPrefs = useTablePrefs('users');
   const sessionPrefs = useTablePrefs('user-sessions');
   // A view from a link (#/users/enabled) starts the status facet there.
@@ -140,6 +139,33 @@ export function Users() {
     title: t(session ? 'users.kickSessionNamed' : 'users.kickNamed', { name: label(user) }), confirmLabel: t('users.kick'), destructive: true,
     description: session ? `${session.network} ${session.source ?? ''} → ${session.target}` : t('users.kickHelp'),
   });
+
+  type Bulk = 'enable' | 'disable' | 'reset' | 'delete';
+  const checkedUsers = (users ?? []).filter((user) => checked.has(user.id));
+  const bulkTargets = (kind: Bulk) => kind === 'enable' ? checkedUsers.filter((user) => !user.enabled)
+    : kind === 'disable' ? checkedUsers.filter((user) => user.enabled) : checkedUsers;
+  const reviewBulk = (kind: Bulk) => {
+    const targets = bulkTargets(kind);
+    const [only] = targets;
+    if (!only || !read.data) return;
+    // One user reads exactly as the row's own action.
+    if (targets.length === 1) {
+      if (kind === 'delete') reviewRemove(only);
+      else if (kind === 'reset') reviewReset(only);
+      else reviewState(only, kind === 'enable');
+      return;
+    }
+    const names = targets.map(label);
+    const help: Record<Bulk, MessageKey> = { enable: 'users.enableHelp', disable: 'users.disableHelp', reset: 'users.resetHelp', delete: 'users.deleteHelp' };
+    review({
+      operation: batchMutation(targets.map((user) => kind === 'delete' ? userMutations.remove(user.id)
+        : kind === 'reset' ? userMutations.resetTraffic(user.id) : userMutations.state(user.id, kind === 'enable'))),
+      expectedRevision: read.data.revision, destructive: kind === 'delete', items: names,
+      title: t(`users.bulk.${kind}`, { count: targets.length }),
+      confirmLabel: t(kind === 'enable' ? 'users.enable' : kind === 'disable' ? 'users.disable' : kind === 'reset' ? 'users.reset' : 'users.delete'),
+      description: <>{t(help[kind])} {t('users.bulk.items', { names: names.join(t('users.bulk.separator')) })}</>,
+    });
+  };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -238,13 +264,35 @@ export function Users() {
   const enabledCount = (users ?? []).filter((user) => user.enabled).length;
   const expiredCount = (users ?? []).filter((user) => isExpired(user)).length;
 
-  const titleKey: MessageKey = view === 'sessions' ? 'console.users.sessions' : viewFilter === 'enabled' ? 'console.users.enabled'
-    : viewFilter === 'disabled' ? 'console.users.disabled' : viewFilter === 'expired' ? 'console.users.expired' : 'nav.users';
-  // With the detail docked beside it the list keeps the columns that identify
-  // and compare users; the rest is in the panel.
+  const inboundOptions = (read.data?.managed_inbounds ?? []).map((inbound) => ({
+    value: inbound.id, label: inbound.name || inbound.id,
+    count: users ? users.filter((user) => user.inbound_ids.includes(inbound.id)).length : null,
+  }));
+  const filtering = statusFacets.size > 0 || inboundFacets.size > 0 || onlineOnly || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('users.filterPlaceholder')} aria-label={t('users.filter')} />
+      <FacetMenu label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
+        { value: 'enabled', label: t('console.users.enabled'), count: users ? enabledCount : null },
+        { value: 'disabled', label: t('console.users.disabled'), count: users ? total - enabledCount : null },
+        { value: 'expired', label: t('console.users.expired'), count: users ? expiredCount : null },
+      ]} />
+      {inboundOptions.length > 0 && (
+        <FacetMenu label={t('nav.inbounds')} value={[...inboundFacets]} onChange={(next) => setInboundFacets(new Set(next))} options={inboundOptions} />
+      )}
+      <Switch size="sm" checked={onlineOnly} onCheckedChange={setOnlineOnly} disabled={!runtimeAvailable}>{t('console.onlineOnly')}</Switch>
+      {filtering && (
+        <Button size="sm" variant="ghost" onClick={() => {
+          setStatusFacets(new Set()); setInboundFacets(new Set()); setOnlineOnly(false); setQuery('');
+        }}>{t('console.clearFilters')}</Button>
+      )}
+    </>
+  );
 
   const accountTable = (
-    <DataTable data={visible} columns={columns} rowKey={(user) => user.id} {...accountPrefs} stackBelow={720}
+    <DataTable data={visible} columns={columns} rowKey={(user) => user.id} {...accountPrefs} stackBelow={720} toolbar={toolbar}
+      selected={checked} onSelectedChange={setChecked} labelSelectRow={(user) => t('users.selectNamed', { name: label(user) })}
       resetPageKey={`${query}|${[...statusFacets].join()}|${[...inboundFacets].join()}|${onlineOnly}`}
       onRowClick={(user) => select(user.id === selected ? null : user.id)}
       activeRowKey={selected && selected !== 'new' ? selected : null}
@@ -263,52 +311,6 @@ export function Users() {
         description={sessions === null ? (runtime.failure?.title ?? t('users.sessions.notReported')) : t('users.sessions.nobody')} />} />
   );
 
-  const inboundOptions = (read.data?.managed_inbounds ?? []).map((inbound) => ({
-    value: inbound.id, label: inbound.name || inbound.id,
-    count: users ? users.filter((user) => user.inbound_ids.includes(inbound.id)).length : null,
-  }));
-  const online = runtimeAvailable ? (users ?? []).filter((user) => (usage.get(user.id)?.active_sessions ?? 0) > 0).length : null;
-  const filtering = statusFacets.size > 0 || inboundFacets.size > 0 || onlineOnly || query.trim() !== '';
-  const panel = (
-    <ConsolePanel>
-      <ConsolePanelSection>
-        <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
-          placeholder={t('users.filterPlaceholder')} aria-label={t('users.filter')} />
-      </ConsolePanelSection>
-      <ConsolePanelSection>
-        <StatGroup label={t('nav.users')} style={{ '--_min': '5.5rem' } as React.CSSProperties}>
-          <Stat size="sm" label={t('console.users.enabled')} value={users ? enabledCount : null} hint={users ? t('console.ofTotal', { total }) : undefined} />
-          <Stat size="sm" label={t('console.online')} value={online} hint={t('console.sessionsNow')} />
-        </StatGroup>
-      </ConsolePanelSection>
-      <ConsolePanelSection title={t('console.facet.status')}>
-        <FacetList label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
-          { value: 'enabled', label: t('console.users.enabled'), count: users ? enabledCount : null },
-          { value: 'disabled', label: t('console.users.disabled'), count: users ? total - enabledCount : null },
-          { value: 'expired', label: t('console.users.expired'), count: users ? expiredCount : null },
-        ]} />
-      </ConsolePanelSection>
-      {inboundOptions.length > 0 && (
-        <ConsolePanelSection title={t('nav.inbounds')}>
-          <FacetList label={t('nav.inbounds')} value={[...inboundFacets]} onChange={(next) => setInboundFacets(new Set(next))} options={inboundOptions} />
-        </ConsolePanelSection>
-      )}
-      <ConsolePanelSection title={t('console.facet.activity')}>
-        <Switch size="sm" checked={onlineOnly} onCheckedChange={setOnlineOnly} disabled={!runtimeAvailable}>{t('console.onlineOnly')}</Switch>
-      </ConsolePanelSection>
-      <ConsolePanelSection>
-        <div style={{ display: 'grid', justifyItems: 'start', gap: 'var(--stratum-space-2)' }}>
-          <Button size="sm" variant="ghost" icon={<IconUsers />} onClick={() => navigate('users', view === 'sessions' ? 'all' : 'sessions')}>
-            {t(view === 'sessions' ? 'console.users.all' : 'console.users.sessions')}
-          </Button>
-          <Button size="sm" variant="ghost" icon={<IconFilter />} disabled={!filtering} onClick={() => {
-            setStatusFacets(new Set()); setInboundFacets(new Set()); setOnlineOnly(false); setQuery('');
-          }}>{t('console.clearFilters')}</Button>
-        </div>
-      </ConsolePanelSection>
-    </ConsolePanel>
-  );
-
   const countBadge = (count: number | null, one: MessageKey, many: MessageKey) => count === null
     ? <Badge variant="unknown" size="sm">{t('users.notRead')}</Badge>
     : <Badge size="sm">{count === 1 ? t(one) : t(many, { count })}</Badge>;
@@ -321,8 +323,15 @@ export function Users() {
           actions={<Switch size="sm" checked={live} onCheckedChange={setLive} disabled={!daemon || !!daemonError}>{t('users.live')}</Switch>} />
       : <PageHeader title={t('nav.users')} description={t('users.description')}
           meta={countBadge(users ? total : null, 'users.count.one', 'users.count.other')}
-          actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>} />}>
-      {panel}
+          actions={<>
+            <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+              <Button size="sm" disabled={!current || !bulkTargets('enable').length} onClick={() => reviewBulk('enable')}>{t('users.enable')}</Button>
+              <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => reviewBulk('disable')}>{t('users.disable')}</Button>
+              <Button size="sm" disabled={!current} onClick={() => reviewBulk('reset')}>{t('users.reset')}</Button>
+              <Button size="sm" variant="danger-subtle" disabled={!current} onClick={() => reviewBulk('delete')}>{t('users.delete')}</Button>
+            </SelectionActions>
+            <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>
+          </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('users.tryAgain')}</Button>} />}
       {runtime.failure && !daemonError && <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>}
 
@@ -357,7 +366,7 @@ export function Users() {
         // A created user stays selected, so the operator lands on what they made.
         if (selected === 'new') setSelected(createdId.current);
         if (view === 'new') navigate('users', 'all');
-        closeEditor(); setTab('overview'); void refresh(); void runtime.reload();
+        closeEditor(); setTab('overview'); setChecked(new Set()); void refresh(); void runtime.reload();
       }} />
     </Screen>
   );

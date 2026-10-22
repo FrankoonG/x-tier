@@ -194,6 +194,14 @@
     text-overflow: ellipsis;
   }
 
+  .stratum-menu__meta {
+    flex: 0 0 auto;
+    padding-inline-start: var(--stratum-space-8);
+    font-size: var(--stratum-text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--stratum-text-muted);
+  }
+
   .stratum-menu__shortcut {
     flex: 0 0 auto;
     padding-inline-start: var(--stratum-space-8);

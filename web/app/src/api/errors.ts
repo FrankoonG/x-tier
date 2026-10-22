@@ -339,6 +339,10 @@ export interface FailureView extends ErrorAdvice {
   applied: boolean;
   /** Durable work performed before a definitely uncommitted configuration write. */
   preparations?: readonly MutationPreparation[];
+  /** 1-based position of the batch operation that failed. */
+  operation?: number;
+  /** That batch item's name, when the caller knows it. */
+  item?: string;
 }
 
 export function describeFailure(err: unknown): FailureView {
@@ -352,6 +356,7 @@ export function describeFailure(err: unknown): FailureView {
       preparations: err.preparations,
       code: err.code,
       detail: err.detail,
+      ...(err.operation ? { operation: err.operation } : {}),
     };
   }
   if (err instanceof TransportFailure) {

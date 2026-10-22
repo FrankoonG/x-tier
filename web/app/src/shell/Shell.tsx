@@ -92,7 +92,8 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
       .map((entry) => ({ key: entry.key, label: entry.label, icon: entry.icon })),
   })).filter((section) => section.items.length);
   const navEntries = (page.nav ?? []).flatMap((section) => section.entries);
-  const activeEntry = navEntries.find((entry) => entry.screen === screen && (entry.view === view || entry.view === null));
+  const activeEntry = navEntries.find((entry) => entry.screen === screen && entry.view === view)
+    ?? navEntries.find((entry) => entry.screen === screen && entry.view === null);
 
   const crumbs = [
     { id: page.key, label: page.title, onClick: () => go(page.screens[0]!, page.view ?? null) },
@@ -118,8 +119,8 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
         <>
           {page.nav && (
             <ConsolePanelSection>
-              <SearchInput size="sm" value={search} onChange={(event) => setSearch(event.currentTarget.value)} onSearch={setSearch}
-                placeholder={page.navSearchLabel} aria-label={page.navSearchLabel} />
+              {page.navSearchLabel && <SearchInput size="sm" value={search} onChange={(event) => setSearch(event.currentTarget.value)} onSearch={setSearch}
+                placeholder={page.navSearchLabel} aria-label={page.navSearchLabel} />}
               <Sidebar className="xtier-panel-nav" label={page.title} sections={navSections} activeKey={activeEntry?.key}
                 onSelect={(key) => { const entry = navEntries.find((item) => item.key === key)!; go(entry.screen, entry.view); }} />
             </ConsolePanelSection>

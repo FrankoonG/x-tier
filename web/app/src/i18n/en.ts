@@ -3499,6 +3499,22 @@ export const en = {
   'console.settingsOverviewHelp': 'Every configuration area at a glance.',
   'stratum.dataTable.options': 'Table options',
   'stratum.dataTable.range': '{first}–{last} of {total}',
+  'stratum.dataTable.selected': '{count} selected',
+  'stratum.dataTable.clearSelection': 'Clear selection',
+  'stratum.dataTable.selectionActions': 'Actions on the selected rows',
+  'stratum.dataTable.facetClear': 'Clear',
+  'err.batchItem': 'Failed at {item}.',
+  'users.selectNamed': 'Select {name}',
+  'users.bulk.enable': 'Enable {count} users',
+  'users.bulk.disable': 'Disable {count} users',
+  'users.bulk.reset': 'Reset traffic of {count} users',
+  'users.bulk.delete': 'Delete {count} users',
+  'users.bulk.items': 'Users: {names}.',
+  'users.bulk.separator': ', ',
+  'chg.user.enabled': 'Enabled',
+  'chg.user.disabled': 'Disabled',
+  'chg.user.removed': 'Deleted',
+  'chg.user.trafficReset': 'Traffic reset',
 } as const;
 
 export type MessageKey = keyof typeof en;
