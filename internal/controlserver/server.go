@@ -219,9 +219,6 @@ func start(ctx context.Context, addr, configPath, ownershipKey string, store *st
 			if runtime, ok := statusProvider.(cli.FlowRuntime); ok {
 				ctx = cli.WithFlowRuntime(ctx, runtime)
 			}
-			if runtime, ok := statusProvider.(cli.TraversalRuntime); ok {
-				ctx = cli.WithTraversalRuntime(ctx, runtime)
-			}
 			if runtime, ok := statusProvider.(cli.ForwardRuntime); ok {
 				ctx = cli.WithForwardRuntime(ctx, runtime)
 			}
@@ -570,9 +567,6 @@ func isBootstrapExchangeCommand(args []string) bool {
 	return len(args) >= 4 && args[0] == "local" && args[1] == "book" && args[2] == "bootstrap" && args[3] == "exchange"
 }
 func isRuntimeSideEffectCommand(args []string) bool {
-	if len(args) >= 4 && args[0] == "local" && args[1] == "traversal" && (args[2] == "prepare" || args[2] == "accept" || args[2] == "remove") {
-		return true
-	}
 	if len(args) >= 4 && args[0] == "local" && args[1] == "connectivity" && args[2] == "mapping" && (args[3] == "add" || args[3] == "renew" || args[3] == "remove") {
 		return true
 	}

@@ -96,8 +96,6 @@ type failStoppingRuntimePlane interface {
 }
 
 type Daemon struct {
-	traversalMu       sync.Mutex
-	traversal         *traversalOwner
 	forward           forwardController
 	vpnMu             sync.Mutex
 	vpnServices       map[string]vpn.Service
@@ -767,11 +765,11 @@ func (d *Daemon) finish(err error) {
 	}
 	if d.plane != nil {
 		cleanupVPN, cancelVPN := context.WithDeadline(context.Background(), shutdownDeadline)
-		vpnErr := errors.Join(d.stopTraversal(cleanupVPN), d.stopForward(cleanupVPN), d.stopVPN(cleanupVPN))
+		vpnErr := errors.Join(d.stopForward(cleanupVPN), d.stopVPN(cleanupVPN))
 		cancelVPN()
 		err = errors.Join(err, vpnErr)
 		if vpnErr != nil {
-			err = errors.Join(err, d.stopVPN(context.Background()), d.stopForward(context.Background()), d.stopTraversal(context.Background()))
+			err = errors.Join(err, d.stopVPN(context.Background()), d.stopForward(context.Background()))
 		}
 		if d.connectivityDone != nil {
 			<-d.connectivityDone

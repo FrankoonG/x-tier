@@ -60,8 +60,6 @@ const (
 	ConnectivityEnrollment
 	ForwardingJournal
 	ForwardingEnrollment
-	TraversalJournal
-	TraversalEnrollment
 )
 
 var (
@@ -767,10 +765,6 @@ func objectName(object Object) (string, error) {
 		return "forwarding-leases.v1.json", nil
 	case ForwardingEnrollment:
 		return "forwarding-enrollment.v1", nil
-	case TraversalJournal:
-		return "traversal-replay.v1.json", nil
-	case TraversalEnrollment:
-		return "traversal-replay-enrollment.v1", nil
 	default:
 		return "", fmt.Errorf("statestore.object_invalid")
 	}

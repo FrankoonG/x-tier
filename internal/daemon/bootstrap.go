@@ -47,9 +47,6 @@ func (d *Daemon) PauseBookSecurity(ctx context.Context) error {
 		err = d.nodeService.Pause(ctx)
 	}
 	if err == nil {
-		err = d.stopTraversal(ctx)
-	}
-	if err == nil {
 		err = d.stopForward(ctx)
 	}
 	if err == nil {

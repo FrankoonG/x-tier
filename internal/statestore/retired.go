@@ -23,6 +23,9 @@ var retiredObjectNames = []string{
 	"circuit-replay-enrollment.v1",
 	"circuit-replay-fence.v1.json",
 	"circuit-replay-pending.v1.json",
+	// Traversal ticket replay, removed with the ticketed traversal shell.
+	"traversal-replay.v1.json",
+	"traversal-replay-enrollment.v1",
 }
 
 // RetiredObjectName reports a file name of a retired object.

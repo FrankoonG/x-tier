@@ -73,8 +73,6 @@ func TestObjectNamesPreserveEnumerationAndMapToOwnedFiles(t *testing.T) {
 		{ConnectivityEnrollment, 25, "connectivity-enrollment.v1"},
 		{ForwardingJournal, 26, "forwarding-leases.v1.json"},
 		{ForwardingEnrollment, 27, "forwarding-enrollment.v1"},
-		{TraversalJournal, 28, "traversal-replay.v1.json"},
-		{TraversalEnrollment, 29, "traversal-replay-enrollment.v1"},
 	}
 	for _, test := range tests {
 		if test.object != test.value {
@@ -92,7 +90,7 @@ func TestObjectNamesPreserveEnumerationAndMapToOwnedFiles(t *testing.T) {
 	if _, err := objectName(0); err == nil {
 		t.Fatal("objectName accepted zero Object")
 	}
-	if _, err := objectName(TraversalEnrollment + 1); err == nil {
+	if _, err := objectName(ForwardingEnrollment + 1); err == nil {
 		t.Fatal("objectName accepted Object after the known enumeration")
 	}
 }

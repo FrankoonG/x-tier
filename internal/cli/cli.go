@@ -587,8 +587,6 @@ func dispatchLocal(g globals, args []string, out io.Writer) error {
 		return localBookEgress(g, args[1:], out)
 	case "flow":
 		return localFlow(g, args[1:], out)
-	case "traversal":
-		return localTraversal(g, args[1:], out)
 	case "forward":
 		return localForward(g, args[1:], out)
 	case "vpn":

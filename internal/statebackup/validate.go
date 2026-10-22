@@ -16,7 +16,6 @@ import (
 	"github.com/FrankoonG/x-tier/internal/geoassets"
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/statestore"
-	"github.com/FrankoonG/x-tier/internal/traversalstate"
 	"github.com/FrankoonG/x-tier/internal/userruntime"
 )
 
@@ -128,9 +127,6 @@ func validateStore(ctx context.Context, store *statestore.Store) error {
 		}
 	}
 	if userruntime.ValidateStoredUsage(store) != nil {
-		return ErrInvalid
-	}
-	if _, err := (traversalstate.Store{State: store}).Load(ctx); err != nil {
 		return ErrInvalid
 	}
 	if forwardstate.ValidateStore(ctx, store) != nil {
