@@ -11,13 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
-	"github.com/FrankoonG/x-tier/internal/localview"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
-	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/settings"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
@@ -168,12 +165,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 		}
 		return ExecutionResult{ExitCode: runWebAccountSet(g, rest, os.Stdin, stdout, stderr)}
 	}
-	if daemon && isMissingCredentialLedgerRecovery(rest) {
-		return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{
-			"config.credential_recovery_local_only",
-			fmt.Errorf("missing credential ledger recovery is available only to a local xtierctl process"),
-		})}
-	}
 	if store != nil {
 		if !daemon || filepath.Clean(g.configPath) != store.ConfigPath() {
 			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{
@@ -188,15 +179,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, canonicalErr)}
 		}
 		g.configPath = canonical
-		if isMissingCredentialLedgerRecovery(rest) {
-			if !g.offline {
-				return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{
-					"config.credential_recovery_requires_offline",
-					fmt.Errorf("missing credential ledger recovery requires --offline and a stopped daemon"),
-				})}
-			}
-			return ExecutionResult{ExitCode: runMissingCredentialLedgerRecovery(g, rest, stdout, stderr)}
-		}
 		if g.offline {
 			offlineStore, openErr := statestore.Open(g.configPath)
 			if openErr != nil {
@@ -225,9 +207,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 			})}
 		}
 		return ExecutionResult{ExitCode: runDaemonStatus(g, stdout, stderr)}
-	}
-	if err := preflightStaticCommand(rest); err != nil {
-		return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, err)}
 	}
 	if !daemon && !g.offline {
 		return ExecutionResult{ExitCode: runViaDaemon(g, rest, stdout, stderr)}
@@ -512,22 +491,7 @@ func writeCommandError(g globals, stdout, stderr io.Writer, err error) int {
 }
 
 func sanitizeCommandError(err error) string {
-	if _, safe := actionablePeerCredentialCodes[errorCode(err)]; safe {
-		return err.Error()
-	}
 	return sanitizeErrorMessage(err.Error())
-}
-
-var actionablePeerCredentialCodes = map[string]struct{}{
-	"config.peer_credential_duplicate":                      {},
-	"config.peer_credential_invalid":                        {},
-	"config.peer_credential_quarantined":                    {},
-	"config.peer_credential_quarantine_duplicate":           {},
-	"config.peer_credential_quarantine_fingerprint_invalid": {},
-	"config.peer_credential_quarantine_peer_duplicate":      {},
-	"config.peer_credential_quarantine_peer_invalid":        {},
-	"config.peer_credential_quarantine_peers_required":      {},
-	"config.peer_credential_quarantine_record_missing":      {},
 }
 
 func sanitizeErrorMessage(message string) string {
@@ -544,8 +508,6 @@ func dispatch(g globals, args []string, out io.Writer) error {
 	switch args[0] {
 	case "local":
 		return dispatchLocal(g, args[1:], out)
-	case "path":
-		return dispatchPath(g, args[1:], out)
 	case "config":
 		if len(args) > 1 && args[1] == "validate" {
 			cfg, err := loadConfig(g)
@@ -581,30 +543,16 @@ func dispatchLocal(g globals, args []string, out io.Writer) error {
 		return localGeodata(g, args[1:], out)
 	case "connectivity":
 		return localConnectivity(g, args[1:], out)
-	case "egress":
-		return localBookEgress(g, args[1:], out)
 	case "flow":
 		return localFlow(g, args[1:], out)
-	case "forward":
-		return localForward(g, args[1:], out)
 	case "vpn":
 		return localVPN(g, args[1:], out)
-	case "node-security":
-		return localNodeSecurity(g, args[1:], out)
 	case "settings":
 		return localSettings(g, args[1:], out)
 	case "config":
 		return localConfig(args[1:])
 	case "inbound":
 		return localInbound(g, args[1:], out)
-	case "peers":
-		return localPeers(g, out)
-	case "peer":
-		return localPeer(g, args[1:], out)
-	case "xray":
-		return localXray(g, args[1:], out)
-	case "topology":
-		return localTopology(g, args[1:], out)
 	case "reload":
 		return commandError{"service.reload_requires_control", fmt.Errorf("runtime reconciliation requires the live daemon control API")}
 	}
@@ -629,9 +577,6 @@ func localStatus(g globals, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	topo := localview.TopologyFromConfig(cfg)
-	relations := route.PeerRelations(topo)
-	local := relations[route.NodeID(cfg.Node.NodeID)]
 	identityStatus, err := identityStateForGlobals(g, cfg)
 	if err != nil {
 		return err
@@ -647,11 +592,6 @@ func localStatus(g globals, out io.Writer) error {
 		"runtime": map[string]any{
 			"available": false,
 			"source":    "config_only",
-		},
-		"peer_counts": map[string]int{
-			"inbound":       len(local.Inbound),
-			"outbound":      len(local.Outbound),
-			"bidirectional": len(local.Bidirectional),
 		},
 		"inbounds": configstore.PublicInboundViews(cfg.NodeInbound),
 	})
@@ -1030,414 +970,6 @@ func localInbound(g globals, args []string, out io.Writer) error {
 	return commandError{"cli.unknown_command", fmt.Errorf("inbound %s", strings.Join(args, " "))}
 }
 
-func localPeers(g globals, out io.Writer) error {
-	cfg, err := loadConfig(g)
-	if err != nil {
-		return err
-	}
-	return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "peers": cfg.Peers})
-}
-
-type peerAddOptions struct {
-	name      string
-	nodeID    string
-	addr      string
-	direction route.Direction
-	profile   string
-	nested    bool
-}
-
-func preflightStaticCommand(args []string) error {
-	if len(args) >= 3 && args[0] == "local" && args[1] == "peer" && args[2] == "add" {
-		options, err := parsePeerAdd(args[2:])
-		if err != nil {
-			return err
-		}
-		_, err = configops.AddPeer(configstore.DefaultConfig(), peerFromAddOptions(options))
-		return err
-	}
-	return nil
-}
-
-func parsePeerAdd(args []string) (peerAddOptions, error) {
-	fs := flag.NewFlagSet("peer add", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	nodeID := fs.String("node-id", "", "")
-	addr := fs.String("addr", "", "")
-	direction := fs.String("direction", string(route.DirectionOutbound), "")
-	profile := fs.String("profile", "", "")
-	nested := fs.Bool("nested", false, "")
-	name := ""
-	flagArgs := []string(nil)
-	if len(args) >= 2 {
-		name = args[1]
-		flagArgs = args[2:]
-	}
-	if err := fs.Parse(flagArgs); err != nil {
-		return peerAddOptions{}, commandError{"cli.flag_invalid", err}
-	}
-	return peerAddOptions{
-		name: name, nodeID: *nodeID, addr: *addr, direction: route.Direction(*direction), profile: *profile, nested: *nested,
-	}, nil
-}
-
-func peerFromAddOptions(options peerAddOptions) configstore.PeerConfig {
-	return configstore.PeerConfig{
-		Name:          options.name,
-		NodeID:        options.nodeID,
-		DisplayName:   options.name,
-		Addr:          options.addr,
-		GatewayAddr:   options.addr,
-		Direction:     options.direction,
-		XrayProfileID: options.profile,
-		NestedEnabled: options.nested,
-		Enabled:       true,
-		RendrCapable:  true,
-	}
-}
-
-func localPeer(g globals, args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return commandError{"cli.command_required", fmt.Errorf("peer subcommand is required")}
-	}
-	if args[0] == "trust" {
-		return localPeerTrust(g, args[1:], out)
-	}
-	if args[0] == "egress" {
-		return localPeerEgress(g, args[1:], out)
-	}
-	switch args[0] {
-	case "add":
-		options, err := parsePeerAdd(args)
-		if err != nil {
-			return err
-		}
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			p := peerFromAddOptions(options)
-			result, err := configops.AddPeer(*cfg, p)
-			if err != nil {
-				return nil, err
-			}
-			*cfg = result.Config
-			return map[string]any{"peer": result.Peer}, nil
-		})
-	case "set":
-		if len(args) < 2 {
-			return commandError{"cli.argument_required", fmt.Errorf("peer name is required")}
-		}
-		name := args[1]
-		fs := flag.NewFlagSet("peer set", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		direction := fs.String("direction", "", "")
-		nested := fs.Bool("nested", false, "")
-		addr := fs.String("addr", "", "")
-		profile := fs.String("profile", "", "")
-		revokeEgressGrant := fs.Bool("revoke-egress-grant", false, "")
-		if err := fs.Parse(args[2:]); err != nil {
-			return err
-		}
-		visited := map[string]bool{}
-		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-		if visited["revoke-egress-grant"] && !visited["direction"] {
-			return commandError{"cli.option_dependency", fmt.Errorf("--revoke-egress-grant requires --direction")}
-		}
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			p, i, ok := configstore.FindPeer(cfg.Peers, name)
-			if !ok {
-				return nil, commandError{"config.peer_unknown", fmt.Errorf("%s", name)}
-			}
-			grantRevoked := false
-			if visited["direction"] {
-				result, err := configops.UpdatePeerDirection(*cfg, name, route.Direction(*direction), *revokeEgressGrant)
-				if err != nil {
-					return nil, err
-				}
-				*cfg = result.Config
-				p = result.Peer
-				grantRevoked = result.NodeEgressGrantRevoked
-				_, i, _ = configstore.FindPeer(cfg.Peers, p.NodeID)
-			}
-			if visited["nested"] {
-				p.NestedEnabled = *nested
-			}
-			if visited["addr"] {
-				p.Addr = *addr
-				p.GatewayAddr = *addr
-			}
-			if visited["profile"] {
-				cfg.Peers[i] = p
-				result, err := configops.UpdatePeerProfile(*cfg, p.NodeID, *profile)
-				if err != nil {
-					return nil, err
-				}
-				*cfg = result.Config
-				p = result.Peer
-				_, i, _ = configstore.FindPeer(cfg.Peers, p.NodeID)
-			}
-			cfg.Peers[i] = p
-			return map[string]any{
-				"peer":                      p,
-				"node_egress_grant_revoked": grantRevoked,
-			}, nil
-		})
-	case "disable", "enable":
-		if len(args) < 2 {
-			return commandError{"cli.argument_required", fmt.Errorf("peer name is required")}
-		}
-		name := args[1]
-		reason := flagValue(args[2:], "reason")
-		enable := args[0] == "enable"
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			result, err := configops.SetPeerEnabled(*cfg, name, enable, reason)
-			if err != nil {
-				return nil, err
-			}
-			*cfg = result.Config
-			return map[string]any{"peer": result.Peer, "node_egress_grant_revoked": false}, nil
-		})
-	case "remove":
-		if len(args) < 2 {
-			return commandError{"cli.argument_required", fmt.Errorf("peer name is required")}
-		}
-		name := args[1]
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			result, err := configops.RemovePeer(*cfg, name)
-			if err != nil {
-				return nil, err
-			}
-			*cfg = result.Config
-			return map[string]any{
-				"removed":                   result.Peer.Name,
-				"node_id":                   result.Peer.NodeID,
-				"node_egress_grant_revoked": result.NodeEgressGrantRevoked,
-			}, nil
-		})
-	}
-	return commandError{"cli.unknown_command", fmt.Errorf("peer %s", strings.Join(args, " "))}
-}
-
-func localPeerTrust(g globals, args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return commandError{"cli.command_required", fmt.Errorf("peer trust subcommand is required")}
-	}
-	switch args[0] {
-	case "list":
-		cfg, err := loadConfig(g)
-		if err != nil {
-			return err
-		}
-		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "peer_trust": cfg.PeerTrust})
-	case "set":
-		if len(args) < 2 {
-			return commandError{"cli.argument_required", fmt.Errorf("trusted peer is required")}
-		}
-		peer := args[1]
-		allowRaw := flagValue(args[2:], "allow")
-		allow := splitCSV(allowRaw)
-		if err := validateTrustScope(allow); err != nil {
-			return err
-		}
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			grant := configstore.PeerTrustGrant{PeerNodeID: peer, Allow: allow, Audit: true}
-			cfg.PeerTrust[peer] = grant
-			return map[string]any{"peer_trust": grant}, nil
-		})
-	case "revoke":
-		if len(args) < 2 {
-			return commandError{"cli.argument_required", fmt.Errorf("trusted peer is required")}
-		}
-		peer := args[1]
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			delete(cfg.PeerTrust, peer)
-			return map[string]any{"revoked": peer}, nil
-		})
-	case "explain":
-		if len(args) < 2 {
-			return commandError{"cli.argument_required", fmt.Errorf("trusted peer is required")}
-		}
-		cfg, err := loadConfig(g)
-		if err != nil {
-			return err
-		}
-		grant, ok := cfg.PeerTrust[args[1]]
-		return writeOutput(g, out, map[string]any{"ok": ok, "revision": cfg.Revision, "peer_trust": grant})
-	}
-	return commandError{"cli.unknown_command", fmt.Errorf("peer trust %s", strings.Join(args, " "))}
-}
-
-func localXray(g globals, args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return commandError{"cli.command_required", fmt.Errorf("xray subcommand is required")}
-	}
-	if args[0] == "profiles" {
-		cfg, err := loadConfig(g)
-		if err != nil {
-			return err
-		}
-		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "xray_profiles": cfg.XrayProfiles})
-	}
-	if args[0] != "profile" || len(args) < 2 {
-		return commandError{"cli.unknown_command", fmt.Errorf("xray %s", strings.Join(args, " "))}
-	}
-	switch args[1] {
-	case "add":
-		if len(args) < 3 {
-			return commandError{"cli.argument_required", fmt.Errorf("profile id is required")}
-		}
-		id := args[2]
-		fs := flag.NewFlagSet("xray profile add", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		kind := fs.String("kind", "", "")
-		serverName := fs.String("server-name", "", "")
-		caCertificate := fs.String("ca-certificate", "", "")
-		fs.String("public-key", "", "")
-		fs.String("short-id", "", "")
-		fs.String("sni", "", "")
-		credentialFile := fs.String("credential-file", "", "")
-		pairwise := fs.Bool("pairwise", false, "")
-		username := fs.String("username", "", "")
-		transport := fs.String("transport", "tcp", "")
-		security := fs.String("security", "none", "")
-		allowInsecure := fs.Bool("allow-insecure-plaintext", false, "")
-		if err := fs.Parse(args[3:]); err != nil {
-			return err
-		}
-		visited := map[string]bool{}
-		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-		profile := configstore.XrayProfile{ID: id, Kind: *kind}
-		switch *kind {
-		case "vless":
-			if option := firstVisited(visited, "public-key", "short-id", "sni", "username"); option != "" {
-				return commandError{"config.profile_option_unavailable", fmt.Errorf("--%s is unavailable for VLESS profiles", option)}
-			}
-			if *security != "tls" {
-				if option := firstVisited(visited, "server-name", "ca-certificate"); option != "" {
-					return commandError{"config.profile_option_unavailable", fmt.Errorf("--%s requires TLS", option)}
-				}
-			}
-			credential := ""
-			if *pairwise {
-				if visited["credential-file"] {
-					return commandError{"config.profile_option_unavailable", errors.New("pairwise profiles must not include --credential-file")}
-				}
-			} else {
-				var err error
-				credential, err = readCredentialFile(*credentialFile)
-				if err != nil {
-					return commandError{"config.credential_file_invalid", err}
-				}
-			}
-			profile.VLESS = &configstore.VLESSProfile{
-				UUID: credential, Transport: *transport, Security: *security, AllowInsecurePlaintext: *allowInsecure,
-				ServerName: *serverName, CACertificateID: *caCertificate,
-			}
-			if *pairwise {
-				profile.VLESS.CredentialMode = "pairwise"
-			}
-		case "socks":
-			if option := firstVisited(visited, "server-name", "ca-certificate", "public-key", "short-id", "sni", "transport", "security", "allow-insecure-plaintext", "pairwise"); option != "" {
-				return commandError{"config.profile_option_unavailable", fmt.Errorf("--%s is unavailable for SOCKS profiles", option)}
-			}
-			var password string
-			if *username != "" || *credentialFile != "" {
-				var err error
-				password, err = readCredentialFile(*credentialFile)
-				if err != nil {
-					return commandError{"config.credential_file_invalid", err}
-				}
-			}
-			profile.SOCKS = &configstore.SOCKSProfile{Username: *username, Password: password}
-		}
-		if err := compileCLIProfile(g, profile); err != nil {
-			return commandError{"config.profile_invalid", err}
-		}
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			p := profile
-			cfg.XrayProfiles[id] = p
-			return map[string]any{"xray_profile": p}, nil
-		})
-	case "validate":
-		cfg, err := loadConfig(g)
-		if err != nil {
-			return err
-		}
-		id := ""
-		if len(args) > 2 {
-			id = args[2]
-		}
-		if id != "" {
-			profile, ok := cfg.XrayProfiles[id]
-			if !ok {
-				return commandError{"config.profile_unknown", fmt.Errorf("%s", id)}
-			}
-			if err := compileCLIProfile(g, profile); err != nil {
-				return commandError{"config.profile_invalid", err}
-			}
-		} else {
-			for _, profile := range cfg.XrayProfiles {
-				if err := compileCLIProfile(g, profile); err != nil {
-					return commandError{"config.profile_invalid", fmt.Errorf("%s: %w", profile.ID, err)}
-				}
-			}
-		}
-		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "profile": id})
-	case "remove":
-		if len(args) < 3 {
-			return commandError{"cli.argument_required", fmt.Errorf("profile id is required")}
-		}
-		id := args[2]
-		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			if profileInUse(*cfg, id) {
-				return nil, commandError{"config.in_use", fmt.Errorf("%s", id)}
-			}
-			delete(cfg.XrayProfiles, id)
-			return map[string]any{"removed": id}, nil
-		})
-	}
-	return commandError{"cli.unknown_command", fmt.Errorf("xray profile %s", strings.Join(args[1:], " "))}
-}
-
-func localTopology(g globals, args []string, out io.Writer) error {
-	cfg, err := loadConfig(g)
-	if err != nil {
-		return err
-	}
-	topo := localview.TopologyFromConfig(cfg)
-	return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "topology": localview.TopologyLines(topo)})
-}
-
-func dispatchPath(g globals, args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return commandError{"cli.command_required", fmt.Errorf("path subcommand is required")}
-	}
-	switch args[0] {
-	case "compile", "explain":
-		if len(args) < 2 {
-			return commandError{"cli.argument_required", fmt.Errorf("path expression is required")}
-		}
-		expr := args[1]
-		fs := flag.NewFlagSet("path compile", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		strategy := fs.String("strategy", string(route.StrategySelector), "")
-		endpoint := fs.String("endpoint", string(route.EndpointRendrStream), "")
-		if err := fs.Parse(args[2:]); err != nil {
-			return err
-		}
-		cfg, err := loadConfig(g)
-		if err != nil {
-			return err
-		}
-		topo := localview.TopologyFromConfig(cfg)
-		intent := route.RouteIntent{Paths: splitCSV(expr), Strategy: route.Strategy(*strategy), EndpointKind: route.EndpointKind(*endpoint)}
-		compiled, err := route.Compile(topo, intent)
-		if err != nil {
-			return err
-		}
-		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "compiled": compiled})
-	}
-	return commandError{"cli.unknown_command", fmt.Errorf("path %s", strings.Join(args, " "))}
-}
-
 func mutate(g globals, out io.Writer, fn func(*configstore.Config) (any, error)) error {
 	if !g.daemon && !g.dryRun {
 		return commandError{"cli.offline_read_only", fmt.Errorf("configuration changes must be executed by xtierd")}
@@ -1675,23 +1207,11 @@ func errorCode(err error) string {
 	if asCommandError(err, &ce) {
 		return ce.code
 	}
-	var re *route.CompileError
-	if asRouteError(err, &re) {
-		return re.Code
-	}
 	return publicerr.Code(err, "operation.failed")
 }
 
 func asCommandError(err error, target *commandError) bool {
 	if e, ok := err.(commandError); ok {
-		*target = e
-		return true
-	}
-	return false
-}
-
-func asRouteError(err error, target **route.CompileError) bool {
-	if e, ok := err.(*route.CompileError); ok {
 		*target = e
 		return true
 	}
@@ -1729,15 +1249,6 @@ func flagPresent(args []string, name string) bool {
 	return false
 }
 
-func firstVisited(visited map[string]bool, names ...string) string {
-	for _, name := range names {
-		if visited[name] {
-			return name
-		}
-	}
-	return ""
-}
-
 func splitCSV(s string) []string {
 	parts := strings.Split(s, ",")
 	out := make([]string, 0, len(parts))
@@ -1765,14 +1276,8 @@ func commandMutates(args []string) bool {
 	}
 	subsystem, action := args[1], args[2]
 	switch subsystem {
-	case "forward":
-		return action == "put" || action == "remove" || action == "enable" || action == "disable"
 	case "vpn":
 		return action == "put" || action == "remove" || action == "enable" || action == "disable"
-	case "egress":
-		return action == "put" || action == "remove"
-	case "node-security":
-		return action == "put" || action == "remove"
 	case "connectivity":
 		return action == "profile" && len(args) >= 4 && (args[3] == "set" || args[3] == "remove")
 	case "remote":
@@ -1792,19 +1297,9 @@ func commandMutates(args []string) bool {
 	case "settings":
 		return action == "set"
 	case "config":
-		return action == "restore-last-good" || action == "recover-missing-credential-ledger"
+		return action == "restore-last-good"
 	case "inbound":
 		return action == "set" || action == "enable" || action == "disable" || action == "add" || action == "update" || action == "remove"
-	case "peer":
-		if action == "trust" && len(args) >= 4 {
-			return args[3] == "set" || args[3] == "revoke"
-		}
-		if action == "egress" && len(args) >= 4 {
-			return args[3] == "set" || args[3] == "revoke"
-		}
-		return action == "add" || action == "set" || action == "enable" || action == "disable" || action == "remove"
-	case "xray":
-		return len(args) >= 4 && args[2] == "profile" && (args[3] == "add" || args[3] == "remove")
 	default:
 		return false
 	}
@@ -1816,31 +1311,4 @@ func CommandMutates(args []string) bool { return commandMutates(args) }
 
 func isDaemonStatus(args []string) bool {
 	return len(args) == 2 && args[0] == "daemon" && args[1] == "status"
-}
-
-var allowedTrustScopes = map[string]bool{
-	"peer.read":             true,
-	"peer.write":            true,
-	"node_inbound.read":     true,
-	"node_inbound.write":    true,
-	"node_outbound.read":    true,
-	"node_outbound.write":   true,
-	"nested.write":          true,
-	"disable.write":         true,
-	"common_settings.read":  true,
-	"common_settings.write": true,
-	"service.reload":        true,
-}
-
-func validateTrustScope(scopes []string) error {
-	for _, scope := range scopes {
-		if !allowedTrustScopes[scope] {
-			return commandError{"peer_trust.scope_forbidden", fmt.Errorf("%s belongs outside the node core plane", scope)}
-		}
-	}
-	return nil
-}
-
-func profileInUse(cfg configstore.Config, id string) bool {
-	return configstore.LocalProfileInUse(cfg, id)
 }

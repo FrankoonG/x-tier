@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -60,9 +59,9 @@ func TestSettingsRejectsHardLimitWithoutWriting(t *testing.T) {
 }
 
 func TestDryRunDoesNotWrite(t *testing.T) {
-	cfg := configstore.Config{Node: node("A"), System: configstore.DefaultConfig().System, XrayProfiles: runtimeTestProfiles()}
+	cfg := configstore.Config{Node: node("A"), System: configstore.DefaultConfig().System}
 	path := seedConfig(t, cfg)
-	code, out := runCLI(t, "--offline", "--config", path, "--json", "--dry-run", "--revision", "0", "local", "peer", "add", "B", "--node-id", "node-b", "--addr", "10.20.0.2:19080", "--direction", "outbound", "--profile", "vless")
+	code, out := runCLI(t, "--offline", "--config", path, "--json", "--dry-run", "--revision", "0", "local", "settings", "set", "--log-level", "debug")
 	if code != 0 {
 		t.Fatalf("dry run failed: %s", out)
 	}
@@ -70,8 +69,8 @@ func TestDryRunDoesNotWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Peers) != 0 || cfg.Revision != 0 {
-		t.Fatalf("dry run wrote config: peers=%d rev=%d", len(cfg.Peers), cfg.Revision)
+	if cfg.System.LogLevel == "debug" || cfg.Revision != 0 {
+		t.Fatalf("dry run wrote config: log_level=%s rev=%d", cfg.System.LogLevel, cfg.Revision)
 	}
 }
 
@@ -164,125 +163,6 @@ func TestStaleRevisionIsRejected(t *testing.T) {
 	}
 	if got := jsonField(t, out, "error_code"); got != "config.revision_conflict" {
 		t.Fatalf("error_code = %s, output=%s", got, out)
-	}
-}
-
-func TestPeerTrustRejectsFatNodeOnlyScope(t *testing.T) {
-	path := seedConfig(t, configstore.Config{Node: node("A"), System: configstore.DefaultConfig().System})
-	code, out := runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "0", "local", "peer", "trust", "set", "B", "--allow", "users.write")
-	if code == 0 {
-		t.Fatalf("expected scope failure: %s", out)
-	}
-	if got := jsonField(t, out, "error_code"); got != "peer_trust.scope_forbidden" {
-		t.Fatalf("error_code = %s, output=%s", got, out)
-	}
-}
-
-func TestPathCompileHonorsNestedAndDirection(t *testing.T) {
-	path := seedConfig(t, configstore.Config{
-		Node:         node("A"),
-		System:       configstore.DefaultConfig().System,
-		XrayProfiles: runtimeTestProfiles(),
-		Peers: []configstore.PeerConfig{{
-			Name:          "B",
-			NodeID:        "node-b",
-			Direction:     route.DirectionOutbound,
-			GatewayAddr:   "10.20.0.2:19080",
-			NestedEnabled: false,
-			Enabled:       true,
-			RendrCapable:  true,
-			XrayProfileID: "vless",
-			InstanceID:    "inst-B",
-			Children: []configstore.PeerConfig{{
-				Name:          "C",
-				NodeID:        "node-c",
-				Direction:     route.DirectionOutbound,
-				GatewayAddr:   "10.20.0.3:19080",
-				NestedEnabled: true,
-				Enabled:       true,
-				RendrCapable:  true,
-				InstanceID:    "inst-C",
-			}},
-		}, {
-			Name:          "I",
-			NodeID:        "node-i",
-			Direction:     route.DirectionInbound,
-			GatewayAddr:   "i:19080",
-			NestedEnabled: true,
-			Enabled:       true,
-			RendrCapable:  true,
-			XrayProfileID: "vless-in",
-			InstanceID:    "inst-I",
-		}},
-	})
-	code, out := runCLI(t, "--offline", "--config", path, "--json", "path", "compile", "node-b/node-c")
-	if code == 0 || jsonField(t, out, "error_code") != "path.nested_disabled" {
-		t.Fatalf("expected nested failure, code=%d output=%s", code, out)
-	}
-	code, out = runCLI(t, "--offline", "--config", path, "--json", "path", "compile", "node-i")
-	if code == 0 || jsonField(t, out, "error_code") != "path.edge_not_outbound" {
-		t.Fatalf("expected inbound failure, code=%d output=%s", code, out)
-	}
-	code, out = runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "0", "local", "peer", "set", "B", "--nested=true")
-	if code != 0 {
-		t.Fatalf("set nested: %s", out)
-	}
-	code, out = runCLI(t, "--offline", "--config", path, "--json", "path", "compile", "node-b/node-c")
-	if code != 0 {
-		t.Fatalf("compile nested path: %s", out)
-	}
-	if got := jsonField(t, out, "ok"); got != "true" {
-		t.Fatalf("ok = %s output=%s", got, out)
-	}
-}
-
-func TestProfileInUseCannotBeRemoved(t *testing.T) {
-	cfg := configstore.DefaultConfig()
-	cfg.Node = node("A")
-	cfg.XrayProfiles["p1"] = configstore.XrayProfile{ID: "p1", Kind: "vless", VLESS: &configstore.VLESSProfile{
-		UUID: "66ad4540-b58c-4ad2-9926-ea63445a9b57", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-	}}
-	cfg.Peers = []configstore.PeerConfig{{
-		Name:          "B",
-		NodeID:        "node-b",
-		Direction:     route.DirectionOutbound,
-		GatewayAddr:   "10.20.0.2:19080",
-		XrayProfileID: "p1",
-		Enabled:       true,
-		RendrCapable:  true,
-	}}
-	path := seedConfig(t, cfg)
-	code, out := runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "0", "local", "xray", "profile", "remove", "p1")
-	if code == 0 || jsonField(t, out, "error_code") != "config.in_use" {
-		t.Fatalf("expected in-use failure, code=%d output=%s", code, out)
-	}
-}
-
-func TestObservedChildProfileReferenceDoesNotBlockRemoval(t *testing.T) {
-	cfg := configstore.DefaultConfig()
-	cfg.XrayProfiles["local"] = configstore.XrayProfile{ID: "local", Kind: "vless", VLESS: &configstore.VLESSProfile{
-		UUID: "66ad4540-b58c-4ad2-9926-ea63445a9b57", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-	}}
-	cfg.Peers = []configstore.PeerConfig{{
-		Name: "managed", NodeID: "managed-id", Direction: route.DirectionInbound,
-		Children: []configstore.PeerConfig{{
-			Name: "observed", NodeID: "observed-id", Direction: route.DirectionInbound, XrayProfileID: "local",
-		}},
-	}}
-	path := seedConfig(t, cfg)
-	code, out := runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "0", "local", "xray", "profile", "remove", "local")
-	if code != 0 {
-		t.Fatalf("observed child blocked local profile removal: %s", out)
-	}
-	loaded, err := configstore.LoadExisting(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Revision != 1 {
-		t.Fatalf("revision = %d, want 1", loaded.Revision)
-	}
-	if _, exists := loaded.XrayProfiles["local"]; exists {
-		t.Fatal("local profile was not removed")
 	}
 }
 
@@ -1027,23 +907,6 @@ func TestErrorOutputRedactsSensitiveDetails(t *testing.T) {
 	}
 }
 
-func TestPeerCredentialErrorRemainsActionableInTextOutput(t *testing.T) {
-	g := globals{}
-	var stdout, stderr bytes.Buffer
-	err := commandError{
-		configops.CodePeerCredentialQuarantined,
-		errors.New("peer B must rotate to a new unique VLESS profile before enabling"),
-	}
-	if code := writeCommandError(g, &stdout, &stderr, err); code == 0 {
-		t.Fatal("credential refusal returned success")
-	}
-	message := stderr.String()
-	if !strings.Contains(message, configops.CodePeerCredentialQuarantined) ||
-		!strings.Contains(message, "peer B") || strings.Contains(message, "details were redacted") {
-		t.Fatalf("credential refusal was not actionable: %q", message)
-	}
-}
-
 func TestUncontrolledCredentialErrorsRemainRedacted(t *testing.T) {
 	for _, errorCode := range []string{
 		"config.peer_credential_quarantine_write",
@@ -1063,173 +926,6 @@ func TestUncontrolledCredentialErrorsRemainRedacted(t *testing.T) {
 				t.Fatalf("uncontrolled credential error was not safely rendered: %q", message)
 			}
 		})
-	}
-}
-
-func TestPeerAddDoesNotForgeRendrInstanceID(t *testing.T) {
-	path := seedConfig(t, configstore.Config{Node: node("A"), System: configstore.DefaultConfig().System, XrayProfiles: runtimeTestProfiles()})
-	code, out := runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "0", "local", "peer", "add", "B", "--node-id", "node-b", "--addr", "10.20.0.2:19080", "--profile", "vless")
-	if code != 0 {
-		t.Fatalf("peer add failed: %s", out)
-	}
-	cfg, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.Peers) != 1 || cfg.Peers[0].InstanceID != "" {
-		t.Fatalf("peer add forged runtime identity: %+v", cfg.Peers)
-	}
-	if strings.Contains(out, "rendr_instance_id") || strings.Contains(out, "inst-B") {
-		t.Fatalf("peer output forged runtime identity: %s", out)
-	}
-}
-
-func TestPeerAddRequiresProfileForEveryEnabledDirection(t *testing.T) {
-	for _, direction := range []string{"inbound", "outbound", "bidirectional"} {
-		t.Run(direction, func(t *testing.T) {
-			path := seedConfig(t, configstore.Config{
-				Node:   node("A"),
-				System: configstore.DefaultConfig().System,
-			})
-			code, out := runDaemonCLI(
-				t,
-				"--offline", "--config", path, "--json", "--revision", "0",
-				"local", "peer", "add", "C", "--node-id", "node-c", "--direction", direction,
-			)
-			if code == 0 || jsonField(t, out, "error_code") != configops.CodePeerProfileRequired {
-				t.Fatalf("profile-less %s peer code=%d output=%s", direction, code, out)
-			}
-			cfg, err := configstore.Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Revision != 0 || len(cfg.Peers) != 0 {
-				t.Fatalf("rejected %s peer changed config: revision=%d peers=%+v", direction, cfg.Revision, cfg.Peers)
-			}
-		})
-	}
-}
-
-func TestPeerAddPreflightsMissingProfileBeforeOfflineAndRevisionGates(t *testing.T) {
-	path := seedConfig(t, configstore.Config{
-		Node:   node("A"),
-		System: configstore.DefaultConfig().System,
-	})
-	code, out := runCLI(
-		t,
-		"--offline", "--config", path, "--json",
-		"local", "peer", "add", "C", "--node-id", "node-c", "--direction", "inbound",
-	)
-	if code == 0 || jsonField(t, out, "error_code") != configops.CodePeerProfileRequired {
-		t.Fatalf("missing profile preflight code=%d output=%s", code, out)
-	}
-	cfg, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Revision != 0 || len(cfg.Peers) != 0 {
-		t.Fatalf("preflight failure changed config: revision=%d peers=%+v", cfg.Revision, cfg.Peers)
-	}
-}
-
-func TestPeerAddPreflightUsesSharedIdentityCode(t *testing.T) {
-	path := seedConfig(t, configstore.Config{
-		Node:   node("A"),
-		System: configstore.DefaultConfig().System,
-	})
-	code, out := runCLI(
-		t,
-		"--offline", "--config", path, "--json",
-		"local", "peer", "add", "C", "--profile", "vless",
-	)
-	if code == 0 || jsonField(t, out, "error_code") != configops.CodePeerIdentityRequired {
-		t.Fatalf("missing node ID preflight code=%d output=%s", code, out)
-	}
-}
-
-func TestPeerAddPreflightWrapsFlagParserErrors(t *testing.T) {
-	path := seedConfig(t, configstore.Config{
-		Node:   node("A"),
-		System: configstore.DefaultConfig().System,
-	})
-	code, out := runCLI(
-		t,
-		"--offline", "--config", path, "--json",
-		"local", "peer", "add", "C", "--not-a-peer-flag",
-	)
-	if code == 0 || jsonField(t, out, "error_code") != "cli.flag_invalid" {
-		t.Fatalf("invalid flag preflight code=%d output=%s", code, out)
-	}
-}
-
-func TestPeerEnableRejectsMissingRuntimeProfile(t *testing.T) {
-	path := seedConfig(t, configstore.Config{
-		Node:   node("A"),
-		System: configstore.DefaultConfig().System,
-		Peers: []configstore.PeerConfig{{
-			Name: "C", NodeID: "node-c", Direction: route.DirectionInbound, Enabled: false,
-		}},
-	})
-	code, out := runDaemonCLI(
-		t,
-		"--offline", "--config", path, "--json", "--revision", "0",
-		"local", "peer", "enable", "C",
-	)
-	if code == 0 || jsonField(t, out, "error_code") != "config.peer_inbound_profile_incompatible" {
-		t.Fatalf("profile-less peer enable code=%d output=%s", code, out)
-	}
-	cfg, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Revision != 0 || len(cfg.Peers) != 1 || cfg.Peers[0].Enabled {
-		t.Fatalf("rejected enable changed config: revision=%d peers=%+v", cfg.Revision, cfg.Peers)
-	}
-}
-
-func TestCLIRepairsQuarantinedPeerWithoutLosingDurableRevocation(t *testing.T) {
-	cfg := quarantinedPeerCLIConfig(t)
-	path := seedConfig(t, cfg)
-
-	code, out := runDaemonCLI(t,
-		"--offline", "--config", path, "--json", "--revision", "0",
-		"local", "peer", "disable", "B", "--reason", "maintenance",
-	)
-	if code != 0 {
-		t.Fatalf("disable quarantined peer failed: %s", out)
-	}
-	loaded, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Revision != 1 || !configstore.IsPeerCredentialQuarantined(loaded.Peers[0]) {
-		t.Fatalf("disable cleared CLI quarantine: revision=%d peer=%+v", loaded.Revision, loaded.Peers[0])
-	}
-
-	code, out = runDaemonCLI(t,
-		"--offline", "--config", path, "--json", "--revision", "1",
-		"local", "peer", "set", "B", "--profile", "fresh",
-	)
-	if code != 0 {
-		t.Fatalf("profile rotation failed: %s", out)
-	}
-	code, out = runDaemonCLI(t,
-		"--offline", "--config", path, "--json", "--revision", "2",
-		"local", "peer", "enable", "B",
-	)
-	if code != 0 {
-		t.Fatalf("enable after rotation failed: %s", out)
-	}
-
-	loaded, err = configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Revision != 3 || !loaded.Peers[0].Enabled || loaded.Peers[0].XrayProfileID != "fresh" || loaded.Peers[0].DisabledCause != "" {
-		t.Fatalf("CLI repair result = revision:%d peer:%+v", loaded.Revision, loaded.Peers[0])
-	}
-	if len(loaded.PeerCredentialQuarantines) != 1 {
-		t.Fatalf("CLI repair removed durable revocation: %+v", loaded.PeerCredentialQuarantines)
 	}
 }
 
@@ -1295,47 +991,6 @@ func TestStatusDoesNotReportPersistedRuntimeAsLive(t *testing.T) {
 	}
 }
 
-func TestXrayProfilesOutputRedactsStoredCredentials(t *testing.T) {
-	cfg := configstore.DefaultConfig()
-	cfg.XrayProfiles = map[string]configstore.XrayProfile{
-		"private-link": {
-			ID:   "private-link",
-			Kind: "vless",
-			VLESS: &configstore.VLESSProfile{
-				UUID: "66ad4540-b58c-4ad2-9926-ea63445a9b57", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-			},
-		},
-		"terminal": {
-			ID:    "terminal",
-			Kind:  "socks",
-			SOCKS: &configstore.SOCKSProfile{Username: "operator", Password: "entry-secret-value"},
-		},
-	}
-	path := seedConfig(t, cfg)
-	code, out := runCLI(t, "--offline", "--config", path, "--json", "local", "xray", "profiles")
-	if code != 0 {
-		t.Fatalf("profiles failed: %s", out)
-	}
-	for _, forbidden := range []string{"66ad4540-b58c-4ad2-9926-ea63445a9b57", "entry-secret-value"} {
-		if strings.Contains(out, forbidden) {
-			t.Fatalf("profiles output exposed credential %q: %s", forbidden, out)
-		}
-	}
-	if !strings.Contains(out, "[REDACTED]") || !strings.Contains(out, "operator") {
-		t.Fatalf("profiles output did not preserve its safe shape: %s", out)
-	}
-	decoded := decodeJSON(t, out)
-	profiles := objectField(t, decoded, "xray_profiles")
-	privateLink := objectField(t, profiles, "private-link")
-	if privateLink["id"] != "private-link" || privateLink["kind"] != "vless" {
-		t.Fatalf("user-defined profile key corrupted response shape: %s", out)
-	}
-	vless := objectField(t, privateLink, "vless")
-	if vless["uuid"] != "[REDACTED]" {
-		t.Fatalf("VLESS credential was not redacted in place: %s", out)
-	}
-}
-
 func TestMutationRevisionCASAllowsExactlyOneWrite(t *testing.T) {
 	path := seedConfig(t, configstore.Config{Revision: 5, Node: node("A"), System: configstore.DefaultConfig().System})
 	args := []string{"--offline", "--config", path, "--json", "--revision", "5", "local", "identity", "rename"}
@@ -1368,37 +1023,27 @@ func TestStaleIdentityInitDoesNotCreateBacking(t *testing.T) {
 }
 
 func TestOutputRedactsSensitiveMaterial(t *testing.T) {
-	path := seedConfig(t, configstore.Config{
-		System: configstore.DefaultConfig().System,
-		XrayProfiles: map[string]configstore.XrayProfile{
-			"sensitive": {
-				ID:   "sensitive",
-				Kind: "test",
-				Options: map[string]string{
-					"private_key": "private-value",
-					"nodeSeed":    "seed-value",
-					"password":    "password-value",
-					"public_key":  "public-value",
-				},
-			},
+	value := map[string]any{"profile": map[string]any{
+		"options": map[string]string{
+			"private_key": "private-value",
+			"nodeSeed":    "seed-value",
+			"password":    "password-value",
+			"public_key":  "public-value",
 		},
-	})
+		"password": "password-value",
+	}}
 	for _, jsonMode := range []bool{true, false} {
-		args := []string{"--offline", "--config", path}
-		if jsonMode {
-			args = append(args, "--json")
+		var out strings.Builder
+		if err := writeOutput(globals{json: jsonMode}, &out, value); err != nil {
+			t.Fatal(err)
 		}
-		code, out := runCLI(t, append(args, "local", "xray", "profiles")...)
-		if code != 0 {
-			t.Fatalf("profiles failed: %s", out)
-		}
-		for _, forbidden := range []string{"private-value", "seed-value", "password-value"} {
-			if strings.Contains(out, forbidden) {
-				t.Fatalf("output leaked %q: %s", forbidden, out)
+		for _, forbidden := range []string{"private-value", "seed-value", "password-value", "public-value"} {
+			if strings.Contains(out.String(), forbidden) {
+				t.Fatalf("output leaked %q: %s", forbidden, out.String())
 			}
 		}
-		if strings.Contains(out, "public-value") || !strings.Contains(out, "[REDACTED]") {
-			t.Fatalf("unexpected redacted output: %s", out)
+		if !strings.Contains(out.String(), "[REDACTED]") {
+			t.Fatalf("unexpected redacted output: %s", out.String())
 		}
 	}
 }
@@ -1433,25 +1078,6 @@ func TestReadCredentialFileRequiresProtectedRegularFile(t *testing.T) {
 		if _, err := readCredentialFile(symlink); err == nil {
 			t.Fatal("credential symlink was accepted")
 		}
-	}
-}
-
-func TestXrayProfileAddRejectsUnavailableOptions(t *testing.T) {
-	path := seedConfig(t, configstore.DefaultConfig())
-	for _, tc := range []struct {
-		name string
-		args []string
-	}{
-		{"vless reality", []string{"--kind", "vless", "--server-name", "example.test"}},
-		{"socks transport", []string{"--kind", "socks", "--transport", "tcp"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"--offline", "--config", path, "--json", "--revision", "0", "local", "xray", "profile", "add", "test-profile"}
-			code, out := runDaemonCLI(t, append(args, tc.args...)...)
-			if code == 0 || jsonField(t, out, "error_code") != "config.profile_option_unavailable" {
-				t.Fatalf("code=%d output=%s", code, out)
-			}
-		})
 	}
 }
 

@@ -12,19 +12,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
-	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
-	"github.com/FrankoonG/x-tier/internal/localview"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
 	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
-	"github.com/FrankoonG/x-tier/internal/xraycredential"
 )
 
 type cachedDomainResponse struct {
@@ -67,16 +63,6 @@ type domainFailure struct {
 func (e domainFailure) Error() string           { return e.code + ": " + e.err.Error() }
 func (e domainFailure) Unwrap() error           { return e.err }
 func (e domainFailure) PublicErrorCode() string { return e.code }
-
-type publicXrayProfile struct {
-	ID                string `json:"id"`
-	Kind              string `json:"kind"`
-	CredentialGroupID string `json:"credential_group_id,omitempty"`
-	Transport         string `json:"transport,omitempty"`
-	Security          string `json:"security,omitempty"`
-	ServerName        string `json:"server_name,omitempty"`
-	CACertificateID   string `json:"ca_certificate_id,omitempty"`
-}
 
 const (
 	identityStateUninitialized  = "uninitialized"
@@ -128,10 +114,6 @@ func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet:
 		s.handleDomainRead(w, r)
-	case r.URL.Path == controlapi.DomainProfileValidatePath:
-		s.handleProfileValidate(w, r)
-	case r.URL.Path == controlapi.DomainPathCompilePath:
-		s.handlePathCompile(w, r)
 	case r.URL.Path == controlapi.DomainRuntimeReloadPath:
 		s.handleRuntimeReload(w, r)
 	case r.URL.Path == controlapi.DomainConfigRestorePath:
@@ -171,9 +153,6 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 			writeDomainResult(w, domainErrorResult(err, 0))
 			return
 		}
-		topology := localview.TopologyFromConfig(cfg)
-		relations := route.PeerRelations(topology)
-		local := relations[route.NodeID(cfg.Node.NodeID)]
 		payload = map[string]any{
 			"ok":            true,
 			"revision":      cfg.Revision,
@@ -183,12 +162,7 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 			"display_name":  cfg.Node.DisplayName,
 			"settings":      cfg.System,
 			"runtime":       map[string]any{"available": false, "source": "config_only"},
-			"peer_counts": map[string]int{
-				"inbound":       len(local.Inbound),
-				"outbound":      len(local.Outbound),
-				"bidirectional": len(local.Bidirectional),
-			},
-			"inbounds": configstore.PublicInboundViews(cfg.NodeInbound),
+			"inbounds":      configstore.PublicInboundViews(cfg.NodeInbound),
 		}
 	case controlapi.DomainIdentityPath:
 		identityStatus, err := s.inspectDomainIdentityView(cfg)
@@ -199,22 +173,10 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "identity": identityStatus, "node": domainNodeView(cfg.Node)}
 	case controlapi.DomainSettingsPath:
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "settings": cfg.System}
-	case controlapi.DomainPeersPath:
-		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "peers": cfg.Peers}
-	case controlapi.DomainNodeEgressGrantsPath:
-		payload = map[string]any{
-			"ok":                   true,
-			"revision":             cfg.Revision,
-			"target_local_node_id": cfg.Node.NodeID,
-			"node_egress_grants":   domainNodeEgressGrantViews(cfg.NodeEgressGrants),
-		}
 	case controlapi.DomainInboundsPath:
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.NodeInbound)}
 	case controlapi.DomainInboundProtocolsPath:
 		payload = inboundProtocolCatalog()
-	case controlapi.DomainXrayProfilesPath:
-		profiles := domainProfileViews(cfg.XrayProfiles)
-		payload = map[string]any{"ok": true, "revision": cfg.Revision, "xray_profiles": profiles}
 	default:
 		read, ok := registeredDomainReads[r.URL.Path]
 		if !ok {
@@ -228,71 +190,6 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeDomainResult(w, domainJSONResult(http.StatusOK, payload))
-}
-
-func (s *Server) handleProfileValidate(w http.ResponseWriter, r *http.Request) {
-	var request controlapi.XrayProfileValidateRequest
-	if _, err := decodeDomainBody(r.Body, &request); err != nil {
-		writeDomainResult(w, domainErrorResult(err, http.StatusBadRequest))
-		return
-	}
-	if err := validateDomainVersion(request.APIVersion); err != nil {
-		writeDomainResult(w, domainErrorResult(err, http.StatusBadRequest))
-		return
-	}
-	cfg, err := s.loadDomainConfig()
-	if err != nil {
-		writeDomainResult(w, domainErrorResult(err, 0))
-		return
-	}
-	if request.ID != "" {
-		profile, ok := cfg.XrayProfiles[request.ID]
-		if !ok {
-			writeDomainResult(w, domainErrorResult(domainFailure{code: "config.profile_unknown", err: fmt.Errorf("%s", request.ID)}, http.StatusNotFound))
-			return
-		}
-		if err := xrayconfig.CompileProfileWithCertificates(profile, s.domainCertificates()); err != nil {
-			writeDomainResult(w, domainErrorResult(domainFailure{code: "config.profile_invalid", err: err}, http.StatusUnprocessableEntity))
-			return
-		}
-	} else {
-		for _, profile := range cfg.XrayProfiles {
-			if err := xrayconfig.CompileProfileWithCertificates(profile, s.domainCertificates()); err != nil {
-				writeDomainResult(w, domainErrorResult(domainFailure{code: "config.profile_invalid", err: fmt.Errorf("%s: %w", profile.ID, err)}, http.StatusUnprocessableEntity))
-				return
-			}
-		}
-	}
-	s.domainExecutions.Add(1)
-	writeDomainResult(w, domainJSONResult(http.StatusOK, map[string]any{"ok": true, "revision": cfg.Revision, "profile": request.ID}))
-}
-
-func (s *Server) handlePathCompile(w http.ResponseWriter, r *http.Request) {
-	var request controlapi.PathCompileRequest
-	if _, err := decodeDomainBody(r.Body, &request); err != nil {
-		writeDomainResult(w, domainErrorResult(err, http.StatusBadRequest))
-		return
-	}
-	if err := validateDomainVersion(request.APIVersion); err != nil {
-		writeDomainResult(w, domainErrorResult(err, http.StatusBadRequest))
-		return
-	}
-	cfg, err := s.loadDomainConfig()
-	if err != nil {
-		writeDomainResult(w, domainErrorResult(err, 0))
-		return
-	}
-	compiled, err := route.Compile(localview.TopologyFromConfig(cfg), route.RouteIntent{
-		Paths:        splitDomainCSV(request.Expression),
-		Strategy:     route.Strategy(request.Strategy),
-		EndpointKind: route.EndpointKind(request.EndpointKind),
-	})
-	if err != nil {
-		writeDomainResult(w, domainErrorResult(err, http.StatusUnprocessableEntity))
-		return
-	}
-	s.domainExecutions.Add(1)
-	writeDomainResult(w, domainJSONResult(http.StatusOK, map[string]any{"ok": true, "revision": cfg.Revision, "compiled": compiled}))
 }
 
 func (s *Server) handleRuntimeReload(w http.ResponseWriter, r *http.Request) {
@@ -462,46 +359,6 @@ func (s *Server) decodeDomainMutation(method, path string, body io.ReadCloser) (
 		raw, err = decodeDomainBody(body, &request)
 		meta = request.DomainMutationRequest
 		mutation = inboundStateMutation(request)
-	case path == controlapi.DomainPeersPath && method == http.MethodPost:
-		var request controlapi.PeerCreateRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerCreateMutation(request)
-	case path == controlapi.DomainPeersPath && method == http.MethodPatch:
-		var request controlapi.PeerUpdateRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerUpdateMutation(request)
-	case path == controlapi.DomainPeersPath && method == http.MethodDelete:
-		var request controlapi.PeerRemoveRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerRemoveMutation(request)
-	case path == controlapi.DomainPeerStatePath:
-		var request controlapi.PeerStateRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerStateMutation(request)
-	case path == controlapi.DomainNodeEgressGrantsPath && method == http.MethodPut:
-		var request controlapi.NodeEgressGrantPutRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = nodeEgressGrantPutMutation(request)
-	case path == controlapi.DomainNodeEgressGrantsPath && method == http.MethodDelete:
-		var request controlapi.NodeEgressGrantRevokeRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = nodeEgressGrantRevokeMutation(request)
-	case path == controlapi.DomainXrayProfilesPath && method == http.MethodPut:
-		var request controlapi.XrayProfilePutRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = profilePutMutation(request, s.domainCertificates())
-	case path == controlapi.DomainXrayProfilesPath && method == http.MethodDelete:
-		var request controlapi.XrayProfileRemoveRequest
-		raw, err = decodeDomainBody(body, &request)
-		meta = request.DomainMutationRequest
-		mutation = profileRemoveMutation(request)
 	default:
 		decoder, ok := registeredDomainMutations[domainRouteKey(method, path)]
 		if !ok {
@@ -907,272 +764,6 @@ func inboundStateMutation(request controlapi.InboundStateRequest) domainMutation
 	}
 }
 
-func peerCreateMutation(request controlapi.PeerCreateRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		peer := configstore.PeerConfig{
-			Name:          request.Name,
-			NodeID:        request.NodeID,
-			DisplayName:   request.Name,
-			Addr:          request.Addr,
-			GatewayAddr:   request.Addr,
-			Direction:     route.Direction(request.Direction),
-			XrayProfileID: request.XrayProfileID,
-			NestedEnabled: request.NestedEnabled,
-			Enabled:       true,
-			RendrCapable:  true,
-		}
-		result, err := configops.AddPeer(*cfg, peer)
-		if err != nil {
-			return nil, err
-		}
-		*cfg = result.Config
-		return map[string]any{"peer": result.Peer}, nil
-	}
-}
-
-func peerUpdateMutation(request controlapi.PeerUpdateRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		var (
-			peer    configstore.PeerConfig
-			revoked bool
-		)
-		if request.Patch.Direction != nil {
-			result, err := configops.UpdatePeerDirection(
-				*cfg,
-				request.Name,
-				route.Direction(*request.Patch.Direction),
-				request.Patch.RevokeNodeEgressGrant,
-			)
-			if err != nil {
-				return nil, err
-			}
-			*cfg = result.Config
-			peer = result.Peer
-			revoked = result.NodeEgressGrantRevoked
-		} else {
-			if request.Patch.RevokeNodeEgressGrant {
-				return nil, domainFailure{
-					code: "domain.request_invalid",
-					err:  fmt.Errorf("revoke_node_egress_grant requires direction"),
-				}
-			}
-			var ok bool
-			peer, _, ok = configstore.FindPeer(cfg.Peers, request.Name)
-			if !ok {
-				return nil, domainFailure{code: "config.peer_unknown", err: fmt.Errorf("%s", request.Name)}
-			}
-		}
-		_, index, ok := configstore.FindPeer(cfg.Peers, peer.NodeID)
-		if !ok {
-			return nil, domainFailure{code: "config.peer_unknown", err: fmt.Errorf("%s", request.Name)}
-		}
-		if request.Patch.XrayProfileID != nil {
-			result, err := configops.UpdatePeerProfile(*cfg, peer.NodeID, *request.Patch.XrayProfileID)
-			if err != nil {
-				return nil, err
-			}
-			*cfg = result.Config
-			peer = result.Peer
-			_, index, _ = configstore.FindPeer(cfg.Peers, peer.NodeID)
-		}
-		if request.Patch.Addr != nil {
-			peer.Addr = *request.Patch.Addr
-			peer.GatewayAddr = *request.Patch.Addr
-		}
-		if request.Patch.NestedEnabled != nil {
-			peer.NestedEnabled = *request.Patch.NestedEnabled
-		}
-		cfg.Peers[index] = peer
-		return map[string]any{
-			"peer":                      peer,
-			"node_egress_grant_revoked": revoked,
-		}, nil
-	}
-}
-
-func peerStateMutation(request controlapi.PeerStateRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		result, err := configops.SetPeerEnabled(*cfg, request.Name, request.Enabled, request.Reason)
-		if err != nil {
-			return nil, err
-		}
-		*cfg = result.Config
-		return map[string]any{"peer": result.Peer}, nil
-	}
-}
-
-func peerRemoveMutation(request controlapi.PeerRemoveRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		result, err := configops.RemovePeer(*cfg, request.Name)
-		if err != nil {
-			return nil, err
-		}
-		*cfg = result.Config
-		return map[string]any{
-			"removed":                   result.Peer.Name,
-			"node_id":                   result.Peer.NodeID,
-			"node_egress_grant_revoked": result.NodeEgressGrantRevoked,
-		}, nil
-	}
-}
-
-func nodeEgressGrantPutMutation(request controlapi.NodeEgressGrantPutRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		if request.SourceNodeID == "" {
-			return nil, domainFailure{
-				code: "config.node_egress_grant_source_required",
-				err:  fmt.Errorf("source_node_id is required"),
-			}
-		}
-		peer, found := domainDirectPeerByNodeID(cfg.Peers, request.SourceNodeID)
-		if !found {
-			return nil, domainFailure{
-				code: "config.node_egress_grant_peer_unknown",
-				err:  fmt.Errorf("source peer was not found"),
-			}
-		}
-		if !peer.Direction.CanAcceptInbound() {
-			return nil, domainFailure{
-				code: "config.node_egress_grant_peer_inbound_required",
-				err:  fmt.Errorf("source peer cannot accept inbound traffic"),
-			}
-		}
-		grant := configstore.NodeEgressGrant{
-			SourceNodeID:      request.SourceNodeID,
-			Network:           request.Network,
-			AllowCIDRs:        append([]string{}, request.AllowCIDRs...),
-			AllowPrivateCIDRs: append([]string{}, request.AllowPrivateCIDRs...),
-			DenyCIDRs:         append([]string{}, request.DenyCIDRs...),
-			AllowPorts:        domainConfigEgressPortRanges(request.AllowPorts),
-		}
-		if cfg.NodeEgressGrants == nil {
-			cfg.NodeEgressGrants = make(map[string]configstore.NodeEgressGrant)
-		}
-		if err := configstore.PutNodeEgressGrant(cfg.NodeEgressGrants, grant); err != nil {
-			return nil, err
-		}
-		return map[string]any{"node_egress_grant": domainNodeEgressGrantView(grant)}, nil
-	}
-}
-
-func nodeEgressGrantRevokeMutation(request controlapi.NodeEgressGrantRevokeRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		revoked, err := configstore.RevokeNodeEgressGrants(cfg.NodeEgressGrants, request.SourceNodeID, request.Network)
-		if err != nil {
-			return nil, err
-		}
-		if revoked == 0 {
-			return nil, domainFailure{
-				code: "config.node_egress_grant_unknown",
-				err:  fmt.Errorf("node egress grant was not found"),
-			}
-		}
-		result := map[string]any{"source_node_id": request.SourceNodeID}
-		if request.Network != "" {
-			result["network"] = request.Network
-		}
-		return result, nil
-	}
-}
-
-func domainDirectPeerByNodeID(peers []configstore.PeerConfig, nodeID string) (configstore.PeerConfig, bool) {
-	for _, peer := range peers {
-		if peer.NodeID == nodeID {
-			return peer, true
-		}
-	}
-	return configstore.PeerConfig{}, false
-}
-
-func domainNodeEgressGrantViews(grants map[string]configstore.NodeEgressGrant) map[string]controlapi.NodeEgressGrant {
-	views := make(map[string]controlapi.NodeEgressGrant, len(grants))
-	for nodeID, grant := range grants {
-		views[nodeID] = domainNodeEgressGrantView(grant)
-	}
-	return views
-}
-
-func domainNodeEgressGrantView(grant configstore.NodeEgressGrant) controlapi.NodeEgressGrant {
-	ports := make([]controlapi.EgressPortRange, len(grant.AllowPorts))
-	for index, portRange := range grant.AllowPorts {
-		ports[index] = controlapi.EgressPortRange{From: portRange.From, To: portRange.To}
-	}
-	return controlapi.NodeEgressGrant{
-		SourceNodeID:      grant.SourceNodeID,
-		Network:           grant.Network,
-		AllowCIDRs:        append([]string{}, grant.AllowCIDRs...),
-		AllowPrivateCIDRs: append([]string{}, grant.AllowPrivateCIDRs...),
-		DenyCIDRs:         append([]string{}, grant.DenyCIDRs...),
-		AllowPorts:        ports,
-	}
-}
-
-func domainConfigEgressPortRanges(ranges []controlapi.EgressPortRange) []configstore.EgressPortRange {
-	ports := make([]configstore.EgressPortRange, len(ranges))
-	for index, portRange := range ranges {
-		ports[index] = configstore.EgressPortRange{From: portRange.From, To: portRange.To}
-	}
-	return ports
-}
-
-func profilePutMutation(request controlapi.XrayProfilePutRequest, certificates ...xrayconfig.CertificateSource) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		if request.ID == "" || request.Kind == "" {
-			return nil, domainFailure{code: "config.profile_identity_required", err: fmt.Errorf("profile id and kind are required")}
-		}
-		profile := configstore.XrayProfile{ID: request.ID, Kind: request.Kind}
-		switch request.Kind {
-		case "vless":
-			credential, err := validateDomainCredential(request.Credential)
-			if err != nil {
-				return nil, domainFailure{code: "config.credential_invalid", err: err}
-			}
-			profile.VLESS = &configstore.VLESSProfile{
-				UUID:                   credential,
-				Transport:              request.Transport,
-				Security:               request.Security,
-				ServerName:             request.ServerName,
-				CACertificateID:        request.CACertificateID,
-				AllowInsecurePlaintext: request.AllowInsecurePlaintext,
-			}
-		case "socks":
-			if request.ServerName != "" || request.CACertificateID != "" || request.Security == "tls" {
-				return nil, domainFailure{code: "config.profile_invalid", err: errors.New("SOCKS profiles do not support TLS settings")}
-			}
-			var password string
-			if request.Username != "" || request.Credential != "" {
-				credential, err := validateDomainCredential(request.Credential)
-				if err != nil {
-					return nil, domainFailure{code: "config.credential_invalid", err: err}
-				}
-				password = credential
-			}
-			profile.SOCKS = &configstore.SOCKSProfile{Username: request.Username, Password: password}
-		default:
-			return nil, domainFailure{code: "config.profile_invalid", err: fmt.Errorf("profile kind %q is unsupported", request.Kind)}
-		}
-		var source xrayconfig.CertificateSource
-		if len(certificates) != 0 {
-			source = certificates[0]
-		}
-		if err := xrayconfig.CompileProfileWithCertificates(profile, source); err != nil {
-			return nil, domainFailure{code: "config.profile_invalid", err: err}
-		}
-		cfg.XrayProfiles[request.ID] = profile
-		return map[string]any{"xray_profile": domainProfileViews(cfg.XrayProfiles)[request.ID]}, nil
-	}
-}
-
-func profileRemoveMutation(request controlapi.XrayProfileRemoveRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
-		if domainProfileInUse(*cfg, request.ID) {
-			return nil, domainFailure{code: "config.in_use", err: fmt.Errorf("%s", request.ID)}
-		}
-		delete(cfg.XrayProfiles, request.ID)
-		return map[string]any{"removed": request.ID}, nil
-	}
-}
-
 func (s *Server) claimDomainRequest(requestID string, fingerprint [sha256.Size]byte) (*cachedDomainResponse, bool, int) {
 	s.domainRequestsMu.Lock()
 	defer s.domainRequestsMu.Unlock()
@@ -1280,15 +871,6 @@ func decodeDomainBody(body io.ReadCloser, target any) ([]byte, error) {
 			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 				return nil, domainFailure{code: "domain.request_invalid", err: errors.New("null inbound fields are not accepted")}
 			}
-		}
-	case *controlapi.NodeEgressGrantPutRequest, *controlapi.NodeEgressGrantRevokeRequest:
-		if configstore.ValidateJSONObject(raw) != nil {
-			return nil, domainFailure{code: "domain.request_invalid", err: errors.New("invalid node egress grant request")}
-		}
-		var members map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &members)
-		if network, exists := members["network"]; exists && bytes.Equal(bytes.TrimSpace(network), []byte("null")) {
-			return nil, domainFailure{code: "domain.request_invalid", err: errors.New("network must be tcp, udp, or omitted for an all-network revoke")}
 		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -1463,8 +1045,7 @@ func classifyDomainError(err error) (string, string) {
 
 func domainErrorStatus(code string) int {
 	switch {
-	case code == "config.revision_conflict", code == "config.peer_exists", code == "config.in_use", strings.HasSuffix(code, "_in_use"),
-		code == configops.CodeNodeEgressGrantRevokeRequired, code == "config.node_egress_grant_key_collision", code == "domain.request_id_conflict":
+	case code == "config.revision_conflict", code == "config.in_use", strings.HasSuffix(code, "_in_use"), code == "domain.request_id_conflict":
 		return http.StatusConflict
 	case strings.HasSuffix(code, "_unknown"), code == "domain.not_found":
 		return http.StatusNotFound
@@ -1586,50 +1167,6 @@ func domainNodeView(node configstore.NodeConfig) configstore.NodeConfig {
 	return node
 }
 
-func domainProfileViews(profiles map[string]configstore.XrayProfile) map[string]publicXrayProfile {
-	credentialGroups := make(map[string][]string)
-	for id, profile := range profiles {
-		if profile.Kind != "vless" || profile.VLESS == nil {
-			continue
-		}
-		credentialKey, err := xraycredential.VLESSKey(profile.VLESS.UUID)
-		if err != nil {
-			continue
-		}
-		credentialGroups[credentialKey] = append(credentialGroups[credentialKey], id)
-	}
-
-	groupIDs := make(map[string]string, len(profiles))
-	for _, profileIDs := range credentialGroups {
-		sort.Strings(profileIDs)
-		// The label hashes public profile IDs, not UUID bytes. It exposes only
-		// equality within this configuration and cannot be used to recover a
-		// credential redacted by the domain API.
-		digest := sha256.Sum256([]byte("xtier:vless-profile-group:v1\x00" + strings.Join(profileIDs, "\x00")))
-		groupID := fmt.Sprintf("vless-%x", digest[:16])
-		for _, profileID := range profileIDs {
-			groupIDs[profileID] = groupID
-		}
-	}
-
-	views := make(map[string]publicXrayProfile, len(profiles))
-	for id, profile := range profiles {
-		view := publicXrayProfile{
-			ID:                profile.ID,
-			Kind:              profile.Kind,
-			CredentialGroupID: groupIDs[id],
-		}
-		if profile.VLESS != nil {
-			view.Transport = profile.VLESS.Transport
-			view.Security = profile.VLESS.Security
-			view.ServerName = profile.VLESS.ServerName
-			view.CACertificateID = profile.VLESS.CACertificateID
-		}
-		views[id] = view
-	}
-	return views
-}
-
 func (s *Server) domainCertificates() xrayconfig.CertificateSource {
 	if s.stateStore == nil {
 		return nil
@@ -1644,30 +1181,4 @@ func domainInboundIndex(inbounds []configstore.InboundConfig, kind string) int {
 		}
 	}
 	return -1
-}
-
-func domainProfileInUse(cfg configstore.Config, id string) bool {
-	return configstore.LocalProfileInUse(cfg, id)
-}
-
-func validateDomainCredential(value string) (string, error) {
-	if len(value) == 0 || len(value) > 4096 {
-		return "", fmt.Errorf("credential must contain between 1 and 4096 bytes")
-	}
-	credential := strings.TrimSpace(value)
-	if credential == "" || strings.ContainsAny(credential, "\r\n\x00") {
-		return "", fmt.Errorf("credential must contain exactly one non-empty line")
-	}
-	return credential, nil
-}
-
-func splitDomainCSV(expression string) []string {
-	parts := strings.Split(expression, ",")
-	paths := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			paths = append(paths, trimmed)
-		}
-	}
-	return paths
 }

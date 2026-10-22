@@ -22,8 +22,6 @@ import (
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
-	"github.com/FrankoonG/x-tier/internal/route"
-	"github.com/FrankoonG/x-tier/internal/xraycredential"
 )
 
 type domainTestProvider struct {
@@ -1367,58 +1365,6 @@ func TestDomainMutationIdempotencyAndCASConflict(t *testing.T) {
 	}
 }
 
-func TestDomainReadsRedactProfileCredentials(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	cfg := configstore.DefaultConfig()
-	cfg.XrayProfiles["vless"] = configstore.XrayProfile{
-		ID: "vless", Kind: "vless",
-		VLESS: &configstore.VLESSProfile{UUID: "11111111-1111-4111-8111-111111111111", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true},
-	}
-	cfg.XrayProfiles["vless-alias"] = configstore.XrayProfile{
-		ID: "vless-alias", Kind: "vless",
-		VLESS: &configstore.VLESSProfile{UUID: "11111111-1111-4ead-8111-111111111111", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true},
-	}
-	cfg.XrayProfiles["vless-other"] = configstore.XrayProfile{
-		ID: "vless-other", Kind: "vless",
-		VLESS: &configstore.VLESSProfile{UUID: "22222222-2222-4222-8222-222222222222", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true},
-	}
-	cfg.XrayProfiles["socks"] = configstore.XrayProfile{
-		ID: "socks", Kind: "socks", SOCKS: &configstore.SOCKSProfile{Username: "operator", Password: "do-not-return-this"},
-	}
-	if err := configstore.Save(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	server := startTestServer(t, path)
-	status, body := requestDomain(t, server, http.MethodGet, controlapi.DomainXrayProfilesPath, nil)
-	if status != http.StatusOK {
-		t.Fatalf("profiles status=%d body=%s", status, body)
-	}
-	for _, secret := range []string{"11111111-1111-4111-8111-111111111111", "operator", "do-not-return-this", "uuid", "password"} {
-		if bytes.Contains(bytes.ToLower(body), bytes.ToLower([]byte(secret))) {
-			t.Fatalf("profile response exposed %q: %s", secret, body)
-		}
-	}
-	if !bytes.Contains(body, []byte(`"id":"vless"`)) || !bytes.Contains(body, []byte(`"kind":"socks"`)) {
-		t.Fatalf("profile identity was not preserved: %s", body)
-	}
-	var response struct {
-		Profiles map[string]publicXrayProfile `json:"xray_profiles"`
-	}
-	if err := json.Unmarshal(body, &response); err != nil {
-		t.Fatal(err)
-	}
-	primary := response.Profiles["vless"].CredentialGroupID
-	if primary == "" || response.Profiles["vless-alias"].CredentialGroupID != primary {
-		t.Fatalf("equivalent VLESS profiles were not grouped: %+v", response.Profiles)
-	}
-	if response.Profiles["vless-other"].CredentialGroupID == "" || response.Profiles["vless-other"].CredentialGroupID == primary {
-		t.Fatalf("distinct VLESS profiles shared a group: %+v", response.Profiles)
-	}
-	if response.Profiles["socks"].CredentialGroupID != "" {
-		t.Fatalf("non-VLESS profile received credential group: %+v", response.Profiles["socks"])
-	}
-}
-
 func TestDomainProfileInUseIgnoresRemoteObservedChildProfiles(t *testing.T) {
 	cfg := configstore.DefaultConfig()
 	cfg.XrayProfiles["local"] = configstore.XrayProfile{ID: "local", Kind: "historical-reference"}
@@ -1475,209 +1421,6 @@ func TestDomainRejectsUnknownFieldsAndUnsupportedVersion(t *testing.T) {
 	}
 }
 
-func TestDomainProfilePutAcceptsValueWithoutServerPathAccess(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
-	server := startTestServer(t, path)
-	credential := "browser-supplied-secret"
-	request := controlapi.XrayProfilePutRequest{
-		DomainMutationRequest: domainMutationRequest(0, "40000000000000000000000000000000"),
-		ID:                    "socks",
-		Kind:                  "socks",
-		Username:              "operator",
-		Credential:            credential,
-	}
-	status, body := requestDomain(t, server, http.MethodPut, controlapi.DomainXrayProfilesPath, request)
-	if status != http.StatusOK {
-		t.Fatalf("profile put status=%d body=%s", status, body)
-	}
-	if bytes.Contains(body, []byte(credential)) || bytes.Contains(body, []byte(`"password"`)) || bytes.Contains(body, []byte(`"credential"`)) {
-		t.Fatalf("profile mutation exposed credential material: %s", body)
-	}
-	loaded, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.XrayProfiles["socks"].SOCKS == nil || loaded.XrayProfiles["socks"].SOCKS.Username != "operator" || loaded.XrayProfiles["socks"].SOCKS.Password != credential {
-		t.Fatalf("profile was not stored from the typed credential value: %+v", loaded.XrayProfiles["socks"])
-	}
-
-	status, body = requestDomain(t, server, http.MethodPut, controlapi.DomainXrayProfilesPath, map[string]any{
-		"api_version": 1, "revision": 1, "dry_run": false,
-		"request_id": "40000000000000000000000000000001", "id": "bad", "kind": "socks",
-		"username": "operator", "credential_file": filepath.Join(t.TempDir(), "must-not-read"),
-	})
-	if status != http.StatusBadRequest || !bytes.Contains(body, []byte(`"error_code":"domain.request_invalid"`)) {
-		t.Fatalf("server-side credential path status=%d body=%s", status, body)
-	}
-}
-
-func TestDomainProfileValidationNeverEchoesCredential(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
-	server := startTestServer(t, path)
-	credential := "credential-value-that-must-never-echo"
-	request := controlapi.XrayProfilePutRequest{
-		DomainMutationRequest:  domainMutationRequest(0, "41000000000000000000000000000000"),
-		ID:                     "vless",
-		Kind:                   "vless",
-		Credential:             credential,
-		Transport:              "tcp",
-		Security:               "none",
-		AllowInsecurePlaintext: true,
-	}
-	status, body := requestDomain(t, server, http.MethodPut, controlapi.DomainXrayProfilesPath, request)
-	if status != http.StatusUnprocessableEntity || bytes.Contains(body, []byte(credential)) ||
-		!bytes.Contains(body, []byte(`"message":"profile validation failed; credential details were redacted"`)) {
-		t.Fatalf("credential validation status=%d body=%s", status, body)
-	}
-}
-
-func TestDomainPeerCreateRequiresProfileWithoutInvokingCLI(t *testing.T) {
-	for index, direction := range []string{"inbound", "outbound", "bidirectional"} {
-		t.Run(direction, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.json")
-			if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
-				t.Fatal(err)
-			}
-			server := startTestServer(t, path)
-			forbidDomainCLIExecution(server)
-
-			status, body := requestDomain(t, server, http.MethodPost, controlapi.DomainPeersPath, controlapi.PeerCreateRequest{
-				DomainMutationRequest: domainMutationRequest(0, fmt.Sprintf("%032x", 0x420+index)),
-				Name:                  "B",
-				NodeID:                "node-b",
-				Addr:                  "127.0.0.1:24443",
-				Direction:             direction,
-			})
-			if status != http.StatusUnprocessableEntity ||
-				!bytes.Contains(body, []byte(`"error_code":"config.peer_profile_required"`)) {
-				t.Fatalf("profile-less %s peer status=%d body=%s", direction, status, body)
-			}
-			cfg, err := configstore.Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Revision != 0 || len(cfg.Peers) != 0 {
-				t.Fatalf("rejected %s peer changed config: revision=%d peers=%+v", direction, cfg.Revision, cfg.Peers)
-			}
-			assertDomainNeverEnteredCLI(t, server)
-		})
-	}
-}
-
-func TestDomainPeerEnableValidatesRuntimeProfileWithoutInvokingCLI(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	cfg := configstore.DefaultConfig()
-	cfg.Peers = []configstore.PeerConfig{{
-		Name: "C", NodeID: "node-c", Direction: route.DirectionInbound, Enabled: false,
-	}}
-	if err := configstore.Save(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	server := startTestServer(t, path)
-	forbidDomainCLIExecution(server)
-
-	status, body := requestDomain(t, server, http.MethodPatch, controlapi.DomainPeerStatePath, controlapi.PeerStateRequest{
-		DomainMutationRequest: domainMutationRequest(0, "43000000000000000000000000000000"),
-		Name:                  "C",
-		Enabled:               true,
-	})
-	if status != http.StatusUnprocessableEntity ||
-		!bytes.Contains(body, []byte(`"error_code":"config.peer_inbound_profile_incompatible"`)) {
-		t.Fatalf("profile-less peer enable status=%d body=%s", status, body)
-	}
-	stored, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored.Revision != 0 || len(stored.Peers) != 1 || stored.Peers[0].Enabled {
-		t.Fatalf("rejected enable changed config: revision=%d peers=%+v", stored.Revision, stored.Peers)
-	}
-	assertDomainNeverEnteredCLI(t, server)
-}
-
-func TestDomainRepairsQuarantinedPeerWithoutCLIOrRevocationLoss(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	cfg := configstore.DefaultConfig()
-	cfg.XrayProfiles["retired"] = configstore.XrayProfile{
-		ID: "retired", Kind: "vless", VLESS: &configstore.VLESSProfile{
-			UUID: "66ad4540-b58c-4ad2-9926-ea63445a9b57", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-		},
-	}
-	cfg.XrayProfiles["fresh"] = configstore.XrayProfile{
-		ID: "fresh", Kind: "vless", VLESS: &configstore.VLESSProfile{
-			UUID: "16f5cc3e-8186-4751-b6cd-45cc70d4b4fe", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-		},
-	}
-	fingerprint, err := xraycredential.VLESSFingerprint(cfg.XrayProfiles["retired"].VLESS.UUID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Peers = []configstore.PeerConfig{{
-		Name: "B", NodeID: "node-b", Direction: route.DirectionInbound,
-		XrayProfileID: "retired", Enabled: false, DisabledCause: configstore.PeerCredentialQuarantineCause,
-	}}
-	cfg.PeerCredentialQuarantines = []configstore.PeerCredentialQuarantine{{
-		CredentialFingerprint: fingerprint,
-		PeerNodeIDs:           []string{"node-b", "retired-node"},
-		Reason:                configstore.PeerCredentialCollisionReason,
-	}}
-	if err := configstore.Save(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	server := startTestServer(t, path)
-	forbidDomainCLIExecution(server)
-
-	status, body := requestDomain(t, server, http.MethodPatch, controlapi.DomainPeerStatePath, controlapi.PeerStateRequest{
-		DomainMutationRequest: domainMutationRequest(0, "43100000000000000000000000000000"),
-		Name:                  "B",
-		Enabled:               false,
-		Reason:                "maintenance",
-	})
-	if status != http.StatusOK {
-		t.Fatalf("disable quarantined peer status=%d body=%s", status, body)
-	}
-	loaded, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Revision != 1 || !configstore.IsPeerCredentialQuarantined(loaded.Peers[0]) {
-		t.Fatalf("HTTP disable cleared quarantine: revision=%d peer=%+v", loaded.Revision, loaded.Peers[0])
-	}
-
-	profileID := "fresh"
-	status, body = requestDomain(t, server, http.MethodPatch, controlapi.DomainPeersPath, controlapi.PeerUpdateRequest{
-		DomainMutationRequest: domainMutationRequest(1, "43100000000000000000000000000001"),
-		Name:                  "B",
-		Patch:                 controlapi.PeerPatch{XrayProfileID: &profileID},
-	})
-	if status != http.StatusOK {
-		t.Fatalf("profile rotation status=%d body=%s", status, body)
-	}
-	status, body = requestDomain(t, server, http.MethodPatch, controlapi.DomainPeerStatePath, controlapi.PeerStateRequest{
-		DomainMutationRequest: domainMutationRequest(2, "43100000000000000000000000000002"),
-		Name:                  "B",
-		Enabled:               true,
-	})
-	if status != http.StatusOK {
-		t.Fatalf("enable after rotation status=%d body=%s", status, body)
-	}
-	loaded, err = configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Revision != 3 || !loaded.Peers[0].Enabled || loaded.Peers[0].XrayProfileID != "fresh" ||
-		loaded.Peers[0].DisabledCause != "" || len(loaded.PeerCredentialQuarantines) != 1 {
-		t.Fatalf("HTTP repair result = revision:%d peer:%+v quarantines:%+v", loaded.Revision, loaded.Peers[0], loaded.PeerCredentialQuarantines)
-	}
-	assertDomainNeverEnteredCLI(t, server)
-}
-
 func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
@@ -1716,45 +1459,14 @@ func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 	})
 	revision++
 
-	mutate(http.MethodPut, controlapi.DomainXrayProfilesPath, controlapi.XrayProfilePutRequest{
-		DomainMutationRequest:  domainMutationRequest(revision, "50000000000000000000000000000001"),
-		ID:                     "vless",
-		Kind:                   "vless",
-		Credential:             "11111111-1111-4111-8111-111111111111",
-		Transport:              "tcp",
-		Security:               "none",
-		AllowInsecurePlaintext: true,
-	})
-	revision++
-
-	mutate(http.MethodPut, controlapi.DomainXrayProfilesPath, controlapi.XrayProfilePutRequest{
-		DomainMutationRequest: domainMutationRequest(revision, "50000000000000000000000000000002"),
-		ID:                    "socks",
-		Kind:                  "socks",
-		Credential:            "terminal-password",
-		Username:              "terminal",
-	})
-	revision++
-
-	mutate(http.MethodPost, controlapi.DomainPeersPath, controlapi.PeerCreateRequest{
-		DomainMutationRequest: domainMutationRequest(revision, "50000000000000000000000000000003"),
-		Name:                  "B",
-		NodeID:                "peer-b",
-		Addr:                  "127.0.0.1:24443",
-		Direction:             "outbound",
-		XrayProfileID:         "vless",
-	})
-	revision++
-
 	listen := "127.0.0.1:21080"
-	profileID := "socks"
-	exitPeer := "B"
-	mutate(http.MethodPut, controlapi.DomainInboundsPath, controlapi.InboundPutRequest{
+	mutate(http.MethodPost, controlapi.DomainInboundsPath, controlapi.InboundCreateRequest{
 		DomainMutationRequest: domainMutationRequest(revision, "50000000000000000000000000000004"),
-		Kind:                  "socks",
-		Listen:                &listen,
-		XrayProfileID:         &profileID,
-		ExitPeer:              &exitPeer,
+		ID:                    "user-socks",
+		Protocol:              "socks",
+		Purpose:               "user",
+		Listen:                listen,
+		Native:                &controlapi.NativeInboundInput{Settings: json.RawMessage(`{"auth":"password","accounts":[{"user":"u","pass":"terminal-password"}]}`)},
 	})
 	revision++
 
@@ -1762,9 +1474,7 @@ func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 		controlapi.DomainLocalPath,
 		controlapi.DomainIdentityPath,
 		controlapi.DomainSettingsPath,
-		controlapi.DomainPeersPath,
 		controlapi.DomainInboundsPath,
-		controlapi.DomainXrayProfilesPath,
 	} {
 		status, body := requestDomain(t, server, http.MethodGet, read, nil)
 		if status != http.StatusOK || !bytes.Contains(body, []byte(fmt.Sprintf(`"revision":%d`, revision))) {
@@ -1773,56 +1483,13 @@ func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 		assertNoCLIEnvelope(t, body)
 	}
 
-	status, body := requestDomain(t, server, http.MethodPost, controlapi.DomainProfileValidatePath, controlapi.XrayProfileValidateRequest{
-		DomainRequest: controlapi.DomainRequest{APIVersion: controlapi.DomainAPIVersion},
-		ID:            "vless",
-	})
-	if status != http.StatusOK || !bytes.Contains(body, []byte(`"profile":"vless"`)) {
-		t.Fatalf("profile validate status=%d body=%s", status, body)
-	}
-
-	status, body = requestDomain(t, server, http.MethodPost, controlapi.DomainPathCompilePath, controlapi.PathCompileRequest{
-		DomainRequest: controlapi.DomainRequest{APIVersion: controlapi.DomainAPIVersion},
-		Expression:    "peer-b",
-		Strategy:      "selector",
-		EndpointKind:  "egress",
-	})
-	if status != http.StatusOK || !bytes.Contains(body, []byte(`"final_peer":"peer-b"`)) {
-		t.Fatalf("path compile status=%d body=%s", status, body)
-	}
-	assertNoCLIEnvelope(t, body)
-
-	nested := true
-	mutate(http.MethodPatch, controlapi.DomainPeersPath, controlapi.PeerUpdateRequest{
-		DomainMutationRequest: domainMutationRequest(revision, "50000000000000000000000000000005"),
-		Name:                  "B",
-		Patch:                 controlapi.PeerPatch{NestedEnabled: &nested},
-	})
-	revision++
 	mutate(http.MethodPatch, controlapi.DomainInboundStatePath, controlapi.InboundStateRequest{
 		DomainMutationRequest: domainMutationRequest(revision, "50000000000000000000000000000006"),
-		Kind:                  "socks",
+		ID:                    "user-socks",
 		Enabled:               false,
 		Reason:                "maintenance",
 	})
 	revision++
-	mutate(http.MethodPatch, controlapi.DomainPeerStatePath, controlapi.PeerStateRequest{
-		DomainMutationRequest: domainMutationRequest(revision, "50000000000000000000000000000007"),
-		Name:                  "B",
-		Enabled:               false,
-		Reason:                "maintenance",
-	})
-	revision++
-	status, body = requestDomain(t, server, http.MethodPost, controlapi.DomainPathCompilePath, controlapi.PathCompileRequest{
-		DomainRequest: controlapi.DomainRequest{APIVersion: controlapi.DomainAPIVersion},
-		Expression:    "peer-b",
-		Strategy:      "selector",
-		EndpointKind:  "egress",
-	})
-	if status != http.StatusUnprocessableEntity || !bytes.Contains(body, []byte(`"error_code":"path.edge_disabled"`)) ||
-		bytes.Contains(body, []byte(`"error_code":"route.compile_failed"`)) {
-		t.Fatalf("disabled path compile status=%d body=%s", status, body)
-	}
 
 	level := "debug"
 	mutate(http.MethodPatch, controlapi.DomainSettingsPath, controlapi.SettingsUpdateRequest{
@@ -1836,7 +1503,7 @@ func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 	})
 	revision++
 
-	status, body = requestDomain(t, server, http.MethodPost, controlapi.DomainRuntimeReloadPath, controlapi.RuntimeReloadRequest{
+	status, body := requestDomain(t, server, http.MethodPost, controlapi.DomainRuntimeReloadPath, controlapi.RuntimeReloadRequest{
 		DomainMutationRequest: domainMutationRequest(revision, "5000000000000000000000000000000a"),
 	})
 	if status != http.StatusOK || !bytes.Contains(body, []byte(fmt.Sprintf(`"applied_revision":%d`, revision))) ||
@@ -1848,20 +1515,11 @@ func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 		t.Fatalf("reload calls=%d, want 1", provider.reloads.Load())
 	}
 
-	status, body = requestDomain(t, server, http.MethodDelete, controlapi.DomainXrayProfilesPath, controlapi.XrayProfileRemoveRequest{
-		DomainMutationRequest: domainMutationRequest(revision, "5000000000000000000000000000000b"),
-		ID:                    "vless",
-	})
-	if status != http.StatusConflict || !bytes.Contains(body, []byte(`"error_code":"config.in_use"`)) {
-		t.Fatalf("in-use profile removal status=%d body=%s", status, body)
-	}
-
 	loaded, err := configstore.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if loaded.Revision != revision || loaded.Node.DisplayName != "A-renamed" || loaded.System.LogLevel != "debug" ||
-		len(loaded.Peers) != 1 || loaded.Peers[0].Enabled || !loaded.Peers[0].NestedEnabled ||
 		len(loaded.NodeInbound) != 1 || loaded.NodeInbound[0].Enabled {
 		t.Fatalf("unexpected final domain state: %+v", loaded)
 	}

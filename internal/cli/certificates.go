@@ -3,7 +3,6 @@ package cli
 import (
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/statestore"
-	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
 // Real publication validates under ConfigLock. A dry run verifies the same
@@ -32,23 +31,4 @@ func validateDraftCertificates(g globals, cfg configstore.Config) error {
 	}
 	defer store.Close()
 	return configstore.ValidateCertificateReferences(cfg, store)
-}
-
-func compileCLIProfile(g globals, profile configstore.XrayProfile) error {
-	if g.stateStore != nil {
-		return xrayconfig.CompileProfileWithCertificates(profile, g.stateStore)
-	}
-	if profile.VLESS == nil || profile.VLESS.CACertificateID == "" {
-		return xrayconfig.CompileProfile(profile)
-	}
-	path, err := configstore.CanonicalPath(g.configPath)
-	if err != nil {
-		return err
-	}
-	store, err := statestore.Open(path)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	return xrayconfig.CompileProfileWithCertificates(profile, store)
 }

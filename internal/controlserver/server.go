@@ -211,14 +211,8 @@ func start(ctx context.Context, addr, configPath, ownershipKey string, store *st
 			if runtime, ok := statusProvider.(cli.FlowRuntime); ok {
 				ctx = cli.WithFlowRuntime(ctx, runtime)
 			}
-			if runtime, ok := statusProvider.(cli.ForwardRuntime); ok {
-				ctx = cli.WithForwardRuntime(ctx, runtime)
-			}
 			if runtime, ok := statusProvider.(cli.VPNRuntime); ok {
 				ctx = cli.WithVPNRuntime(ctx, runtime)
-			}
-			if runtime, ok := statusProvider.(cli.NodeSecurityRuntime); ok {
-				ctx = cli.WithNodeSecurityRuntime(ctx, runtime)
 			}
 			if runtime, ok := statusProvider.(cli.ConnectivityRuntime); ok {
 				ctx = cli.WithConnectivityRuntime(ctx, runtime)
