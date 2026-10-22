@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -16,43 +17,52 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
-const Version = 1
-const Suite = "ed25519-sha256-xtier-json-v1"
-const Purpose = "addressbook-record"
-const signatureDomain = "xtier/addressbook/signed-envelope/v1"
-const streamDomain = "xtier/addressbook/stream-id/v1"
+// Version 2 is the realm directory envelope (12 §3.1): RealmID and RealmEpoch
+// name the home realm and its epoch, the signer is the node identity, and a
+// MAC under directory_key(home, epoch) binds the record to the realm key.
+const Version = 2
+const Suite = "ed25519-hmac-sha256-xtier-json-v2"
+const Purpose = "realm-directory-record"
+const signatureDomain = "xtier/realm-directory/signed-envelope/v2"
+const macDomain = "xtier/realm-directory/record-mac/v2"
+const streamDomain = "xtier/realm-directory/stream-id/v2"
 
+// MACSize is the byte length of the record MAC (HMAC-SHA256).
+const MACSize = sha256.Size
+
+// Kind is one of the six directory record kinds of 12 §2.1. Key-class
+// records of 11 (rotation chain, key hand-over, release) never enter the
+// engine.
 type Kind string
 
 const (
-	NodeProfile                     Kind = "node_profile"
-	NodeKeySet                      Kind = "node_key_set"
-	NodePresence                    Kind = "node_presence"
-	BookPolicy                      Kind = "book_policy"
-	BookCheckpoint                  Kind = "book_checkpoint"
-	CapabilityGrant                 Kind = "capability_grant"
-	MembershipGrant                 Kind = "membership_grant"
-	Revocation                      Kind = "revocation"
-	RelayOffer                      Kind = "relay_offer"
-	ForwardOffer                    Kind = "forward_offer"
-	EgressOffer                     Kind = "egress_offer"
-	InboundAdvertisement            Kind = "inbound_advertisement"
-	NetworkAttachmentAdvertisement  Kind = "network_attachment_advertisement"
-	EndpointCandidateSet            Kind = "endpoint_candidate_set"
-	ConnectivityHelperAdvertisement Kind = "connectivity_helper_advertisement"
-	EndpointAttestation             Kind = "endpoint_attestation"
+	// MemberProfile is a node's card in its realm; one per node per tree.
+	MemberProfile Kind = "member_profile"
+	// MemberPresence is a node's liveness heartbeat.
+	MemberPresence Kind = "member_presence"
+	// InboundLocator describes one node or both inbound; the resource is the
+	// inbound ID.
+	InboundLocator Kind = "inbound_locator"
+	// RealmInfo carries a realm's display name; one stream per writer.
+	RealmInfo Kind = "realm_info"
+	// ChildLink is the parent link and last-layer mark, stored in the child
+	// realm; one stream per writer.
+	ChildLink Kind = "child_link"
+	// ForwardGrant is an ancestor's wrapped forward grant, stored in the
+	// grantee realm; the resource is the ancestor realm ID.
+	ForwardGrant Kind = "forward_grant"
 )
 
-func ownerSnapshotKind(kind Kind) bool {
-	return kind == NodeProfile || kind == NodePresence || kind == InboundAdvertisement
+// Kinds lists every record kind the engine accepts.
+func Kinds() []Kind {
+	return []Kind{MemberProfile, MemberPresence, InboundLocator, RealmInfo, ChildLink, ForwardGrant}
 }
 
 func kindShape(kind Kind) (singleton, known bool) {
 	switch kind {
-	case NodeProfile, NodeKeySet, NodePresence, BookPolicy, BookCheckpoint:
+	case MemberProfile, MemberPresence, RealmInfo, ChildLink:
 		return true, true
-	case Revocation, CapabilityGrant, MembershipGrant, RelayOffer, ForwardOffer, EgressOffer, InboundAdvertisement, NetworkAttachmentAdvertisement,
-		EndpointCandidateSet, ConnectivityHelperAdvertisement, EndpointAttestation:
+	case InboundLocator, ForwardGrant:
 		return false, true
 	default:
 		return false, false
@@ -66,15 +76,14 @@ type Header struct {
 	Version uint32 `json:"version"`
 	Suite   string `json:"suite"`
 	Purpose string `json:"purpose"`
-	// RealmID is the record's home realm. The syntax check still expects the
-	// old digest form; the realm directory rework (WP2.3) replaces it with
-	// realm ID syntax and the epoch-bound MAC.
-	RealmID      realm.RealmID `json:"realm_id"`
-	Kind         Kind          `json:"kind"`
-	LogicalOwner string        `json:"logical_owner"`
-	SignerNodeID string        `json:"signer_node_id"`
-	SignerKeyID  string        `json:"signer_key_id"`
-	// RealmEpoch is the home realm's epoch when the record was written.
+	// RealmID is the record's home realm.
+	RealmID realm.RealmID `json:"realm_id"`
+	Kind    Kind          `json:"kind"`
+	// LogicalOwner names the stream's single writer and equals SignerNodeID.
+	LogicalOwner string `json:"logical_owner"`
+	SignerNodeID string `json:"signer_node_id"`
+	// RealmEpoch is the home realm's epoch when the record was written; the
+	// MAC is computed with that epoch's directory key.
 	RealmEpoch     realm.Epoch `json:"realm_epoch"`
 	StreamID       Digest      `json:"stream_id"`
 	Sequence       uint64      `json:"per_epoch_sequence"`
@@ -83,61 +92,79 @@ type Header struct {
 	ValidUntil     uint64      `json:"valid_until"`
 }
 
+// envelope is the wire form. The MAC covers the header and payload; the
+// signature covers the header, payload and MAC, so a holder of a newer key
+// cannot move an author's record to another epoch.
 type envelope struct {
 	Header
 	Payload   json.RawMessage `json:"canonical_payload"`
+	MAC       string          `json:"mac"`
 	Signature string          `json:"signature"`
 }
-type unsignedEnvelope struct {
+type boundEnvelope struct {
+	Header
+	Payload json.RawMessage `json:"canonical_payload"`
+	MAC     string          `json:"mac"`
+}
+type unboundEnvelope struct {
 	Header
 	Payload json.RawMessage `json:"canonical_payload"`
 }
 
-// SigningScope must be granted by an accepted policy/keyset view, not filled
-// from an untrusted record as an "allow all" shortcut.
-type SigningScope struct {
-	RealmID                                             realm.RealmID
-	Kind                                                Kind
-	LogicalOwner, ResourceID, SignerNodeID, SignerKeyID string
-	RealmEpoch                                          realm.Epoch
-	Purpose                                             string
+// MACKey is directory_key(R,e) of 11 §4.2: the HMAC-SHA256 key binding
+// records to one realm epoch. realmkey.DirectoryKey implements it; the engine
+// never sees raw key bytes.
+type MACKey interface {
+	Realm() realm.RealmID
+	Epoch() realm.Epoch
+	MAC(message []byte) ([]byte, error)
+	Verify(message, mac []byte) bool
 }
+
+// SigningScope is the writer scope parsed from an envelope.
+type SigningScope struct {
+	RealmID                                realm.RealmID
+	Kind                                   Kind
+	LogicalOwner, ResourceID, SignerNodeID string
+	RealmEpoch                             realm.Epoch
+	Purpose                                string
+}
+
+// AuthorizationRequest describes one decoded, not yet verified record. The
+// payload is canonical JSON but its schema is unchecked: an authorizer must
+// decode it strictly before relying on any field.
 type AuthorizationRequest struct {
 	Scope     SigningScope
 	Header    Header
+	Payload   json.RawMessage
 	Tombstone bool
 }
+
+// AuthorizedKey is the authorizer's verdict for one record.
+//
+// PublicKey must fingerprint the signer's NodeID; the engine checks this for
+// every kind. Exactly one of Binding and SourceAttested must be set:
+//
+//   - Binding is the home realm's directory key at its current epoch, held
+//     by this node. The record's MAC must verify under it (12 §3.2 rule 2).
+//   - SourceAttested accepts the record on its signature alone because it
+//     arrived from a peer holding this node's realm key (12 §3.2 rule 3).
+//     It is never valid for a realm whose key this node holds.
 type AuthorizedKey struct {
-	Scope                SigningScope
-	PublicKey            ed25519.PublicKey
-	NotBefore, ExpiresAt uint64
-	MaxSequenceAdvance   uint64
-	AllowTombstone       bool
-	AcceptedSnapshot     *HeadAuthorization
-	// AllowOwnerSnapshots applies only to complete NodeProfile/NodePresence
-	// and resource-scoped InboundAdvertisement owner records.
-	// values from a currently authorized owner key. It permits bounded missing
-	// revisions, not a checkpoint, key transition, or governance authorization.
-	AllowOwnerSnapshots bool
+	Scope              SigningScope
+	PublicKey          ed25519.PublicKey
+	MaxSequenceAdvance uint64
+	AllowTombstone     bool
+	Binding            MACKey
+	SourceAttested     bool
 }
 
-const OwnerSnapshotMaxAdvance uint64 = 1 << 20
-
-// HeadAuthorization is supplied only after the caller verifies a current
-// checkpoint/control-map closure for this exact stream head. It permits a
-// late join or bounded history compaction without an append-only history.
-// Scope and current key epoch remain bound by AuthorizedKey.Scope. It must
-// never be populated from the record merely because its signature is valid.
-type HeadAuthorization struct {
-	RealmEpoch realm.Epoch
-	Sequence   uint64
-	Digest     Digest
-}
-
-// Authorizer is the trusted integration boundary. The caller must validate
-// membership, key purpose, accepted current epoch/transition, revocations and
-// scope first. It must hold a consistent authorization view for the enclosing
-// storage transaction. This package cannot turn a signature into membership.
+// Authorizer is the trusted integration boundary. It decides who may write
+// the record and how it is bound; it must hold a consistent view for the
+// enclosing transaction. Returning an error wrapping ErrBinding reports a
+// record bound to the wrong epoch, ErrSchema a payload it could not parse
+// and ErrLimit a record over a caller limit; any other error is reported as
+// ErrAuthority.
 type Authorizer interface {
 	Authorize(context.Context, AuthorizationRequest) (AuthorizedKey, error)
 }
@@ -150,9 +177,8 @@ func (f AuthorizerFunc) Authorize(ctx context.Context, request AuthorizationRequ
 	return f(ctx, request)
 }
 
-// PayloadValidator must reject unknown/invalid business fields for this kind.
-// No permissive production validator is provided; NodeKeySet/governance and
-// advertisement payload schemas are deliberately not invented by this layer.
+// PayloadValidator must reject unknown or invalid business fields for the
+// kind. No permissive validator is provided.
 type PayloadValidator interface {
 	ValidatePayload(context.Context, SigningScope, json.RawMessage, bool) error
 }
@@ -176,15 +202,13 @@ func (s SignedRecord) Digest() Digest { return s.digest }
 func (s SignedRecord) Header() Header { return s.header }
 
 type verifiedRecord struct {
-	envelope         envelope
-	wire             []byte
-	digest           Digest
-	publicKey        ed25519.PublicKey
-	scope            SigningScope
-	tombstone        bool
-	maxAdvance       uint64
-	acceptedSnapshot bool
-	ownerSnapshot    bool
+	envelope   envelope
+	wire       []byte
+	digest     Digest
+	publicKey  ed25519.PublicKey
+	scope      SigningScope
+	tombstone  bool
+	maxAdvance uint64
 }
 
 func validDigest(value string) bool {
@@ -207,16 +231,20 @@ func validToken(value string) bool {
 	return true
 }
 
-func StreamID(book realm.RealmID, kind Kind, owner, resource string) (Digest, error) {
-	if kind == Revocation && resource != "governance" && resource != "sponsor" {
-		return "", ErrSchema
-	}
+// ValidResourceID reports whether value can name a resource stream.
+func ValidResourceID(value string) bool { return validToken(value) }
+
+// StreamID commits to (home realm, kind, writer, resource). Singleton kinds
+// take an empty resource.
+func StreamID(home realm.RealmID, kind Kind, owner, resource string) (Digest, error) {
 	singleton, known := kindShape(kind)
-	if !known || !validDigest(string(book)) || !validToken(owner) ||
-		(singleton && resource != "") || (!singleton && !validToken(resource)) {
+	if !known || !ValidRealmID(home) || (singleton && resource != "") || (!singleton && !validToken(resource)) {
 		return "", ErrSchema
 	}
-	parts := []string{string(book), string(kind), owner, "singleton"}
+	if _, err := identity.ParseNodeID(owner); err != nil {
+		return "", ErrSchema
+	}
+	parts := []string{string(home), string(kind), owner, "singleton"}
 	if !singleton {
 		parts[3] = "resource"
 		parts = append(parts, resource)
@@ -232,56 +260,79 @@ func StreamID(book realm.RealmID, kind Kind, owner, resource string) (Digest, er
 	return Digest(hex.EncodeToString(hash.Sum(nil))), nil
 }
 
-func canonicalUnsigned(e envelope, limits Limits) ([]byte, error) {
-	raw, err := json.Marshal(unsignedEnvelope{Header: e.Header, Payload: e.Payload})
+func canonicalOf(value any, limits Limits) ([]byte, error) {
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, ErrEncoding
 	}
 	return canonicalJSON(raw, limits.MaxEnvelopeBytes, false)
 }
-func signingFrame(canonical []byte) []byte {
-	frame := append([]byte(signatureDomain+"\x00"), canonical...)
-	return frame
+func macFrame(e envelope, limits Limits) ([]byte, error) {
+	body, err := canonicalOf(unboundEnvelope{Header: e.Header, Payload: e.Payload}, limits)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(macDomain+"\x00"), body...), nil
 }
-func digestUnsigned(body []byte) Digest {
+func signedBody(e envelope, limits Limits) ([]byte, error) {
+	return canonicalOf(boundEnvelope{Header: e.Header, Payload: e.Payload, MAC: e.MAC}, limits)
+}
+func signingFrame(canonical []byte) []byte {
+	return append([]byte(signatureDomain+"\x00"), canonical...)
+}
+func digestOf(body []byte) Digest {
 	digest := sha256.Sum256(signingFrame(body))
 	return Digest(hex.EncodeToString(digest[:]))
 }
 
-// Sign creates a canonical record with a fixed-purpose Ed25519 RecordSigner. It
-// does not authorize the key, apply the record, or access any local seed.
-func Sign(header Header, payload json.RawMessage, signer RecordSigner, limits Limits) (SignedRecord, error) {
+func bindingMatches(binding MACKey, h Header) bool {
+	return binding != nil && binding.Realm() == h.RealmID && binding.Epoch() == h.RealmEpoch
+}
+
+// Sign creates a canonical record: it binds header and payload with the home
+// realm's directory key, then signs header, payload and MAC with the node
+// identity. The signer must be the header's SignerNodeID and the binding key
+// must be for the header's realm and epoch. Sign does not authorize, apply or
+// persist the record.
+func Sign(header Header, payload json.RawMessage, signer RecordSigner, binding MACKey, limits Limits) (SignedRecord, error) {
 	if !limits.valid() || signer == nil {
 		return SignedRecord{}, ErrSchema
 	}
 	key := signer.PublicKey()
-	if len(key) != ed25519.PublicKeySize {
+	if len(key) != ed25519.PublicKeySize || !identity.NodeID(header.SignerNodeID).MatchesPublicKey(key) {
 		return SignedRecord{}, ErrSignature
+	}
+	if !bindingMatches(binding, header) {
+		return SignedRecord{}, ErrBinding
 	}
 	e := envelope{Header: header, Payload: append(json.RawMessage(nil), payload...)}
 	if _, _, err := validateEnvelope(e, limits); err != nil {
 		return SignedRecord{}, err
 	}
-	body, err := canonicalUnsigned(e, limits)
+	frame, err := macFrame(e, limits)
 	if err != nil {
 		return SignedRecord{}, err
 	}
-	frame := signingFrame(body)
-	signature, err := signer.SignRecord(frame)
-	framed, frameErr := identity.AddressBookRecordSigningPayload(frame)
+	mac, err := binding.MAC(frame)
+	if err != nil || len(mac) != MACSize {
+		return SignedRecord{}, ErrBinding
+	}
+	e.MAC = base64.RawURLEncoding.EncodeToString(mac)
+	body, err := signedBody(e, limits)
+	if err != nil {
+		return SignedRecord{}, err
+	}
+	signature, err := signer.SignRecord(signingFrame(body))
+	framed, frameErr := identity.AddressBookRecordSigningPayload(signingFrame(body))
 	if err != nil || frameErr != nil || !ed25519.Verify(key, framed, signature) {
 		return SignedRecord{}, ErrSignature
 	}
 	e.Signature = base64.RawURLEncoding.EncodeToString(signature)
-	raw, err := json.Marshal(e)
-	if err != nil {
-		return SignedRecord{}, ErrEncoding
-	}
-	wire, err := canonicalJSON(raw, limits.MaxEnvelopeBytes, false)
+	wire, err := canonicalOf(e, limits)
 	if err != nil {
 		return SignedRecord{}, err
 	}
-	return SignedRecord{wire: wire, digest: digestUnsigned(body), header: header}, nil
+	return SignedRecord{wire: wire, digest: digestOf(body), header: header}, nil
 }
 
 func decodeEnvelope(wire []byte, limits Limits) (envelope, SigningScope, bool, error) {
@@ -302,12 +353,12 @@ func decodeEnvelope(wire []byte, limits Limits) (envelope, SigningScope, bool, e
 	}
 	// Disallow typed-decoder normalizations such as null -> empty string on
 	// previous_digest. Every required field has exactly one representation.
-	roundTrip, err := json.Marshal(e)
-	if err != nil {
+	roundTrip, err := canonicalOf(e, limits)
+	if err != nil || !bytes.Equal(roundTrip, canonical) {
 		return envelope{}, SigningScope{}, false, ErrSchema
 	}
-	roundTrip, err = canonicalJSON(roundTrip, limits.MaxEnvelopeBytes, false)
-	if err != nil || !bytes.Equal(roundTrip, canonical) {
+	mac, err := base64.RawURLEncoding.DecodeString(e.MAC)
+	if err != nil || len(mac) != MACSize || base64.RawURLEncoding.EncodeToString(mac) != e.MAC {
 		return envelope{}, SigningScope{}, false, ErrSchema
 	}
 	scope, tombstone, err := validateEnvelope(e, limits)
@@ -318,21 +369,14 @@ func validateEnvelope(e envelope, limits Limits) (SigningScope, bool, error) {
 	h := e.Header
 	singleton, known := kindShape(h.Kind)
 	if h.Version != Version || h.Suite != Suite || h.Purpose != Purpose || !known ||
-		!validDigest(string(h.RealmID)) || !validToken(h.LogicalOwner) || !validToken(h.SignerKeyID) ||
-		h.RealmEpoch == 0 || h.Sequence == 0 || !validDigest(string(h.StreamID)) ||
+		!ValidRealmID(h.RealmID) || h.LogicalOwner != h.SignerNodeID ||
+		h.RealmEpoch < realm.FirstEpoch || h.Sequence == 0 || !validDigest(string(h.StreamID)) ||
 		(h.PreviousDigest != "" && !validDigest(string(h.PreviousDigest))) ||
 		h.IssuedAt == 0 || h.ValidUntil <= h.IssuedAt || h.ValidUntil > 253402300799 ||
 		h.ValidUntil-h.IssuedAt > uint64(limits.MaxRecordLifetime/time.Second) {
 		return SigningScope{}, false, ErrSchema
 	}
 	if _, err := identity.ParseNodeID(h.SignerNodeID); err != nil {
-		return SigningScope{}, false, ErrSchema
-	}
-	if h.Kind == BookPolicy || h.Kind == BookCheckpoint {
-		if h.LogicalOwner != string(h.RealmID) {
-			return SigningScope{}, false, ErrSchema
-		}
-	} else if _, err := identity.ParseNodeID(h.LogicalOwner); err != nil || h.LogicalOwner != h.SignerNodeID {
 		return SigningScope{}, false, ErrSchema
 	}
 	if _, err := canonicalJSON(e.Payload, limits.MaxPayloadBytes, true); err != nil {
@@ -365,7 +409,7 @@ func validateEnvelope(e envelope, limits Limits) (SigningScope, bool, error) {
 		}
 	}
 	scope := SigningScope{RealmID: h.RealmID, Kind: h.Kind, LogicalOwner: h.LogicalOwner, ResourceID: resource,
-		SignerNodeID: h.SignerNodeID, SignerKeyID: h.SignerKeyID, RealmEpoch: h.RealmEpoch, Purpose: h.Purpose}
+		SignerNodeID: h.SignerNodeID, RealmEpoch: h.RealmEpoch, Purpose: h.Purpose}
 	// The stream commitment is checked after signature verification at ingest.
 	return scope, tombstone, nil
 }
@@ -378,7 +422,7 @@ func verifySignature(e envelope, key ed25519.PublicKey, limits Limits) (Digest, 
 	if err != nil || len(signature) != ed25519.SignatureSize || base64.RawURLEncoding.EncodeToString(signature) != e.Signature {
 		return "", ErrSignature
 	}
-	body, err := canonicalUnsigned(e, limits)
+	body, err := signedBody(e, limits)
 	if err != nil {
 		return "", err
 	}
@@ -386,7 +430,22 @@ func verifySignature(e envelope, key ed25519.PublicKey, limits Limits) (Digest, 
 	if err != nil || !ed25519.Verify(key, framed, signature) {
 		return "", ErrSignature
 	}
-	return digestUnsigned(body), nil
+	return digestOf(body), nil
+}
+
+func verifyBinding(e envelope, binding MACKey, limits Limits) error {
+	if !bindingMatches(binding, e.Header) {
+		return ErrBinding
+	}
+	mac, err := base64.RawURLEncoding.DecodeString(e.MAC)
+	if err != nil || len(mac) != MACSize {
+		return ErrBinding
+	}
+	frame, err := macFrame(e, limits)
+	if err != nil || !binding.Verify(frame, mac) {
+		return ErrBinding
+	}
+	return nil
 }
 
 func verify(ctx context.Context, wire []byte, authorizer Authorizer, validator PayloadValidator, now time.Time, limits Limits) (verifiedRecord, error) {
@@ -396,35 +455,42 @@ func verify(ctx context.Context, wire []byte, authorizer Authorizer, validator P
 	if err := ctx.Err(); err != nil {
 		return verifiedRecord{}, err
 	}
+	if now.Unix() <= 0 {
+		return verifiedRecord{}, ErrLifetime
+	}
 	e, scope, tombstone, err := decodeEnvelope(wire, limits)
 	if err != nil {
 		return verifiedRecord{}, err
 	}
-	key, err := authorizer.Authorize(ctx, AuthorizationRequest{Scope: scope, Header: e.Header, Tombstone: tombstone})
-	if err != nil || key.Scope != scope || key.NotBefore == 0 || key.ExpiresAt <= key.NotBefore ||
-		key.MaxSequenceAdvance == 0 || (tombstone && !key.AllowTombstone) || now.Unix() < 0 ||
-		uint64(now.Unix()) < key.NotBefore || uint64(now.Unix()) >= key.ExpiresAt ||
-		e.IssuedAt < key.NotBefore || e.ValidUntil > key.ExpiresAt {
+	key, err := authorizer.Authorize(ctx, AuthorizationRequest{Scope: scope, Header: e.Header,
+		Payload: append(json.RawMessage(nil), e.Payload...), Tombstone: tombstone})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrBinding):
+			return verifiedRecord{}, ErrBinding
+		case errors.Is(err, ErrSchema):
+			return verifiedRecord{}, ErrSchema
+		case errors.Is(err, ErrLimit):
+			return verifiedRecord{}, ErrLimit
+		}
+		return verifiedRecord{}, ErrAuthority
+	}
+	if key.Scope != scope || key.MaxSequenceAdvance == 0 || (tombstone && !key.AllowTombstone) ||
+		(key.Binding == nil) == !key.SourceAttested {
 		return verifiedRecord{}, ErrAuthority
 	}
 	public := append(ed25519.PublicKey(nil), key.PublicKey...)
-	if key.AllowOwnerSnapshots && (!ownerSnapshotKind(e.Kind) || scope.LogicalOwner != scope.SignerNodeID) {
-		return verifiedRecord{}, ErrAuthority
-	}
-	if e.Kind == NodeKeySet && !identity.NodeID(e.SignerNodeID).MatchesPublicKey(public) {
+	if !identity.NodeID(e.SignerNodeID).MatchesPublicKey(public) {
 		return verifiedRecord{}, ErrAuthority
 	}
 	digest, err := verifySignature(e, public, limits)
 	if err != nil {
 		return verifiedRecord{}, err
 	}
-	acceptedSnapshot := false
-	if key.AcceptedSnapshot != nil {
-		accepted := *key.AcceptedSnapshot
-		if accepted.RealmEpoch != e.RealmEpoch || accepted.Sequence != e.Sequence || accepted.Digest != digest {
-			return verifiedRecord{}, ErrAuthority
+	if key.Binding != nil {
+		if err := verifyBinding(e, key.Binding, limits); err != nil {
+			return verifiedRecord{}, err
 		}
-		acceptedSnapshot = true
 	}
 	expected, err := StreamID(scope.RealmID, scope.Kind, scope.LogicalOwner, scope.ResourceID)
 	if err != nil || expected != e.StreamID {
@@ -436,10 +502,6 @@ func verify(ctx context.Context, wire []byte, authorizer Authorizer, validator P
 	if err := ctx.Err(); err != nil {
 		return verifiedRecord{}, err
 	}
-	advance := min(limits.MaxSequenceAdvance, key.MaxSequenceAdvance)
-	if key.AllowOwnerSnapshots {
-		advance = min(advance, OwnerSnapshotMaxAdvance)
-	}
 	return verifiedRecord{envelope: e, wire: append([]byte(nil), wire...), digest: digest, publicKey: public, scope: scope, tombstone: tombstone,
-		maxAdvance: advance, acceptedSnapshot: acceptedSnapshot, ownerSnapshot: key.AllowOwnerSnapshots}, nil
+		maxAdvance: min(limits.MaxSequenceAdvance, key.MaxSequenceAdvance)}, nil
 }

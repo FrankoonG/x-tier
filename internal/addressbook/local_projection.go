@@ -1,15 +1,13 @@
 package addressbook
 
-import "bytes"
-
-// ProjectLocalStreams copies already accepted in-process records and their fork
-// evidence into another local state of the same book. It never verifies or
-// accepts received bytes, changes a record lease, or grants current authority.
-// Integrations use it only to reorganize their own separately fenced snapshots.
-// Existing destination streams must match exactly; projection cannot overwrite
-// a watermark, clear quarantine, or choose between conflicting histories.
+// ProjectLocalStreams copies already accepted in-process heads into another
+// local state of the same realm. It never verifies or accepts received bytes,
+// changes a record lease or grants current authority. Integrations use it
+// only to reorganize their own snapshots. A destination stream that already
+// exists must hold the identical head; projection never chooses between
+// conflicting heads or moves a watermark.
 func ProjectLocalStreams(destination, source State, streams []Digest, limits Limits) (State, error) {
-	if !limits.valid() || destination.book != source.book || source.records == nil || destination.records == nil {
+	if !limits.valid() || destination.realm != source.realm || source.records == nil || destination.records == nil {
 		return State{}, ErrSnapshot
 	}
 	next := destination.clone()
@@ -25,19 +23,8 @@ func ProjectLocalStreams(destination, source State, streams []Digest, limits Lim
 			return State{}, ErrSnapshot
 		}
 		if existing, ok := next.records[stream]; ok {
-			if existing.head.digest != record.head.digest || existing.head.envelope.Header != record.head.envelope.Header {
-				return State{}, ErrPredecessor
-			}
-			if existing.hasFork() {
-				a, b, _ := destination.ForkEvidence(stream)
-				c, d, ok := source.ForkEvidence(stream)
-				if !ok || !bytes.Equal(a, c) || !bytes.Equal(b, d) {
-					return State{}, ErrQuarantined
-				}
-			}
-			if !existing.hasFork() && record.hasFork() {
-				next.records[stream] = record
-				changed = true
+			if existing.digest != record.digest || existing.envelope.Header != record.envelope.Header {
+				return State{}, ErrStale
 			}
 			continue
 		}
@@ -52,8 +39,8 @@ func ProjectLocalStreams(destination, source State, streams []Digest, limits Lim
 		return State{}, ErrLimit
 	}
 	next.revision = base + 1
-	if _, err := EncodeSnapshot(next, limits); err != nil {
-		return State{}, err
+	if snapshotBound(next) > limits.MaxSnapshotBytes || len(next.records) > limits.MaxStreams {
+		return State{}, ErrLimit
 	}
 	return next, nil
 }

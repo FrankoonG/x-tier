@@ -1,50 +1,19 @@
 package addressbook
 
 import (
-	"crypto"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base32"
 	"strings"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
 )
 
-// RecordSigner can sign only address-book record messages. Root signing uses
-// the existing Identity API; operational signing accepts a standard protected
-// crypto.Signer. Neither adapter exports private material.
+// RecordSigner signs directory records with a node identity. Every record is
+// signed by the identity whose NodeID is the record's signer (12 §3.1); there
+// is no operational key. The adapter exports no private material.
 type RecordSigner interface {
 	PublicKey() ed25519.PublicKey
 	SignRecord(message []byte) ([]byte, error)
-}
-
-type operationalRecordSigner struct{ signer crypto.Signer }
-
-func (*operationalRecordSigner) String() string   { return "[REDACTED addressbook operational signer]" }
-func (*operationalRecordSigner) GoString() string { return "[REDACTED addressbook operational signer]" }
-
-func NewOperationalSigner(signer crypto.Signer) (RecordSigner, error) {
-	if signer == nil {
-		return nil, ErrSignature
-	}
-	if key, ok := signer.(ed25519.PrivateKey); ok && len(key) != ed25519.PrivateKeySize {
-		return nil, ErrSignature
-	}
-	key, ok := signer.Public().(ed25519.PublicKey)
-	if !ok || len(key) != ed25519.PublicKeySize {
-		return nil, ErrSignature
-	}
-	return &operationalRecordSigner{signer: signer}, nil
-}
-func (s *operationalRecordSigner) PublicKey() ed25519.PublicKey {
-	return append(ed25519.PublicKey(nil), s.signer.Public().(ed25519.PublicKey)...)
-}
-func (s *operationalRecordSigner) SignRecord(message []byte) ([]byte, error) {
-	framed, err := identity.AddressBookRecordSigningPayload(message)
-	if err != nil {
-		return nil, ErrSignature
-	}
-	return s.signer.Sign(rand.Reader, framed, crypto.Hash(0))
 }
 
 type identityRecordSigner struct {

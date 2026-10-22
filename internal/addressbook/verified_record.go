@@ -8,11 +8,11 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
-// VerifiedRecord attests one canonical signature, the caller's trusted writer
-// scope and the record's lease at verification time. It is not acceptance of a
-// sequence/epoch, a checkpoint's completeness, membership, or authorization_ready.
-// It cannot clear local quarantine or replace Apply and its durable watermark.
-// Bytes is the original signed artifact; a recipient must verify it again.
+// VerifiedRecord attests one canonical signature, its binding (MAC or vouched
+// source), the caller's writer scope and the record's lease at verification
+// time. It is not acceptance of a stream position or membership, and it
+// cannot replace Apply and its watermark. Bytes is the original signed
+// artifact; a recipient must verify it again.
 type VerifiedRecord struct {
 	record      verifiedRecord
 	initialized bool
@@ -55,15 +55,12 @@ func (VerifiedRecord) MarshalJSON() ([]byte, error) { return nil, ErrAuthority }
 func (*VerifiedRecord) UnmarshalJSON([]byte) error  { return ErrAuthority }
 
 // VerifyRecord verifies a record independently of local version acceptance.
-// Authorizer and PayloadValidator have the same mandatory trust/semantic
-// contract as Apply. In particular, the authorizer must select a previously
-// trusted writer/key generation, not trust an incoming high epoch or digest.
-// This function never invents AcceptedSnapshot, touches a State, compares a
-// local watermark, accepts a fork, persists data, or confers membership.
-// A first-join verifier can inspect a fresh high-sequence signed checkpoint,
-// then separately verify its complete governance proof and exact-head anchor.
-func VerifyRecord(ctx context.Context, expectedBook realm.RealmID, wire []byte, authorizer Authorizer, validator PayloadValidator, now time.Time, limits Limits) (VerifiedRecord, error) {
-	if !validDigest(string(expectedBook)) {
+// Authorizer and PayloadValidator have the same mandatory contract as Apply:
+// the authorizer binds the record to a key epoch this node already accepted,
+// never to an epoch the record claims. This function never touches a State,
+// compares a watermark, persists data or confers membership.
+func VerifyRecord(ctx context.Context, expectedRealm realm.RealmID, wire []byte, authorizer Authorizer, validator PayloadValidator, now time.Time, limits Limits) (VerifiedRecord, error) {
+	if !ValidRealmID(expectedRealm) {
 		return VerifiedRecord{}, ErrAuthority
 	}
 	record, err := verify(ctx, wire, authorizer, validator, now, limits)
@@ -71,7 +68,7 @@ func VerifyRecord(ctx context.Context, expectedBook realm.RealmID, wire []byte, 
 		return VerifiedRecord{}, err
 	}
 	h := record.envelope.Header
-	if h.RealmID != expectedBook {
+	if h.RealmID != expectedRealm {
 		return VerifiedRecord{}, ErrAuthority
 	}
 	stamp := now.Unix()
