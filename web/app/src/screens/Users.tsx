@@ -278,7 +278,7 @@ export function Users() {
   );
 
   const accountTable = (
-    <DataTable data={visible} columns={columns} rowKey={(user) => user.id} {...accountPrefs} stackBelow={720} toolbar={toolbar}
+    <DataTable key="accounts" data={visible} columns={columns} rowKey={(user) => user.id} {...accountPrefs} stackBelow={720} toolbar={toolbar}
       selected={checked} onSelectedChange={setChecked} labelSelectRow={(user) => t('users.selectNamed', { name: label(user) })}
       resetPageKey={`${query}|${[...statusFacets].join()}|${[...inboundFacets].join()}|${onlineOnly}`}
       onRowClick={(user) => select(user.id === selected ? null : user.id)}
@@ -290,8 +290,10 @@ export function Users() {
           : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')}
         actions={users !== null && !users.length ? <Button variant="primary" disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button> : undefined} />} />
   );
+  // Keyed apart: in one slot, the selectable account table would hand its controlled
+  // selection to the session table, which has none.
   const sessionTable = (
-    <DataTable data={sessions ?? []} columns={sessionColumns} rowKey={(session) => session.id} {...sessionPrefs} stackBelow={720}
+    <DataTable key="sessions" data={sessions ?? []} columns={sessionColumns} rowKey={(session) => session.id} {...sessionPrefs} stackBelow={720}
       loading={runtime.pristine && runtime.loading} aria-label={t('users.sessionsCaption')}
       emptyState={<EmptyState headingLevel={3} size="sm"
         title={sessions === null ? t('users.sessions.notObserved') : t('users.sessions.none')}
