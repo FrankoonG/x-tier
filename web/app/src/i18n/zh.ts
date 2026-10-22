@@ -26,7 +26,6 @@ export const zh: Dictionary = {
   'retired.emptyBody': '节点今后通过“域”互联：持有同一个域密钥的节点是同一个域的成员。域页面随这项功能一起提供。本机的服务、用户、规则和路由不受影响。',
 
   'shell.thisNode': '本节点',
-  'shell.refresh': '刷新',
   'shell.signOut': '退出登录',
   'shell.language': '语言',
   'shell.notObserved': '未观测',
@@ -285,7 +284,6 @@ export const zh: Dictionary = {
   'dns.help.ip_on_demand': '检查到 IP 规则时立即解析。',
   'dns.resetToDefaults': '恢复默认',
   'dns.stale': 'DNS 已在别处更改，放弃编辑以载入最新内容。',
-  'dns.discardEdits': '放弃编辑',
   'dns.strategy': '域名策略',
   'dns.nameservers': '域名服务器',
   'dns.max': '最多 {count} 个',
@@ -343,7 +341,6 @@ export const zh: Dictionary = {
   'dns.err.timeout': '超时须在 {min} 到 {max} 毫秒之间。',
   'geodata.title': '地理数据',
   'geodata.description': 'geoip:、geosite: 和 ext: 目标读取的文件。目前只能用命令行导入。',
-  'geodata.refresh': '刷新',
   'geodata.col.name': '名称',
   'geodata.col.kind': '类型',
   'geodata.col.entries': '条目',

@@ -26,7 +26,6 @@ export const en = {
   'retired.emptyBody': 'Nodes will connect through realms: nodes that hold the same realm key are members of one realm. Realm pages arrive with that feature. Local services, users, rules and routes are not affected.',
 
   'shell.thisNode': 'this node',
-  'shell.refresh': 'Refresh',
   'shell.signOut': 'Sign out',
   'shell.language': 'Language',
   'shell.notObserved': 'not observed',
@@ -285,7 +284,6 @@ export const en = {
   'dns.help.ip_on_demand': 'Resolve as soon as an IP rule is checked.',
   'dns.resetToDefaults': 'Reset to defaults',
   'dns.stale': 'DNS changed elsewhere. Discard to load the latest.',
-  'dns.discardEdits': 'Discard edits',
   'dns.strategy': 'Domain strategy',
   'dns.nameservers': 'Nameservers',
   'dns.max': 'max {count}',
@@ -343,7 +341,6 @@ export const en = {
   'dns.err.timeout': 'Timeout must be from {min} to {max} ms.',
   'geodata.title': 'Geodata',
   'geodata.description': 'Files that geoip:, geosite: and ext: targets read. Import is CLI-only for now.',
-  'geodata.refresh': 'Refresh',
   'geodata.col.name': 'Name',
   'geodata.col.kind': 'Kind',
   'geodata.col.entries': 'Entries',

@@ -1,5 +1,5 @@
 import {
-  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, CopyButton, Count, EmptyState, IconRefresh, InlineMessage, Row, Table, Tag, Tooltip,
+  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, CopyButton, Count, EmptyState, InlineMessage, Row, Table, Tag, Tooltip,
 } from '@stratum/ui';
 import type { TableColumn } from '@stratum/ui';
 import type { GeodataBinding, GeodataResponse } from '../../api/geodata';
@@ -74,13 +74,15 @@ export function GeodataCard({ read, current, onUnbind }: Props) {
     } },
   ];
 
+  const retry = <Button variant="default" size="sm" loading={read.loading} onClick={() => void read.reload()}>{t('dns.tryAgain')}</Button>;
+
   return (
     <Card variant="outlined" padding="none">
       <CardHeader title={t('geodata.title')} headingLevel={2} padding="sm"
-        description={t('geodata.description')}
-        actions={<Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading} onClick={() => void read.reload()}>{t('geodata.refresh')}</Button>} />
+        description={t('geodata.description')} />
+      {/* No refresh button: the inventory is read again whenever the revision moves. A failed read offers a retry. */}
       {read.failure && data && <div style={{ padding: 'var(--stratum-space-5) var(--stratum-space-6) 0' }}>
-        <FailureNotice failure={read.failure} variant="inline" />
+        <FailureNotice failure={read.failure} variant="inline" actions={retry} />
       </div>}
       {data && !data.inventory_available && <div style={{ padding: 'var(--stratum-space-5) var(--stratum-space-6) 0' }}>
         <InlineMessage variant="warning" size="sm">{t('geodata.inventoryUnreadable')}</InlineMessage>
@@ -93,7 +95,8 @@ export function GeodataCard({ read, current, onUnbind }: Props) {
         : <CardBody padding="sm">
             <EmptyState headingLevel={3} size="sm"
               title={t(bindings === null ? 'geodata.empty.notRead' : 'geodata.empty.none')}
-              description={bindings === null ? (read.failure?.title ?? t('geodata.empty.unknown')) : t('geodata.empty.literal')} />
+              description={bindings === null ? (read.failure?.title ?? t('geodata.empty.unknown')) : t('geodata.empty.literal')}
+              actions={read.failure && !data ? retry : undefined} />
           </CardBody>}
       {data && unbound > 0 && (
         <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6)', borderBlockStart: '1px solid var(--stratum-border-subtle)', fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)' }}>

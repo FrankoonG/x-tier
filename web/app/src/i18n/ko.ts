@@ -26,7 +26,6 @@ export const ko: Dictionary = {
   'retired.emptyBody': '노드는 앞으로 영역을 통해 연결됩니다. 같은 영역 키를 가진 노드가 한 영역의 구성원입니다. 영역 페이지는 이 기능과 함께 제공됩니다. 로컬 서비스, 사용자, 규칙, 경로는 영향을 받지 않습니다.',
 
   'shell.thisNode': '이 노드',
-  'shell.refresh': '새로 고침',
   'shell.signOut': '로그아웃',
   'shell.language': '언어',
   'shell.notObserved': '관측 안 됨',
@@ -285,7 +284,6 @@ export const ko: Dictionary = {
   'dns.help.ip_on_demand': 'IP 규칙을 확인할 때 바로 해석합니다.',
   'dns.resetToDefaults': '기본값으로 재설정',
   'dns.stale': 'DNS가 다른 곳에서 바뀌었습니다. 편집을 버리고 최신 내용을 불러오세요.',
-  'dns.discardEdits': '편집 버리기',
   'dns.strategy': '도메인 전략',
   'dns.nameservers': '네임서버',
   'dns.max': '최대 {count}개',
@@ -343,7 +341,6 @@ export const ko: Dictionary = {
   'dns.err.timeout': '타임아웃은 {min}부터 {max}ms 사이여야 합니다.',
   'geodata.title': '지오데이터',
   'geodata.description': 'geoip:, geosite:, ext: 대상이 읽는 파일입니다. 가져오기는 아직 CLI에서만 됩니다.',
-  'geodata.refresh': '새로 고침',
   'geodata.col.name': '이름',
   'geodata.col.kind': '종류',
   'geodata.col.entries': '항목',

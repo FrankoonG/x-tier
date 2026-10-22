@@ -1,7 +1,7 @@
 import type { FormEvent } from 'react';
 import {
   Button, Card, CardBody, CardHeader, EditableList, Field, FormActions, InlineMessage, Input, KeyValueEditor, NumberInput,
-  Row, SegmentedControl, Select,
+  SegmentedControl, Select,
 } from '@stratum/ui';
 import type { DNSLimits } from '../../api/dns';
 import { useT, type MessageKey } from '../../i18n';
@@ -52,12 +52,7 @@ export function DNSPolicyForm({ draft, limits, onChange, onSubmit, onDiscard, on
         actions={<Button variant="ghost" size="sm" disabled={!hasPolicy || !current} onClick={onReset}>{t('dns.resetToDefaults')}</Button>} />
       <CardBody padding="sm">
         <form id="dns-policy" onSubmit={submit} noValidate style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
-          {stale && <InlineMessage variant="warning" size="sm">
-            <Row gap="var(--stratum-space-4)" align="center">
-              <span>{t('dns.stale')}</span>
-              <Button type="button" size="xs" variant="ghost" onClick={onDiscard}>{t('dns.discardEdits')}</Button>
-            </Row>
-          </InlineMessage>}
+          {stale && <InlineMessage variant="warning" size="sm">{t('dns.stale')}</InlineMessage>}
 
           <Field label={t('dns.strategy')} description={t(STRATEGY_KEYS[draft.strategy].help)}>
             <SegmentedControl label={t('dns.strategy')} value={draft.strategy} onValueChange={(value) => set('strategy', value as DNSDraft['strategy'])}
@@ -110,7 +105,7 @@ export function DNSPolicyForm({ draft, limits, onChange, onSubmit, onDiscard, on
 
           {error && <InlineMessage variant="danger" size="sm">{error}</InlineMessage>}
           <FormActions>
-            <Button type="button" variant="subtle" disabled={!dirty} onClick={onDiscard}>{t('dns.discard')}</Button>
+            <Button type="button" variant="subtle" disabled={!dirty && !stale} onClick={onDiscard}>{t('dns.discard')}</Button>
             <Button type="submit" variant="primary" disabled={!dirty || !current || stale}>{t('dns.review')}</Button>
           </FormActions>
         </form>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Badge, Button, Card, CardBody, CardHeader, Code, DataTable, Drawer, EmptyState, FacetMenu, Field, FormActions, IconPlus,
-  IconRefresh, InlineMessage, PageHeader, PasswordInput, Row, Screen, SearchInput, SegmentedControl, Select,
+  InlineMessage, PageHeader, PasswordInput, Row, Screen, SearchInput, SegmentedControl, Select,
   SelectionActions, Spinner, StateMatrix, Switch, Table, Tag, Timestamp,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
@@ -410,10 +410,7 @@ function VPNStatusPanel({ service, daemonAvailable, users }: { service: VPNServi
       <Card variant="outlined" padding="none">
         <CardHeader title={t(flows ? 'vpn.flows' : 'vpn.sessions')} headingLevel={3} padding="sm"
           description={<Observed at={status.data?.observed_at} />}
-          actions={<Row gap="var(--stratum-space-4)">
-            <LiveSwitch live={live} onChange={setLive} disabled={!daemonAvailable} what={t('vpn.liveWhat')} />
-            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={status.loading} onClick={() => void status.reload()}>{t('shell.refresh')}</Button>
-          </Row>} />
+          actions={<LiveSwitch live={live} onChange={setLive} disabled={!daemonAvailable} what={t('vpn.liveWhat')} />} />
         <CardBody padding="none" scroll scrollOrientation="both">
           {flows ? (
             <Table data={flows} rowKey={(flow) => flow.id} density="compact" captionHidden caption={t('vpn.flows')}
