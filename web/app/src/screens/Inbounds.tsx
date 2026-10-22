@@ -1,8 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions,
-  IconMore, IconPlus, InlineMessage, Menu, MenuItem, MenuSeparator,
-  PageHeader, Screen, SearchInput, SelectionActions, Switch, Tag,
+  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconPlus, InlineMessage, PageHeader,
+  Screen, SearchInput, SelectionActions, Switch, Tag,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
 import type { InboundConfig, InboundProtocolsResponse, InboundsResponse } from '../api/types';
@@ -156,13 +155,6 @@ export function Inbounds() {
     } },
     { key: 'enabled', header: t('inbounds.col.enabled'), width: 90, hideable: false, cell: (row) => <Switch checked={row.enabled}
       aria-label={t('inbounds.enableNamed', { name: row.name || inboundID(row) })} disabled={!current} onCheckedChange={(enabled) => reviewState(row, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('inbounds.col.actions'), width: 58, align: 'end', hideable: false, cell: (row) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('inbounds.actionsFor', { name: row.name || inboundID(row) })} />}>
-        <MenuItem disabled={!current || !protocolReady} onSelect={() => openEditor(row)}>{t('inbounds.edit')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(row)}>{t('inbounds.delete')}</MenuItem>
-      </Menu>
-    ) },
   ];
 
   const enabledCount = (rows ?? []).filter((row) => row.enabled).length;

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, DataTable, Drawer, EmptyState, FacetMenu, Field, FormActions, IconMore, IconPlus,
-  IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, PasswordInput, Row, Screen, SearchInput, SegmentedControl, Select,
+  Badge, Button, Card, CardBody, CardHeader, Code, DataTable, Drawer, EmptyState, FacetMenu, Field, FormActions, IconPlus,
+  IconRefresh, InlineMessage, PageHeader, PasswordInput, Row, Screen, SearchInput, SegmentedControl, Select,
   SelectionActions, Spinner, StateMatrix, Switch, Table, Tag, Timestamp,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
@@ -216,13 +216,9 @@ export function VPN() {
     } },
     { key: 'enabled', header: t('net.enabled'), width: 90, hideable: false, cell: (service) => <Switch checked={service.enabled} aria-label={t('net.enableAria', { name: service.id })}
       disabled={!current} onCheckedChange={(enabled) => reviewState(service, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('vpn.actions'), width: 58, align: 'end', hideable: false, cell: (service) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: service.id })} />}>
-        <MenuItem disabled={!current} onSelect={() => openEditor(service)}>{t('vpn.edit')}</MenuItem>
-        <MenuItem onSelect={() => setInspecting(service.id)}>{t('vpn.statusAction')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(service)}>{t('vpn.delete')}</MenuItem>
-      </Menu>
+    // The row opens the editor and the selection deletes; the status drawer is the one action left on a row.
+    { key: 'actions', header: '', headerLabel: t('vpn.actions'), width: 150, align: 'end', hideable: false, cell: (service) => (
+      <Button size="xs" variant="ghost" onClick={() => setInspecting(service.id)}>{t('vpn.statusAction')}</Button>
     ) },
   ];
 
@@ -280,6 +276,7 @@ export function VPN() {
       <DataTable data={visible} columns={columns} rowKey={(service) => service.id} {...prefs} stackBelow={720} toolbar={toolbar}
         selected={checked} onSelectedChange={setChecked} labelSelectRow={(service) => t('vpn.selectNamed', { name: service.id })}
         resetPageKey={`${query}|${[...protocolFacets].join()}|${[...statusFacets].join()}`}
+        onRowClick={(service) => openEditor(service)} activeRowKey={editing?.existing?.id ?? null}
         loading={read.pristine && read.loading} aria-label={t('vpn.caption')}
         emptyState={<EmptyState headingLevel={2}
           title={services === null ? t('vpn.notReadTitle') : services.length ? t('vpn.empty.noMatch') : t('vpn.emptyTitle')}

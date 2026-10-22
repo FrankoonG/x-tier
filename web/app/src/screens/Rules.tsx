@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconMore, IconPlus, InlineMessage,
-  Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, SearchInput, SelectionActions, Switch,
+  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconPlus, InlineMessage, PageHeader,
+  Row, Screen, SearchInput, SelectionActions, Switch,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
 import { getRules, ruleMutations, type RoutingRule, type RulesResponse } from '../api/rules';
@@ -129,13 +129,6 @@ export function Rules() {
     { key: 'action', header: t('rules.col.action'), width: 160, value: (rule) => rule.action, cell: (rule) => <ActionBadge action={rule.action} routeName={routeName(catalog, rule.route_intent_id)} /> },
     { key: 'enabled', header: t('rules.col.enabled'), width: 90, hideable: false, cell: (rule) => (
       <Switch checked={rule.enabled} aria-label={t('rules.enableNamed', { name: label(rule) })} disabled={!current} onCheckedChange={(enabled) => reviewState(rule, enabled)} />
-    ) },
-    { key: 'actions', header: '', headerLabel: t('rules.col.actions'), width: 58, align: 'end', hideable: false, cell: (rule) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('rules.actionsFor', { name: label(rule) })} />}>
-        <MenuItem disabled={!current} onSelect={() => openEditor(rule)}>{t('rules.edit')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(rule)}>{t('rules.delete')}</MenuItem>
-      </Menu>
     ) },
   ];
 

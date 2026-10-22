@@ -1,8 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, DataTable, Disclosure, Drawer, EmptyState, FacetMenu, Field, FormActions, IconMore,
-  IconPlus, InlineMessage, Input, Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, SearchInput, Select, SelectionActions,
-  StateMatrix, Tag, Timestamp, Tooltip, toast,
+  Badge, Button, Card, CardBody, CardHeader, Code, DataTable, Disclosure, Drawer, EmptyState, FacetMenu, Field, FormActions,
+  IconPlus, InlineMessage, Input, PageHeader, Row, Screen, SearchInput, Select, SelectionActions,
+  StateMatrix, Switch, Tag, Timestamp, Tooltip, toast,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
 import {
@@ -210,15 +210,8 @@ export function Connectivity() {
         ? <Tooltip trigger={<Badge size="sm" variant="neutral" tabIndex={0}>{t(!profile.enabled ? 'net.disabled' : !profile.trusted_network ? 'connectivity.untrusted' : profile.transport !== 'tcp' ? 'connectivity.udpOnly' : 'connectivity.cannotMap')}</Badge>}>{blocker}</Tooltip>
         : <Badge size="sm" variant="success">{t('connectivity.canMap')}</Badge>;
     } },
-    { key: 'actions', header: '', headerLabel: t('connectivity.actions'), width: 58, align: 'end', hideable: false, cell: (row) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: row.id })} />}>
-        <MenuItem disabled={!current} onSelect={() => openEditor(row)}>{t('connectivity.edit')}</MenuItem>
-        <MenuItem disabled={!current} onSelect={() => reviewEnabled(row, !row.profile.enabled)}>{t(row.profile.enabled ? 'net.disable' : 'net.enable')}</MenuItem>
-        <MenuItem disabled={!current || !!mappingBlocker(row.profile, inbounds.data ? inboundList : undefined) || !runtimeObserved} onSelect={() => openAdd(row.id)}>{t('connectivity.addMapping')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(row)}>{t('connectivity.delete')}</MenuItem>
-      </Menu>
-    ) },
+    { key: 'enabled', header: t('net.enabled'), width: 90, hideable: false, cell: (row) => <Switch checked={row.profile.enabled}
+      aria-label={t('net.enableAria', { name: row.id })} disabled={!current} onCheckedChange={(enabled) => reviewEnabled(row, enabled)} /> },
   ];
 
   const leases = mappings.data?.leases ?? null;

@@ -1,11 +1,13 @@
-/* One user's properties, shown in the page's Drawer: the common actions,
- * then tabs for the overview, live sessions, settings and the share link.
+/* One user's properties, shown in the page's Drawer: the state switch and
+ * disconnecting the user's sessions, then tabs for the overview, the live
+ * sessions (read-only; a single session is disconnected from the sessions
+ * view), settings and the share link. Reset and delete live on the list's
+ * selection only.
  * The Drawer carries the name, the state badges, close, and the form's
  * review buttons; UserStatus renders the badges for it. */
 import type { FormEvent } from 'react';
 import {
-  Badge, Button, ByteSize, Code, DescriptionList, EmptyState, IconMore, InlineMessage, Menu, MenuItem,
-  MenuSeparator, Meter, Rate, Row, Switch, Tab, TabList, TabPanel, Table, Tabs, Tag, Timestamp,
+  Badge, Button, ByteSize, Code, DescriptionList, EmptyState, InlineMessage, Meter, Rate, Row, Switch, Tab, TabList, TabPanel, Table, Tabs, Tag, Timestamp,
 } from '@stratum/ui';
 import type { DescriptionItem, TableColumn } from '@stratum/ui';
 import type { PublicUser, UserSession, UserUsage, UsersResponse } from '../../api/users';
@@ -35,9 +37,8 @@ interface Props {
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onReloadDraft: () => void;
   onToggle: (enabled: boolean) => void;
-  onReset: () => void;
-  onKick: (session?: UserSession) => void;
-  onRemove: () => void;
+  /** Disconnects every session of the user. */
+  onKick: () => void;
 }
 
 const muted = { color: 'var(--stratum-text-muted)' } as const;
@@ -100,23 +101,13 @@ export function UserDetail(props: Props) {
       <Badge size="xs" variant="neutral">{session.network}</Badge><Code variant="plain">{session.target}</Code></Row> },
     { key: 'inbound', header: t('users.col.inbound'), cell: (session) => inboundName(session.inbound_id) },
     { key: 'started', header: t('users.col.started'), cell: (session) => <Timestamp value={session.started_at} display="relative" size="sm" /> },
-    { key: 'kick', header: '', headerLabel: t('users.col.sessionActions'), align: 'end', cell: (session) =>
-      <Button size="xs" variant="ghost" onClick={() => props.onKick(session)}>{t('users.kick')}</Button> },
   ];
 
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
       <Row gap="var(--stratum-space-6)" align="center" justify="space-between">
         <Switch checked={user.enabled} disabled={!current} onCheckedChange={props.onToggle}>{t('users.col.enabled')}</Switch>
-        <Row gap="var(--stratum-space-3)">
-          <Button size="sm" variant="default" disabled={!current} onClick={() => onTab('settings')}>{t('users.edit')}</Button>
-          <Menu trigger={<Button size="sm" variant="ghost" iconOnly icon={<IconMore />} aria-label={t('users.actionsFor', { name })} />}>
-            <MenuItem disabled={!current} onSelect={props.onReset}>{t('users.reset')}</MenuItem>
-            <MenuItem disabled={!runtimeAvailable || !usage?.active_sessions} onSelect={() => props.onKick()}>{t('users.kickSessions')}</MenuItem>
-            <MenuSeparator />
-            <MenuItem disabled={!current} onSelect={props.onRemove}>{t('users.delete')}</MenuItem>
-          </Menu>
-        </Row>
+        <Button size="sm" variant="default" disabled={!runtimeAvailable || !usage?.active_sessions} onClick={props.onKick}>{t('users.kickSessions')}</Button>
       </Row>
       <Tabs value={tab} onValueChange={(value) => onTab(value as DetailTab)} size="sm">
         <TabList aria-label={t('users.detail.sections')}>

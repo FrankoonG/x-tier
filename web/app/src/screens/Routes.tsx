@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Code, CopyButton, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconMore, IconPlus,
-  InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, PathChain, Row, Screen, SearchInput, Select, SelectionActions, Spinner,
+  Badge, Button, Code, CopyButton, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconPlus,
+  InlineMessage, PageHeader, PathChain, Row, Screen, SearchInput, Select, SelectionActions, Spinner,
   StateMatrix, Switch, Tag, Tooltip,
 } from '@stratum/ui';
 import type { DataTableColumn, PathHop } from '@stratum/ui';
@@ -171,13 +171,9 @@ export function Routes() {
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('routes.noInbound')}</span> },
     { key: 'enabled', header: t('routes.col.enabled'), width: 90, hideable: false, cell: (route) => <Switch checked={route.enabled} aria-label={t('routes.enableNamed', { name: route.name })} disabled={!current}
       onCheckedChange={(enabled) => reviewState(route, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('routes.col.actions'), width: 58, align: 'end', hideable: false, cell: (route) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('routes.actionsFor', { name: route.name })} />}>
-        <MenuItem disabled={!current} onSelect={() => openEditor(route)}>{t('routes.edit')}</MenuItem>
-        <MenuItem onSelect={() => void openExplain(route)}>{t('routes.checkStatus')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(route)}>{t('routes.delete')}</MenuItem>
-      </Menu>
+    // The row opens the editor and the selection deletes; the status drawer is the one action left on a row.
+    { key: 'actions', header: '', headerLabel: t('routes.col.actions'), width: 120, align: 'end', hideable: false, cell: (route) => (
+      <Button size="xs" variant="ghost" onClick={() => void openExplain(route)}>{t('routes.checkStatus')}</Button>
     ) },
   ];
 

@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, ByteSize, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconMore, IconPlus,
-  InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput, SelectionActions,
-  Switch, Tag, Timestamp, Tooltip,
+  Badge, Button, ByteSize, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconPlus, InlineMessage,
+  Meter, PageHeader, Rate, Row, Screen, SearchInput, SelectionActions, Switch, Tag, Timestamp, Tooltip,
 } from '@stratum/ui';
 import type { DataTableColumn, TableColumn } from '@stratum/ui';
 import { getUserRuntime, getUsers, userMutations, type PublicUser, type UserRuntimeResponse, type UserSession, type UsersResponse } from '../api/users';
@@ -216,16 +215,6 @@ export function Users() {
     } },
     { key: 'enabled', header: t('users.col.enabled'), width: 90, hideable: false, cell: (user) => <Switch checked={user.enabled} aria-label={t('users.enableNamed', { name: label(user) })}
       disabled={!current} onCheckedChange={(enabled) => reviewState(user, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('users.col.actions'), width: 58, align: 'end', hideable: false, cell: (user) => (
-      <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('users.actionsFor', { name: label(user) })} />}>
-        <MenuItem disabled={!current} onSelect={() => { select(user.id); setTab('settings'); openEditor(user); }}>{t('users.edit')}</MenuItem>
-        <MenuItem disabled={!user.enabled || !user.inbound_ids.length} onSelect={() => { select(user.id); setTab('share'); }}>{t('users.shareLink')}</MenuItem>
-        <MenuItem disabled={!current} onSelect={() => reviewReset(user)}>{t('users.reset')}</MenuItem>
-        <MenuItem disabled={!runtimeAvailable || !(usage.get(user.id)?.active_sessions)} onSelect={() => reviewKick(user)}>{t('users.kickSessions')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem disabled={!current} onSelect={() => reviewRemove(user)}>{t('users.delete')}</MenuItem>
-      </Menu>
-    ) },
   ];
 
   const byId = new Map((users ?? []).map((user) => [user.id, user]));
@@ -341,9 +330,7 @@ export function Users() {
             onSubmit={submit}
             onReloadDraft={() => openEditor(selectedUser ? users?.find((user) => user.id === selectedUser.id) ?? null : null)}
             onToggle={(enabled) => { if (selectedUser) reviewState(selectedUser, enabled); }}
-            onReset={() => { if (selectedUser) reviewReset(selectedUser); }}
-            onKick={(session) => { if (selectedUser) reviewKick(selectedUser, session); }}
-            onRemove={() => { if (selectedUser) reviewRemove(selectedUser); }} />
+            onKick={() => { if (selectedUser) reviewKick(selectedUser); }} />
         )}
       </Drawer>
 
