@@ -2,13 +2,28 @@
   /* Both classes so this beats `.stratum-button[data-variant=…]`, which sets
    * the same custom property at equal specificity. Same layer, so the extra
    * class is what decides it — no `!important`, no import-order dependency. */
-  .stratum-button.stratum-copy-button[data-status='copied'] {
+  /* Scoped to the variants that do not paint a solid fill. On `primary`,
+   * `danger` and `danger-subtle` the foreground is paired with that fill for
+   * contrast, and a success or danger text colour dropped onto it measures
+   * well under 4.5:1 — saying, illegibly, what the changed glyph and the live
+   * region already say. Those variants keep their own colours. */
+  .stratum-button.stratum-copy-button[data-status='copied']:is(
+      [data-variant='default'],
+      [data-variant='subtle'],
+      [data-variant='ghost'],
+      [data-variant='link']
+    ) {
     --_fg: var(--stratum-success-fg);
     --_bg-hover: var(--stratum-success-subtle);
     --_bg-active: var(--stratum-success-subtle);
   }
 
-  .stratum-button.stratum-copy-button[data-status='error'] {
+  .stratum-button.stratum-copy-button[data-status='error']:is(
+      [data-variant='default'],
+      [data-variant='subtle'],
+      [data-variant='ghost'],
+      [data-variant='link']
+    ) {
     --_fg: var(--stratum-danger-fg);
     --_bg-hover: var(--stratum-danger-subtle);
     --_bg-active: var(--stratum-danger-subtle);

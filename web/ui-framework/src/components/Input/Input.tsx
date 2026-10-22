@@ -279,8 +279,13 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     const target = event.target as HTMLElement | null;
     const element = innerRef.current;
     if (!target || !element || target === element) return;
-    // Real controls inside an adornment keep their own click behaviour.
-    if (target.closest('button, a, input, select, textarea, label, [tabindex]')) return;
+    // Real controls inside an adornment keep their own click behaviour. Only
+    // ones INSIDE this field count: `closest` keeps walking past the wrapper,
+    // so an Input placed in a `<label>`, a link or a focusable row or card
+    // would otherwise find that ancestor, take every click for an adornment
+    // control's, and leave its own padding and prefix dead to the pointer.
+    const operable = target.closest('button, a, input, select, textarea, label, [tabindex]');
+    if (operable && event.currentTarget.contains(operable)) return;
     event.preventDefault();
     element.focus();
   };
