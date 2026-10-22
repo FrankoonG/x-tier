@@ -167,7 +167,12 @@ func (b *realmkeyBackend) prune(now time.Time)           { b.ring.Prune(now) }
 func (b *realmkeyBackend) realms() []realm.RealmID       { return b.ring.Realms() }
 func (b *realmkeyBackend) exportSecret() ([]byte, error) { return b.ring.ExportSecret() }
 
+// importSecret loads the keyring object; nil (no object yet) is an empty ring.
 func (b *realmkeyBackend) importSecret(data []byte) error {
+	if data == nil {
+		b.ring = realmkey.NewKeyRing()
+		return nil
+	}
 	ring, err := realmkey.ImportKeyRing(data)
 	if err != nil {
 		return err

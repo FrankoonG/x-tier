@@ -157,3 +157,58 @@ func TestIntegrationWithRealmkeyAndStatestore(t *testing.T) {
 		t.Fatalf("c after reopen: %+v", again)
 	}
 }
+
+func TestIntegrationForkReplacesTheAdoptedKey(t *testing.T) {
+	a, b, c := newRealNode(t, "a"), newRealNode(t, "b"), newRealNode(t, "c")
+	created, err := a.store.Create("integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.ID
+	text, err := a.store.Token(id, []realmkey.TokenSeed{{NodeID: a.identity.NodeID(), Inbound: realmkey.SeedInbound{
+		InboundID: "node-in", Protocol: realmkey.ProtocolVLESS, Locators: []string{"192.0.2.1:443"},
+		TLSCertSHA256: strings.Repeat("ab", sha256.Size),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, joiner := range []*realNode{b, c} {
+		token, err := realmkey.ParseJoinToken(text.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := joiner.store.Join(token, a.view(t, id)); err != nil {
+			t.Fatal(err)
+		}
+		for _, member := range []*realNode{a, b} {
+			if member != joiner {
+				_ = member.store.ObserveMember(id, joiner.identity.NodeID(), joiner.recipient.Public(), 1)
+			}
+		}
+	}
+	kick, err := a.store.Kick(id, []identity.NodeID{b.identity.NodeID()}, View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset, err := b.store.Rotate(id, View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.ApplyRotation(reset, View{}); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := c.store.Realm(id); info.Fingerprint != reset.Header.Fingerprint {
+		t.Fatal("lone reset not adopted")
+	}
+	if _, err := c.store.ApplyRotation(kick, View{}); err != nil {
+		t.Fatal(err)
+	}
+	c.reopen(t)
+	infoC, _ := c.store.Realm(id)
+	infoA, _ := a.store.Realm(id)
+	keyA, _ := a.store.KeyRing().Current(id)
+	keyC, _ := c.store.KeyRing().Current(id)
+	if infoC.Fingerprint != kick.Header.Fingerprint || infoA.Fingerprint != infoC.Fingerprint || !keyA.Key.Equal(keyC.Key) || keyC.Epoch != 2 {
+		t.Fatalf("after the fork settled: a %+v, c %+v", infoA, infoC)
+	}
+}
