@@ -7,7 +7,12 @@
 // depend on it. Nothing in this package is secret.
 package realm
 
-import "errors"
+import (
+	"crypto/rand"
+	"encoding/base32"
+	"errors"
+	"strings"
+)
 
 var (
 	// ErrInvalidRealmID reports a realm ID that is not in canonical text form.
@@ -31,16 +36,59 @@ const (
 // value is the canonical text form, "realm-" plus lower-case unpadded base32.
 type RealmID string
 
+var realmIDEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
 // NewRealmID draws a fresh realm ID from crypto/rand.
-func NewRealmID() (RealmID, error) { return "", errors.ErrUnsupported }
+func NewRealmID() (RealmID, error) {
+	var raw [RealmIDSize]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return realmIDFromRaw(raw), nil
+}
+
+func realmIDFromRaw(raw [RealmIDSize]byte) RealmID {
+	return RealmID(RealmIDPrefix + strings.ToLower(realmIDEncoding.EncodeToString(raw[:])))
+}
 
 // ParseRealmID accepts only the canonical text form and returns it unchanged.
-func ParseRealmID(text string) (RealmID, error) { return "", errors.ErrUnsupported }
+func ParseRealmID(text string) (RealmID, error) {
+	if _, err := RealmID(text).Raw(); err != nil {
+		return "", err
+	}
+	return RealmID(text), nil
+}
 
 // Raw returns the 16 random bytes that enter every derivation (11 §4.1).
+// It fails with ErrInvalidRealmID unless id is in canonical text form.
 func (id RealmID) Raw() ([RealmIDSize]byte, error) {
-	return [RealmIDSize]byte{}, errors.ErrUnsupported
+	var raw [RealmIDSize]byte
+	body, ok := strings.CutPrefix(string(id), RealmIDPrefix)
+	if !ok || len(id) != RealmIDTextLength || body != strings.ToLower(body) {
+		return raw, ErrInvalidRealmID
+	}
+	decoded, err := realmIDEncoding.DecodeString(strings.ToUpper(body))
+	if err != nil || len(decoded) != RealmIDSize {
+		return raw, ErrInvalidRealmID
+	}
+	copy(raw[:], decoded)
+	// Unpadded base32 of 16 bytes leaves two unused bits; only the encoding
+	// with those bits clear is canonical.
+	if realmIDFromRaw(raw) != id {
+		return [RealmIDSize]byte{}, ErrInvalidRealmID
+	}
+	return raw, nil
 }
+
+// Valid reports whether id is in canonical text form.
+func (id RealmID) Valid() bool {
+	_, err := id.Raw()
+	return err == nil
+}
+
+// Body returns the 26-character base32 body of a canonical ID, the form used
+// in account handles (12 §9.3).
+func (id RealmID) Body() string { return strings.TrimPrefix(string(id), RealmIDPrefix) }
 
 // String returns the canonical text form.
 func (id RealmID) String() string { return string(id) }
