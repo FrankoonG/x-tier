@@ -48,6 +48,10 @@ export interface TableColumn<T> {
    */
   width?: number | string;
   align?: TableAlign;
+  /** The header becomes a sort button when the table has `onSortChange`. */
+  sortable?: boolean;
+  /** Direction a first click sorts this column. Default `'ascending'`. */
+  firstSort?: TableSortDirection;
   /** Pins the column. `true` means `'start'`. */
   sticky?: boolean | TableStickySide;
   className?: string;
@@ -62,6 +66,13 @@ export type TableSelection = Pick<
   SelectionModel,
   'selected' | 'toggle' | 'toggleAll' | 'selectOnly' | 'isAllSelected' | 'isSomeSelected'
 >;
+
+export type TableSortDirection = 'ascending' | 'descending';
+
+export interface TableSort {
+  key: string;
+  direction: TableSortDirection;
+}
 
 export interface TableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>, 'children'> {
   data: readonly T[];
@@ -113,6 +124,16 @@ export interface TableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>, 'c
    * visible heading (a card title) already names the table.
    */
   captionHidden?: boolean;
+  /** The sorted column. Sorting itself is the caller's: the rows arrive sorted. */
+  sort?: TableSort | null;
+  /** Makes `sortable` headers buttons that report the next sort. */
+  onSortChange?: (sort: TableSort) => void;
+  /** The row whose details are open elsewhere (a Drawer): marked current. */
+  activeRowKey?: string | null;
+  /** Rendered at the end of the last header cell (a table options button). */
+  headerAccessory?: ReactNode;
+  /** Each row becomes a card of label / value pairs, for narrow containers. */
+  stacked?: boolean;
 }
 
 /**
@@ -167,10 +188,17 @@ const TableRoot = forwardRef(function Table<T>(
     labelSelectRow = () => strings.selectRow,
     caption,
     captionHidden = false,
+    sort = null,
+    onSortChange,
+    activeRowKey = null,
+    headerAccessory,
+    stacked = false,
     className,
     style,
     ...rest
   } = props;
+  const labelOf = (column: TableColumn<T>) =>
+    column.headerLabel ?? (typeof column.header === 'string' ? column.header : undefined);
 
   const bodyRef = useRef<HTMLTableSectionElement>(null);
   const interactive = Boolean(onRowClick || selection);
@@ -271,7 +299,7 @@ const TableRoot = forwardRef(function Table<T>(
       // Placed before the spread. After it, the `undefined` branches would win
       // the object literal and delete a consumer's own `role`, `aria-busy` or
       // `aria-multiselectable` rather than defaulting them.
-      role={interactive ? 'grid' : undefined}
+      role={interactive ? 'grid' : stacked ? 'table' : undefined}
       aria-multiselectable={hasSelection ? true : undefined}
       aria-busy={loading || undefined}
       {...rest}
@@ -283,6 +311,7 @@ const TableRoot = forwardRef(function Table<T>(
       data-bordered={bordered || undefined}
       data-sticky-header={stickyHeader || undefined}
       data-interactive={interactive || undefined}
+      data-stacked={stacked || undefined}
       className={clsx('stratum-table', className)}
       style={rootStyle}
     >
@@ -317,8 +346,8 @@ const TableRoot = forwardRef(function Table<T>(
         })}
       </colgroup>
 
-      <thead className="stratum-table__head">
-        <tr className="stratum-table__row stratum-table__row--head">
+      <thead className="stratum-table__head" role={stacked ? 'rowgroup' : undefined}>
+        <tr className="stratum-table__row stratum-table__row--head" role={stacked ? 'row' : undefined}>
           {selection && (
             <th
               scope="col"
@@ -338,6 +367,10 @@ const TableRoot = forwardRef(function Table<T>(
 
           {columns.map((column, index) => {
             const cell = columnLayout.cells[index];
+            const sortable = Boolean(column.sortable && onSortChange);
+            const direction = sort?.key === column.key ? sort.direction : null;
+            const last = index === columns.length - 1;
+            const label = <span className="stratum-table__header-label">{column.header}</span>;
             return (
               <th
                 key={column.key}
@@ -346,10 +379,37 @@ const TableRoot = forwardRef(function Table<T>(
                 data-align={column.align}
                 data-sticky={cell?.sticky}
                 data-sticky-edge={cell?.edge || undefined}
+                data-sortable={sortable || undefined}
                 style={cell?.style}
                 aria-label={column.headerLabel}
+                aria-sort={sortable ? (direction ?? 'none') : undefined}
+                role={stacked ? 'columnheader' : undefined}
               >
-                <span className="stratum-table__header-label">{column.header}</span>
+                <span className="stratum-table__header-inner">
+                  {sortable ? (
+                    // APG sortable table: the sort state lives on the header
+                    // cell as aria-sort, and what the user activates is a real
+                    // button. Two triangles, the active one solid, so the
+                    // column reads as sortable before it has ever been sorted.
+                    <button
+                      type="button"
+                      className="stratum-table__sort"
+                      onClick={() => onSortChange?.({
+                        key: column.key,
+                        direction: direction === null
+                          ? column.firstSort ?? 'ascending'
+                          : direction === 'ascending' ? 'descending' : 'ascending',
+                      })}
+                    >
+                      {label}
+                      <svg className="stratum-table__sort-icon" viewBox="0 0 8 14" aria-hidden="true" focusable="false">
+                        <path data-dir="ascending" data-active={direction === 'ascending' || undefined} d="M4 1l3 4H1z" />
+                        <path data-dir="descending" data-active={direction === 'descending' || undefined} d="M4 13l-3-4h6z" />
+                      </svg>
+                    </button>
+                  ) : label}
+                  {last && headerAccessory && <span className="stratum-table__header-accessory">{headerAccessory}</span>}
+                </span>
               </th>
             );
           })}
@@ -358,6 +418,7 @@ const TableRoot = forwardRef(function Table<T>(
 
       <tbody
         ref={bodyRef}
+        role={stacked ? 'rowgroup' : undefined}
         className="stratum-table__body"
         onClick={interactive ? handleBodyClick : undefined}
         onKeyDown={interactive ? handleBodyKeyDown : undefined}
@@ -384,7 +445,10 @@ const TableRoot = forwardRef(function Table<T>(
                 data-row-index={index}
                 data-row-id={id}
                 data-selected={isSelected || undefined}
+                data-current={(activeRowKey !== null && id === activeRowKey) || undefined}
+                aria-current={activeRowKey !== null && id === activeRowKey ? 'true' : undefined}
                 aria-selected={hasSelection ? isSelected : undefined}
+                role={stacked ? 'row' : undefined}
                 tabIndex={interactive ? (index === Math.max(nav.activeIndex, 0) ? 0 : -1) : undefined}
                 className={clsx('stratum-table__row', rowClassName?.(row, index))}
               >
@@ -416,6 +480,8 @@ const TableRoot = forwardRef(function Table<T>(
                       data-align={column.align}
                       data-sticky={cell?.sticky}
                       data-sticky-edge={cell?.edge || undefined}
+                      data-label={stacked ? labelOf(column) : undefined}
+                      role={stacked ? (interactive ? 'gridcell' : 'cell') : undefined}
                       style={cell?.style}
                     >
                       {column.cell(row, index)}

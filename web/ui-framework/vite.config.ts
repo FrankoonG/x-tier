@@ -38,8 +38,6 @@ export default defineConfig({
         'react-dom',
         'react/jsx-runtime',
         'clsx',
-        '@tanstack/react-table',
-        '@tanstack/react-virtual',
         /^@floating-ui\//,
       ],
       output: {

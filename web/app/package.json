@@ -11,8 +11,6 @@
   },
   "dependencies": {
     "@stratum/ui": "*",
-    "@tanstack/react-table": "^9.1.2",
-    "@tanstack/react-virtual": "^3.14.9",
     "qrcode-generator": "^2.0.4",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"

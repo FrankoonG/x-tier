@@ -64,10 +64,10 @@
    * the gap between two columns. With the column padding there, the first
    * and last values ran up against the card's border and read as cut off. A
    * selection column keeps its own zero padding: its label is the hit area. */
-  .stratum-table :is(.stratum-table__cell, .stratum-table__header-cell):first-child:not(.stratum-table__select-cell, .stratum-table__empty) {
+  .stratum-table:not([data-stacked]) :is(.stratum-table__cell, .stratum-table__header-cell):first-child:not(.stratum-table__select-cell, .stratum-table__empty) {
     padding-inline-start: var(--_edge);
   }
-  .stratum-table :is(.stratum-table__cell, .stratum-table__header-cell):last-child:not(.stratum-table__select-cell, .stratum-table__empty) {
+  .stratum-table:not([data-stacked]) :is(.stratum-table__cell, .stratum-table__header-cell):last-child:not(.stratum-table__select-cell, .stratum-table__empty) {
     padding-inline-end: var(--_edge);
   }
 
@@ -631,5 +631,118 @@
     .stratum-table__skeleton {
       border: 1px solid GrayText;
     }
+  }
+}
+
+@layer stratum.components {
+  /* -- Header: sort button and the corner slot ----------------------------- */
+  .stratum-table__header-inner {
+    display: flex;
+    align-items: center;
+    gap: var(--stratum-space-4);
+    min-inline-size: 0;
+  }
+  .stratum-table__header-cell[data-align='end'] .stratum-table__header-inner {
+    justify-content: flex-end;
+  }
+  .stratum-table__header-accessory {
+    display: inline-flex;
+    margin-inline-start: auto;
+    /* The button sits in the header's padding rather than growing the row. */
+    margin-block: calc(-1 * var(--stratum-space-2));
+  }
+  .stratum-table__sort {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--stratum-space-3);
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    color: inherit;
+    text-align: inherit;
+    cursor: pointer;
+  }
+  .stratum-table__sort:hover,
+  .stratum-table__header-cell:is([aria-sort='ascending'], [aria-sort='descending']) {
+    color: var(--stratum-text);
+  }
+  .stratum-table__sort-icon {
+    flex: none;
+    inline-size: 6px;
+    block-size: 11px;
+  }
+  .stratum-table__sort-icon path {
+    fill: currentColor;
+    /* Dimmed, not hidden: the column advertises it can be sorted. */
+    opacity: 0.3;
+  }
+  .stratum-table__sort-icon path[data-active] {
+    opacity: 1;
+  }
+
+  /* -- Stacked: each row a card of label / value pairs ---------------------- */
+  .stratum-table[data-stacked] {
+    display: block;
+    inline-size: 100%;
+  }
+  .stratum-table[data-stacked] colgroup {
+    display: none;
+  }
+  /* Hidden from the eye, kept for assistive technology; a sort button stays
+   * reachable because the header reappears while it holds focus. */
+  .stratum-table[data-stacked] .stratum-table__head:not(:focus-within) {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .stratum-table[data-stacked] :is(.stratum-table__body, .stratum-table__row, .stratum-table__cell) {
+    display: block;
+    inline-size: auto;
+  }
+  .stratum-table[data-stacked] .stratum-table__body {
+    display: grid;
+    gap: var(--stratum-space-4);
+    padding: var(--stratum-space-4);
+  }
+  .stratum-table[data-stacked] .stratum-table__row {
+    padding: var(--stratum-space-2) var(--stratum-space-8);
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-lg);
+  }
+  .stratum-table[data-stacked] .stratum-table__row:is([data-selected], [data-current]) {
+    border-color: var(--stratum-selected-border);
+  }
+  .stratum-table[data-stacked] .stratum-table__cell {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--stratum-space-8);
+    padding: var(--stratum-space-4) 0;
+    text-align: end;
+    box-shadow: none;
+    border-block-end: 1px solid var(--stratum-divider);
+  }
+  .stratum-table[data-stacked] .stratum-table__row > .stratum-table__cell:last-child {
+    border-block-end: 0;
+  }
+  .stratum-table[data-stacked] .stratum-table__cell[data-label]::before {
+    content: attr(data-label);
+    flex: none;
+    color: var(--stratum-text-muted);
+    text-align: start;
+  }
+  .stratum-table[data-stacked] .stratum-table__row--empty,
+  .stratum-table[data-stacked] .stratum-table__empty {
+    display: block;
   }
 }

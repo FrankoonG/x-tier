@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, Drawer, EmptyState, FormActions, IconMore, IconPlus,
-  IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput,
-  SegmentedControl, Switch, Table, Tag, Timestamp, Tooltip, ConsolePanelSection, FacetList, Stat, StatGroup, IconFilter, IconUsers,
+  Badge, Button, ByteSize, Code, Drawer, EmptyState, FormActions, IconMore, IconPlus,
+  InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput,
+  Switch, Tag, Timestamp, Tooltip, ConsolePanelSection, FacetList, Stat, StatGroup, IconFilter, IconUsers,
 } from '@stratum/ui';
 import type { TableColumn } from '@stratum/ui';
 import { DataTable, type DataTableColumn } from '@stratum/ui/data-table';
@@ -38,21 +38,21 @@ export function Users() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
   const [live, setLive] = useState(false);
   // The console's docked detail: one selected user (or 'new' while adding).
   const [selected, setSelected] = useState<string | null>(null);
   const createdId = useRef<string | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
   const view = useScreenView();
-  const viewFilter: Filter | null = view === 'new' ? 'all' : view === 'all' || view === 'enabled' || view === 'disabled' || view === 'expired' ? view : null;
+  const viewFilter: Filter = view === 'enabled' || view === 'disabled' || view === 'expired' ? view : 'all';
   const navigate = useNavigate();
-  const activeFilter = viewFilter ? 'all' : filter;
+
   const showAccounts = view !== 'sessions';
   const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled' | 'expired'>>(new Set());
   const [inboundFacets, setInboundFacets] = useState<Set<string>>(new Set());
   const [onlineOnly, setOnlineOnly] = useState(false);
   const accountPrefs = useTablePrefs('users');
+  const sessionPrefs = useTablePrefs('user-sessions');
   // A view from a link (#/users/enabled) starts the status facet there.
   useEffect(() => {
     if (view === 'enabled' || view === 'disabled' || view === 'expired') setStatusFacets(new Set([view]));
@@ -77,16 +77,13 @@ export function Users() {
   const visible = useMemo(() => {
     const search = query.trim().toLowerCase();
     return (users ?? []).filter((user) => {
-      if (activeFilter === 'enabled' && !user.enabled) return false;
-      if (activeFilter === 'disabled' && user.enabled) return false;
-      if (activeFilter === 'expired' && !isExpired(user)) return false;
       if (statusFacets.size && !((statusFacets.has('enabled') && user.enabled) || (statusFacets.has('disabled') && !user.enabled)
         || (statusFacets.has('expired') && isExpired(user)))) return false;
       if (inboundFacets.size && !user.inbound_ids.some((id) => inboundFacets.has(id))) return false;
       if (onlineOnly && !(usage.get(user.id)?.active_sessions)) return false;
       return !search || [user.id, user.username, user.comment ?? ''].some((value) => value.toLowerCase().includes(search));
     });
-  }, [users, query, activeFilter, statusFacets, inboundFacets, onlineOnly, usage]);
+  }, [users, query, statusFacets, inboundFacets, onlineOnly, usage]);
 
   const label = (user: PublicUser) => user.username || user.id;
   const openEditor = (existing: PublicUser | null) => {
@@ -236,7 +233,6 @@ export function Users() {
       return <Button size="xs" variant="ghost" disabled={!user} onClick={() => user && reviewKick(user, session)}>{t('users.kick')}</Button>;
     } },
   ];
-  const filterLabel = (bare: MessageKey, counted: MessageKey, count: number) => users ? t(counted, { count }) : t(bare);
 
   const total = users?.length ?? 0;
   const enabledCount = (users ?? []).filter((user) => user.enabled).length;
@@ -246,39 +242,25 @@ export function Users() {
     : viewFilter === 'disabled' ? 'console.users.disabled' : viewFilter === 'expired' ? 'console.users.expired' : 'nav.users';
   // With the detail docked beside it the list keeps the columns that identify
   // and compare users; the rest is in the panel.
-  const listColumns = columns;
 
-  const accounts = (
-    <Card variant="outlined" padding="none">
-      <CardHeader title={t('users.accounts')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
-        loading={read.loading || runtime.loading} onClick={() => { void read.reload(); void runtime.reload(); void refresh(); }}>{t('users.refresh')}</Button>} />
-      {viewFilter === null && <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--stratum-space-6)', padding: 'var(--stratum-space-5) var(--stratum-space-6)', borderBlockEnd: '1px solid var(--stratum-border-subtle)' }}>
-        <SearchInput value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
-          aria-label={t('users.filter')} placeholder={t('users.filterPlaceholder')} size="sm" style={{ inlineSize: 'min(100%, 22rem)' }} />
-        {viewFilter === null && <SegmentedControl label={t('users.show')} size="sm" value={filter} onValueChange={(value) => setFilter(value as Filter)} items={[
-          { value: 'all', children: filterLabel('users.filter.all', 'users.filter.allCount', total) },
-          { value: 'enabled', children: filterLabel('users.filter.enabled', 'users.filter.enabledCount', enabledCount) },
-          { value: 'disabled', children: filterLabel('users.filter.disabled', 'users.filter.disabledCount', total - enabledCount) },
-          { value: 'expired', children: filterLabel('users.filter.expired', 'users.filter.expiredCount', expiredCount) },
-        ]} />}
-      </div>}
-      {runtime.failure && !daemonError && <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
-        <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>
-      </div>}
-      <CardBody padding="none">
-        <DataTable data={visible} columns={listColumns} rowKey={(user) => user.id} zebra
-          {...accountPrefs} optionsMenu densityOptions pagination pageSizeOptions={[10, 20, 50, 100]}
-          resetPageKey={`${query}|${[...statusFacets].join()}|${[...inboundFacets].join()}|${onlineOnly}|${activeFilter}`}
-          onRowClick={(user) => select(user.id === selected ? null : user.id)}
-          activeRowKey={selected && selected !== 'new' ? selected : null}
-          loading={read.pristine && read.loading} aria-label={t('users.caption')}
-          emptyState={<EmptyState headingLevel={3}
-            title={t(users === null ? 'users.empty.notRead' : users.length ? 'users.empty.noMatch' : 'users.empty.none')}
-            description={t(users === null ? 'users.empty.unknown' : users.length ? 'users.empty.tryOther'
-              : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')}
-            actions={users !== null && !users.length ? <Button variant="primary" disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button> : undefined} />} />
-      </CardBody>
-    </Card>
+  const accountTable = (
+    <DataTable data={visible} columns={columns} rowKey={(user) => user.id} {...accountPrefs} stackBelow={720}
+      resetPageKey={`${query}|${[...statusFacets].join()}|${[...inboundFacets].join()}|${onlineOnly}`}
+      onRowClick={(user) => select(user.id === selected ? null : user.id)}
+      activeRowKey={selected && selected !== 'new' ? selected : null}
+      loading={read.pristine && read.loading} aria-label={t('users.caption')}
+      emptyState={<EmptyState headingLevel={3}
+        title={t(users === null ? 'users.empty.notRead' : users.length ? 'users.empty.noMatch' : 'users.empty.none')}
+        description={t(users === null ? 'users.empty.unknown' : users.length ? 'users.empty.tryOther'
+          : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')}
+        actions={users !== null && !users.length ? <Button variant="primary" disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button> : undefined} />} />
+  );
+  const sessionTable = (
+    <DataTable data={sessions ?? []} columns={sessionColumns} rowKey={(session) => session.id} {...sessionPrefs} stackBelow={720}
+      loading={runtime.pristine && runtime.loading} aria-label={t('users.sessionsCaption')}
+      emptyState={<EmptyState headingLevel={3} size="sm"
+        title={sessions === null ? t('users.sessions.notObserved') : t('users.sessions.none')}
+        description={sessions === null ? (runtime.failure?.title ?? t('users.sessions.notReported')) : t('users.sessions.nobody')} />} />
   );
 
   const inboundOptions = (read.data?.managed_inbounds ?? []).map((inbound) => ({
@@ -287,7 +269,7 @@ export function Users() {
   }));
   const online = runtimeAvailable ? (users ?? []).filter((user) => (usage.get(user.id)?.active_sessions ?? 0) > 0).length : null;
   const filtering = statusFacets.size > 0 || inboundFacets.size > 0 || onlineOnly || query.trim() !== '';
-  const panel = viewFilter !== null && (
+  const panel = (
     <ConsolePanel>
       <ConsolePanelSection>
         <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
@@ -316,26 +298,36 @@ export function Users() {
       </ConsolePanelSection>
       <ConsolePanelSection>
         <div style={{ display: 'grid', justifyItems: 'start', gap: 'var(--stratum-space-2)' }}>
-          <Button size="sm" variant="ghost" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>
-          <Button size="sm" variant="ghost" icon={<IconUsers />} onClick={() => navigate('users', 'sessions')}>{t('console.users.sessions')}</Button>
+          <Button size="sm" variant="ghost" icon={<IconUsers />} onClick={() => navigate('users', view === 'sessions' ? 'all' : 'sessions')}>
+            {t(view === 'sessions' ? 'console.users.all' : 'console.users.sessions')}
+          </Button>
           <Button size="sm" variant="ghost" icon={<IconFilter />} disabled={!filtering} onClick={() => {
             setStatusFacets(new Set()); setInboundFacets(new Set()); setOnlineOnly(false); setQuery('');
-            if (view !== 'all') navigate('users', 'all');
           }}>{t('console.clearFilters')}</Button>
-          <Button size="sm" variant="ghost" icon={<IconRefresh />} onClick={() => { void read.reload(); void runtime.reload(); void refresh(); }}>{t('users.refresh')}</Button>
         </div>
       </ConsolePanelSection>
     </ConsolePanel>
   );
 
+  const countBadge = (count: number | null, one: MessageKey, many: MessageKey) => count === null
+    ? <Badge variant="unknown" size="sm">{t('users.notRead')}</Badge>
+    : <Badge size="sm">{count === 1 ? t(one) : t(many, { count })}</Badge>;
+
   return (
-    <Screen header={<PageHeader title={t(titleKey)} description={t(view === 'sessions' ? 'users.sessionsFromDaemon' : 'users.description')}
-      meta={users ? <Badge size="sm">{total === 1 ? t('users.count.one') : t('users.count.other', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('users.notRead')}</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>} />}>
+    <Screen header={view === 'sessions'
+      ? <PageHeader title={t('console.users.sessions')}
+          description={runtime.data ? tx('users.sessionsObserved', { time: <Timestamp value={runtime.data.observed_at} display="relative" size="sm" /> }) : t('users.sessionsFromDaemon')}
+          meta={sessions === null ? <Badge variant="unknown" size="sm">{t('users.sessions.notObserved')}</Badge> : <Badge size="sm">{sessions.length}</Badge>}
+          actions={<Switch size="sm" checked={live} onCheckedChange={setLive} disabled={!daemon || !!daemonError}>{t('users.live')}</Switch>} />
+      : <PageHeader title={t('nav.users')} description={t('users.description')}
+          meta={countBadge(users ? total : null, 'users.count.one', 'users.count.other')}
+          actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>} />}>
       {panel}
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('users.tryAgain')}</Button>} />}
+      {runtime.failure && !daemonError && <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>}
 
-      {showAccounts && accounts}
+      {view === 'sessions' ? sessionTable : accountTable}
+
       <Drawer open={detailOpen && !!read.data && mutation.spec === null} onOpenChange={(open) => { if (!open) closeDetail(); }} side="right" size="lg"
         title={selectedUser ? selectedUser.username || selectedUser.id : t('users.add')}
         description={selectedUser ? <UserStatus user={selectedUser} usage={usage.get(selectedUser.id)} runtimeAvailable={runtimeAvailable} /> : undefined}
@@ -345,36 +337,18 @@ export function Users() {
           <Button type="submit" form="user-detail-editor" variant="primary" disabled={!editorCurrent}>{t('users.review')}</Button></FormActions>
         </div> : undefined}>
         {read.data && (
-            <UserDetail user={selectedUser} catalog={read.data} usage={selectedUser ? usage.get(selectedUser.id) : undefined}
-              runtimeAvailable={runtimeAvailable} sessions={sessions} current={current} tab={tab} onTab={changeTab}
-              onClose={closeDetail} draft={editing?.draft ?? null} editorCurrent={!!editorCurrent} formError={formError}
-              onDraftChange={(draft) => { if (editing) { setEditing({ ...editing, draft }); setFormError(null); } }}
-              onSubmit={submit}
-              onReloadDraft={() => openEditor(selectedUser ? users?.find((user) => user.id === selectedUser.id) ?? null : null)}
-              onToggle={(enabled) => { if (selectedUser) reviewState(selectedUser, enabled); }}
-              onReset={() => { if (selectedUser) reviewReset(selectedUser); }}
-              onKick={(session) => { if (selectedUser) reviewKick(selectedUser, session); }}
-              onRemove={() => { if (selectedUser) reviewRemove(selectedUser); }} />
+          <UserDetail user={selectedUser} catalog={read.data} usage={selectedUser ? usage.get(selectedUser.id) : undefined}
+            runtimeAvailable={runtimeAvailable} sessions={sessions} current={current} tab={tab} onTab={changeTab}
+            onClose={closeDetail} draft={editing?.draft ?? null} editorCurrent={!!editorCurrent} formError={formError}
+            onDraftChange={(draft) => { if (editing) { setEditing({ ...editing, draft }); setFormError(null); } }}
+            onSubmit={submit}
+            onReloadDraft={() => openEditor(selectedUser ? users?.find((user) => user.id === selectedUser.id) ?? null : null)}
+            onToggle={(enabled) => { if (selectedUser) reviewState(selectedUser, enabled); }}
+            onReset={() => { if (selectedUser) reviewReset(selectedUser); }}
+            onKick={(session) => { if (selectedUser) reviewKick(selectedUser, session); }}
+            onRemove={() => { if (selectedUser) reviewRemove(selectedUser); }} />
         )}
       </Drawer>
-
-      {showSessions && <Card variant="outlined" padding="none">
-        <CardHeader title={t('users.sessions')} headingLevel={2} padding="sm"
-          description={runtime.data ? tx('users.sessionsObserved', { time: <Timestamp value={runtime.data.observed_at} display="relative" size="sm" /> }) : t('users.sessionsFromDaemon')}
-          actions={<Row gap="var(--stratum-space-6)" wrap={false}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-4)', fontSize: 'var(--stratum-text-sm)' }}>
-              <Switch checked={live} onCheckedChange={setLive} aria-label={t('users.liveLabel')} disabled={!daemon || !!daemonError} /> {t('users.live')}
-            </label>
-            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={runtime.loading} onClick={() => void runtime.reload()}>{t('users.refresh')}</Button>
-          </Row>} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={sessions ?? []} columns={sessionColumns} rowKey={(session) => session.id} density="compact" stickyHeader
-            loading={runtime.pristine && runtime.loading} captionHidden caption={t('users.sessionsCaption')}
-            emptyState={<EmptyState headingLevel={3} size="sm"
-              title={sessions === null ? t('users.sessions.notObserved') : t('users.sessions.none')}
-              description={sessions === null ? (runtime.failure?.title ?? t('users.sessions.notReported')) : t('users.sessions.nobody')} />} />
-        </CardBody>
-      </Card>}
 
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();

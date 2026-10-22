@@ -301,3 +301,6 @@ export { BarList } from './data/BarList/BarList';
 export type { BarListItem, BarListProps } from './data/BarList/BarList';
 export { DescriptionList } from './components/DescriptionList/DescriptionList';
 export type { DescriptionItem, DescriptionListProps } from './components/DescriptionList/DescriptionList';
+export { DataTable } from './data/DataTable/DataTable';
+export type { DataTableProps, DataTableColumn } from './data/DataTable/DataTable';
+export type { TableSort, TableSortDirection } from './data/Table/Table';

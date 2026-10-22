@@ -41,17 +41,7 @@
     "@floating-ui/react": "^0.27.20",
     "clsx": "^2.1.1"
   },
-  "peerDependenciesMeta": {
-    "@tanstack/react-table": {
-      "optional": true
-    },
-    "@tanstack/react-virtual": {
-      "optional": true
-    }
-  },
   "devDependencies": {
-    "@tanstack/react-table": "^9.1.2",
-    "@tanstack/react-virtual": "^3.14.9",
     "@types/node": "^26.2.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
