@@ -85,7 +85,8 @@ import { NodeSecurity } from './screens/NodeSecurity';
 import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { ConsoleShell } from './shell/ConsoleShell';
-import { useConsoleDomains } from './shell/domains';
+import { useRailPages } from './shell/rail';
+import { SettingsOverview } from './screens/SettingsOverview';
 import { NavigateContext, ScreenViewContext } from './shell/view';
 import { LanguageSwitcher, useT, type MessageKey } from './i18n';
 
@@ -110,6 +111,7 @@ const SCREENS = {
   vpn: { title: 'VPN', icon: <IconTunnel />, render: () => <VPN /> },
   forwarding: { title: 'Forwarding', icon: <IconForward />, render: () => <Forwarding /> },
   connectivity: { title: 'Connectivity', icon: <IconSignal />, render: () => <Connectivity /> },
+  config: { title: 'Settings overview', icon: <IconSettings />, render: () => <SettingsOverview /> },
 } as const;
 
 type ScreenKey = keyof typeof SCREENS;
@@ -119,7 +121,7 @@ const SCREEN_TITLE_KEYS: Partial<Record<string, MessageKey>> = {
   overview: 'nav.overview', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity', profiles: 'nav.profiles',
   certificates: 'nav.certificates', peers: 'nav.peers', paths: 'nav.paths', inbounds: 'nav.inbounds', settings: 'nav.settings',
   runtime: 'nav.daemon', diagnostics: 'nav.diagnostics', rules: 'nav.rules', dns: 'nav.dns', flows: 'nav.flows', vpn: 'nav.vpn',
-  forwarding: 'nav.forwarding', connectivity: 'nav.connectivity', nodeSecurity: 'nav.nodeSecurity', addressBook: 'nav.addressBook',
+  forwarding: 'nav.forwarding', connectivity: 'nav.connectivity', config: 'console.settingsOverview', nodeSecurity: 'nav.nodeSecurity', addressBook: 'nav.addressBook',
 };
 
 /**
@@ -354,7 +356,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [layout, setLayout] = useState<'console' | 'classic'>(() => {
     try { return localStorage.getItem('xtier.layout') === 'classic' ? 'classic' : 'console'; } catch { return 'console'; }
   });
-  const domains = useConsoleDomains(screen, (key, view) => navigate(key as ScreenKey, view ?? null));
+  const railPages = useRailPages();
   const switchLayout = () => setLayout((current) => {
     const next = current === 'console' ? 'classic' : 'console';
     try { localStorage.setItem('xtier.layout', next); } catch { /* storage unavailable */ }
@@ -478,7 +480,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
     return (
       <ConsoleShell
         brand={<Mark size={22} />}
-        domains={domains}
+        pages={railPages}
         screen={screen}
         view={SUB_RENDER[`${screen}/${sub}`] ? null : sub}
         onNavigate={(key, view) => navigate(key as ScreenKey, view)}
@@ -494,7 +496,8 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
             />
           </>
         }
-        panelFooter={daemon ? t('shell.apiVersion', { version: daemon.api_version }) : t('shell.apiVersionUnread')}
+        collapseLabel={t('console.collapsePanel')}
+        expandLabel={t('console.expandPanel')}
         barStart={<strong style={{ fontSize: 'var(--stratum-text-sm)' }}>{local?.display_name || t('shell.thisNode')}</strong>}
         barEnd={
           <>

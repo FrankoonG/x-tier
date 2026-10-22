@@ -65,3 +65,17 @@ export function PanelSplit({ label, parts }: { label: string; parts: { label: st
 export function PanelCard({ children }: { children: ReactNode }) {
   return <div className="xtier-pcard">{children}</div>;
 }
+
+/** Label and value rows, for a handful of facts. */
+export function PanelFacts({ items }: { items: { label: string; value: ReactNode }[] }) {
+  return (
+    <dl className="xtier-pfacts">
+      {items.map((item) => (
+        <div key={item.label}>
+          <dt>{item.label}</dt>
+          <dd>{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}

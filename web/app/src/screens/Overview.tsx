@@ -8,8 +8,8 @@
  * ======================================================================== */
 import type { ReactNode } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Columns, IconAlert, IconCheck, IconDaemon, IconIdentity, PageHeader, Screen,
-  Stat, StatGroup, StateMatrix, Timestamp,
+  Badge, Button, ByteSize, Card, CardBody, CardHeader, Columns, IconAlert, IconCheck, PageHeader, Screen,
+  Stat, StatGroup, StatusDot, Timestamp,
 } from '@stratum/ui';
 import type { IdentityState } from '../api/types';
 import { runtimeStatus } from '../api/runtimeStatus';
@@ -22,7 +22,9 @@ import { FailureNotice } from '../components/FailureNotice';
 import { NodeId } from '../components/NodeId';
 import { isExpired } from './users/userDraft';
 import { useT } from '../i18n';
-import { Word } from '../components/Word';
+import { ConsolePanel, PanelGroup, PanelLinks } from '../shell/panelSlot';
+import { PanelCard, PanelFacts, PanelHealth } from '../shell/panel';
+import '../shell/overview.css';
 
 function identityStatus(state: IdentityState | undefined) {
   if (!state) return undefined;
@@ -94,8 +96,59 @@ export function Overview() {
   }
   const everythingRead = local && userList && routeList && (daemon || daemonError);
 
+  const charged = new Map((runtime.data?.usage ?? []).map((item) => [item.user_id, item.charged_bytes]));
+  const topUsers = runtime.data && !runtime.failure
+    ? (userList ?? []).map((user) => ({ id: user.id, name: user.username || user.id, bytes: charged.get(user.id) ?? 0 }))
+      .filter((item) => item.bytes > 0).sort((a, b) => b.bytes - a.bytes).slice(0, 6)
+    : null;
+  const bound = daemon && !daemonError ? daemon.xray.inbounds.filter((item) => item.state === 'bound').length : null;
+  const health = (state: string | undefined) => state === 'running' ? 'ok' as const : state === 'failed' ? 'failed' as const : state ? 'degraded' as const : 'unknown' as const;
+
+  const panel = (
+    <ConsolePanel>
+      <PanelGroup>
+        <PanelCard>
+          <strong style={{ fontSize: 'var(--stratum-text-md)' }}>{local?.display_name || t('shell.thisNode')}</strong>
+          {identity?.node_id && <NodeId value={identity.node_id} />}
+          {local && (
+            <div style={{ display: 'flex', gap: 'var(--stratum-space-3)', flexWrap: 'wrap' }}>
+              <Badge size="xs" variant={identity?.state === 'backed' ? 'success' : 'warning'}>{identity ? stateWord(identity.state) : '—'}</Badge>
+              <Badge size="xs" variant="neutral">{t('console.revision', { revision: local.revision })}</Badge>
+            </div>
+          )}
+        </PanelCard>
+      </PanelGroup>
+      <PanelGroup title={t('overview.runtime')}>
+        <PanelHealth items={[
+          { label: t('overview.daemon'), status: daemonError ? 'unknown' : health(daemon?.state), value: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : '—' },
+          { label: 'Xray', status: daemonError ? 'unknown' : health(daemon?.xray.state), value: daemon && !daemonError ? stateWord(daemon.xray.state) : '—' },
+          { label: 'rendr', status: daemonError ? 'unknown' : health(daemon?.rendr.state), value: daemon && !daemonError ? stateWord(daemon.rendr.state) : '—' },
+        ]} />
+        <PanelFacts items={[
+          { label: t('overview.started'), value: daemon && !daemonError ? <Timestamp value={daemon.started_at} display="relative" size="sm" /> : '—' },
+          { label: t('overview.applied'), value: daemon && !daemonError ? t('overview.revisionN', { n: daemon.reconcile.applied_revision }) : '—' },
+          { label: t('console.listeners'), value: bound !== null && inbounds ? `${bound} / ${inbounds.filter((item) => item.enabled).length}` : '—' },
+          { label: t('nav.peers'), value: peerCount ?? '—' },
+        ]} />
+      </PanelGroup>
+      <PanelGroup>
+        <div style={{ display: 'grid', gap: 'var(--stratum-space-4)' }}>
+          <Button variant="default" size="sm" onClick={() => goTo('paths')}>{t('nav.paths')}</Button>
+          <Button variant="default" size="sm" onClick={() => goTo('diagnostics')}>{t('nav.diagnostics')}</Button>
+        </div>
+      </PanelGroup>
+      <PanelGroup>
+        <PanelLinks links={[
+          { label: t('console.settingsOverviewLink'), onClick: () => goTo('config') },
+          { label: t('console.daemonDetails'), onClick: () => goTo('runtime') },
+        ]} />
+      </PanelGroup>
+    </ConsolePanel>
+  );
+
   return (
     <Screen header={<PageHeader title={t('nav.overview')} description={t('overview.description')} />}>
+      {panel}
       <Card variant="outlined">
         <CardBody>
           <StatGroup label={t('overview.stats')} separators>
@@ -136,30 +189,39 @@ export function Overview() {
 
       <Columns>
         <Card variant="outlined">
-          <CardHeader headingLevel={2} title={<Titled icon={<IconIdentity />}>{t('overview.node')}</Titled>} />
+          <CardHeader headingLevel={2} title={t('overview.topTraffic')} description={t('overview.topTrafficHelp')} />
           <CardBody>
-            {localError ? <FailureNotice failure={adviseFailure(localError)} variant="inline" /> : (
-              <StateMatrix label={t('overview.node')} layout="stack" dimensions={[
-                { key: 'name', label: t('overview.name'), value: local?.display_name || null },
-                { key: 'identity', label: t('overview.identity'), value: identity ? <Word>{stateWord(identity.state)}</Word> : null, status: identityStatus(identity?.state) },
-                { key: 'node', label: t('overview.nodeId'), value: identity?.node_id ? <NodeId value={identity.node_id} /> : null },
-                { key: 'revision', label: t('overview.revision'), value: local ? String(local.revision) : null },
-              ]} />
-            )}
+            {topUsers === null ? <p style={{ margin: 0, color: 'var(--stratum-text-muted)' }}>{t('overview.daemonNotObserved')}</p>
+              : topUsers.length === 0 ? <p style={{ margin: 0, color: 'var(--stratum-text-muted)' }}>{t('overview.noTraffic')}</p>
+              : <ul className="xtier-bars">
+                  {topUsers.map((item) => (
+                    <li key={item.id}>
+                      <span className="xtier-bars__label">{item.name}</span>
+                      <span className="xtier-bars__track"><span style={{ inlineSize: `${Math.max(2, (item.bytes / topUsers[0]!.bytes) * 100)}%` }} /></span>
+                      <span className="xtier-bars__value"><ByteSize bytes={item.bytes} base="decimal" size="sm" /></span>
+                    </li>
+                  ))}
+                </ul>}
           </CardBody>
         </Card>
         <Card variant="outlined">
-          <CardHeader headingLevel={2} title={<Titled icon={<IconDaemon />}>{t('overview.runtime')}</Titled>} />
-          <CardBody>
-            {daemonError ? <FailureNotice failure={adviseFailure(daemonError)} variant="inline" /> : (
-              <StateMatrix label={t('overview.runtime')} layout="stack" dimensions={[
-                { key: 'daemon', label: t('overview.daemon'), value: daemon ? <Word>{stateWord(daemon.state)}</Word> : null, status: daemon ? (daemon.state === 'running' ? 'ok' : 'inactive') : 'unknown' },
-                { key: 'started', label: t('overview.started'), value: daemon ? <Timestamp value={daemon.started_at} display="relative" /> : null },
-                { key: 'applied', label: t('overview.applied'), value: daemon ? <Word>{t('overview.revisionN', { n: daemon.reconcile.applied_revision })}</Word> : null,
-                  status: daemon ? (daemon.reconcile.state === 'applied' ? 'ok' : daemon.reconcile.state === 'failed' ? 'failed' : 'degraded') : undefined },
-                { key: 'xray', label: 'Xray', value: daemon ? <Word>{stateWord(daemon.xray.state)}</Word> : null, status: runtimeStatus(daemon?.xray.state) },
-                { key: 'rendr', label: 'Rendr', value: daemon ? <Word>{stateWord(daemon.rendr.state)}</Word> : null, status: runtimeStatus(daemon?.rendr.state) },
-              ]} />
+          <CardHeader headingLevel={2} title={t('nav.routes')} description={t('overview.routesHelp')} />
+          <CardBody padding="none">
+            {routeList === null ? <p style={{ margin: 0, padding: 'var(--stratum-space-6) var(--stratum-space-8)', color: 'var(--stratum-text-muted)' }}>{t('overview.notRead')}</p> : (
+              <ul className="xtier-routelist">
+                {routeList.map((route) => (
+                  <li key={route.id}>
+                    <StatusDot status={route.enabled ? 'ok' : 'inactive'} label={route.enabled ? t('console.users.enabled') : t('console.users.disabled')} size="sm" />
+                    <div style={{ display: 'grid', gap: 2, minInlineSize: 0, flex: 1 }}>
+                      <strong>{route.name || route.id}</strong>
+                      <span style={{ fontSize: 'var(--stratum-text-xs)', color: 'var(--stratum-text-muted)' }}>
+                        {route.strategy} · {route.networks.join('/').toUpperCase()} · {route.bound_inbounds.length ? route.bound_inbounds.join(', ') : t('overview.routeUnused')}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+                {routeList.length === 0 && <li style={{ color: 'var(--stratum-text-muted)' }}>{t('console.empty.routes')}</li>}
+              </ul>
             )}
           </CardBody>
         </Card>

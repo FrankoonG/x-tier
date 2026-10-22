@@ -13,6 +13,8 @@ import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { UserDetail, type DetailTab } from './users/UserDetail';
 import { useNavigate, useScreenView } from '../shell/view';
+import { ConsolePanel, PanelFacets, PanelGroup, PanelLinks } from '../shell/panelSlot';
+import { PanelStats } from '../shell/panel';
 import '../shell/detail.css';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
@@ -45,8 +47,16 @@ export function Users() {
   const view = useScreenView();
   const viewFilter: Filter | null = view === 'new' ? 'all' : view === 'all' || view === 'enabled' || view === 'disabled' || view === 'expired' ? view : null;
   const navigate = useNavigate();
-  const activeFilter = viewFilter ?? filter;
+  const activeFilter = viewFilter ? 'all' : filter;
   const showAccounts = view !== 'sessions';
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled' | 'expired'>>(new Set());
+  const [inboundFacets, setInboundFacets] = useState<Set<string>>(new Set());
+  const [onlineOnly, setOnlineOnly] = useState(false);
+  // A view from a link (#/users/enabled) starts the status facet there.
+  useEffect(() => {
+    if (view === 'enabled' || view === 'disabled' || view === 'expired') setStatusFacets(new Set([view]));
+    else if (view === 'all') setStatusFacets(new Set());
+  }, [view]);
   const showSessions = view === null || view === 'sessions';
   const users = read.data?.users ?? null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
@@ -69,9 +79,13 @@ export function Users() {
       if (activeFilter === 'enabled' && !user.enabled) return false;
       if (activeFilter === 'disabled' && user.enabled) return false;
       if (activeFilter === 'expired' && !isExpired(user)) return false;
+      if (statusFacets.size && !((statusFacets.has('enabled') && user.enabled) || (statusFacets.has('disabled') && !user.enabled)
+        || (statusFacets.has('expired') && isExpired(user)))) return false;
+      if (inboundFacets.size && !user.inbound_ids.some((id) => inboundFacets.has(id))) return false;
+      if (onlineOnly && !(usage.get(user.id)?.active_sessions)) return false;
       return !search || [user.id, user.username, user.comment ?? ''].some((value) => value.toLowerCase().includes(search));
     });
-  }, [users, query, activeFilter]);
+  }, [users, query, activeFilter, statusFacets, inboundFacets, onlineOnly, usage]);
 
   const label = (user: PublicUser) => user.username || user.id;
   const openEditor = (existing: PublicUser | null) => {
@@ -237,7 +251,7 @@ export function Users() {
     <Card variant="outlined" padding="none">
       <CardHeader title={t('users.accounts')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
         loading={read.loading || runtime.loading} onClick={() => { void read.reload(); void runtime.reload(); void refresh(); }}>{t('users.refresh')}</Button>} />
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--stratum-space-6)', padding: 'var(--stratum-space-5) var(--stratum-space-6)', borderBlockEnd: '1px solid var(--stratum-border-subtle)' }}>
+      {viewFilter === null && <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--stratum-space-6)', padding: 'var(--stratum-space-5) var(--stratum-space-6)', borderBlockEnd: '1px solid var(--stratum-border-subtle)' }}>
         <SearchInput value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
           aria-label={t('users.filter')} placeholder={t('users.filterPlaceholder')} size="sm" style={{ inlineSize: 'min(100%, 22rem)' }} />
         {viewFilter === null && <SegmentedControl label={t('users.show')} size="sm" value={filter} onValueChange={(value) => setFilter(value as Filter)} items={[
@@ -246,7 +260,7 @@ export function Users() {
           { value: 'disabled', children: filterLabel('users.filter.disabled', 'users.filter.disabledCount', total - enabledCount) },
           { value: 'expired', children: filterLabel('users.filter.expired', 'users.filter.expiredCount', expiredCount) },
         ]} />}
-      </div>
+      </div>}
       {runtime.failure && !daemonError && <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
         <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>
       </div>}
@@ -264,10 +278,62 @@ export function Users() {
     </Card>
   );
 
+  const inboundOptions = (read.data?.managed_inbounds ?? []).map((inbound) => ({
+    value: inbound.id, label: inbound.name || inbound.id,
+    count: users ? users.filter((user) => user.inbound_ids.includes(inbound.id)).length : null,
+  }));
+  const online = runtimeAvailable ? (users ?? []).filter((user) => (usage.get(user.id)?.active_sessions ?? 0) > 0).length : null;
+  const filtering = statusFacets.size > 0 || inboundFacets.size > 0 || onlineOnly || query.trim() !== '';
+  // Shown in the console panel when there is one; inline above the list otherwise.
+  const panel = viewFilter !== null && (
+    <ConsolePanel>
+      <PanelGroup>
+        <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)}
+          placeholder={t('users.filterPlaceholder')} aria-label={t('users.filter')} />
+      </PanelGroup>
+      <PanelGroup>
+        <PanelStats items={[
+          { label: t('console.users.enabled'), value: users ? enabledCount : null, hint: users ? t('console.ofTotal', { total }) : undefined },
+          { label: t('console.online'), value: online, hint: t('console.sessionsNow'), onClick: () => navigate('users', 'sessions') },
+        ]} />
+      </PanelGroup>
+      <PanelGroup title={t('console.facet.status')}>
+        <PanelFacets selected={statusFacets} onChange={setStatusFacets} options={[
+          { value: 'enabled', label: t('console.users.enabled'), count: users ? enabledCount : null },
+          { value: 'disabled', label: t('console.users.disabled'), count: users ? total - enabledCount : null },
+          { value: 'expired', label: t('console.users.expired'), count: users ? expiredCount : null },
+        ]} />
+      </PanelGroup>
+      {inboundOptions.length > 0 && (
+        <PanelGroup title={t('nav.inbounds')}>
+          <PanelFacets selected={inboundFacets} onChange={setInboundFacets} options={inboundOptions} />
+        </PanelGroup>
+      )}
+      <PanelGroup title={t('console.facet.activity')}>
+        <label className="xtier-detail__switch">
+          <Switch checked={onlineOnly} onCheckedChange={setOnlineOnly} disabled={!runtimeAvailable} aria-label={t('console.onlineOnly')} />
+          {t('console.onlineOnly')}
+        </label>
+      </PanelGroup>
+      <PanelGroup>
+        <PanelLinks links={[
+          { label: t('users.add'), onClick: () => select('new'), disabled: !current },
+          { label: t('console.users.sessions'), onClick: () => navigate('users', 'sessions') },
+          { label: t('console.clearFilters'), disabled: !filtering, onClick: () => {
+            setStatusFacets(new Set()); setInboundFacets(new Set()); setOnlineOnly(false); setQuery('');
+            if (view !== 'all') navigate('users', 'all');
+          } },
+          { label: t('users.refresh'), onClick: () => { void read.reload(); void runtime.reload(); void refresh(); } },
+        ]} />
+      </PanelGroup>
+    </ConsolePanel>
+  );
+
   return (
     <Screen header={<PageHeader title={t(titleKey)} description={t(view === 'sessions' ? 'users.sessionsFromDaemon' : 'users.description')}
       meta={users ? <Badge size="sm">{total === 1 ? t('users.count.one') : t('users.count.other', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('users.notRead')}</Badge>}
       actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button>} />}>
+      {panel}
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('users.tryAgain')}</Button>} />}
 
       {showAccounts && (

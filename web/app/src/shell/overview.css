@@ -1,0 +1,65 @@
+/* Settings overview cards (SettingsOverview.tsx). */
+.xtier-ov-page {
+  display: grid;
+  gap: var(--stratum-space-8);
+  padding: var(--stratum-space-8) var(--stratum-space-10) var(--stratum-space-16);
+}
+.xtier-ov {
+  display: grid;
+  gap: var(--stratum-space-5);
+  padding: var(--stratum-space-8) var(--stratum-space-10);
+  border: 1px solid var(--stratum-border-subtle);
+  border-radius: var(--stratum-radius-xl);
+  background: var(--stratum-surface);
+  min-inline-size: 0;
+}
+.xtier-ov__title {
+  display: flex;
+  align-items: center;
+  gap: var(--stratum-space-4);
+  margin: 0;
+  font-size: var(--stratum-text-md);
+  font-weight: var(--stratum-weight-semibold);
+}
+.xtier-ov__count {
+  font-size: var(--stratum-text-xs);
+  font-weight: var(--stratum-weight-normal, 400);
+  color: var(--stratum-text-muted);
+}
+.xtier-ov__empty, .xtier-ov__more {
+  margin: 0;
+  font-size: var(--stratum-text-sm);
+  color: var(--stratum-text-muted);
+}
+.xtier-ov__links { display: flex; gap: var(--stratum-space-10); }
+.xtier-ov__links button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--stratum-accent-fg);
+  font: inherit;
+  font-size: var(--stratum-text-sm);
+  cursor: pointer;
+}
+.xtier-ov__links button:hover { text-decoration: underline; }
+.xtier-ov__dot {
+  display: inline-block;
+  inline-size: 0.45rem;
+  block-size: 0.45rem;
+  margin-inline-end: var(--stratum-space-4);
+  border-radius: var(--stratum-radius-full);
+  background: var(--stratum-text-subtle);
+  vertical-align: middle;
+}
+.xtier-ov__dot[data-on] { background: var(--stratum-success); }
+
+/* Dashboard widgets (Overview.tsx). */
+.xtier-bars { display: grid; gap: var(--stratum-space-5); margin: 0; padding: 0; list-style: none; }
+.xtier-bars > li { display: grid; grid-template-columns: 8rem 1fr auto; align-items: center; gap: var(--stratum-space-6); font-size: var(--stratum-text-sm); }
+.xtier-bars__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xtier-bars__track { block-size: 0.5rem; border-radius: var(--stratum-radius-full); background: var(--stratum-surface-sunken); overflow: hidden; }
+.xtier-bars__track > span { display: block; block-size: 100%; border-radius: inherit; background: var(--stratum-accent); }
+.xtier-bars__value { font-variant-numeric: tabular-nums; color: var(--stratum-text-secondary); }
+.xtier-routelist { display: grid; margin: 0; padding: 0; list-style: none; }
+.xtier-routelist > li { display: flex; align-items: center; gap: var(--stratum-space-6); padding: var(--stratum-space-6) var(--stratum-space-8); border-block-start: 1px solid var(--stratum-border-subtle); font-size: var(--stratum-text-sm); }
+.xtier-routelist > li:first-child { border-block-start: 0; }
