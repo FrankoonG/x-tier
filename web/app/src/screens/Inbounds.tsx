@@ -1,10 +1,10 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, Drawer, EmptyState, FormActions,
-  IconMore, IconPlus, IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator,
-  PageHeader, Row, Screen, SearchInput, Switch, Table, Tag,
+  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions,
+  IconMore, IconPlus, InlineMessage, Menu, MenuItem, MenuSeparator,
+  PageHeader, Screen, SearchInput, SelectionActions, Switch, Tag,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
+import type { DataTableColumn } from '@stratum/ui';
 import type { InboundConfig, InboundProtocolsResponse, InboundsResponse, PeersResponse, XrayProfilesResponse } from '../api/types';
 import { getInboundProtocols, getInbounds, getPeers, getXrayProfiles, mutations } from '../api/control';
 import { getCertificates, type CertificateInventory } from '../api/certificates';
@@ -13,6 +13,8 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { InboundEditor } from './inbounds/InboundEditor';
 import {
   buildInboundInput, inboundID, inboundProtocol, legacyInbound, newInboundDraft, type InboundDraft,
@@ -37,6 +39,11 @@ export function Inbounds() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled'>>(new Set());
+  const [protocolFacets, setProtocolFacets] = useState<Set<string>>(new Set());
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const prefs = useTablePrefs('inbounds');
   const rows = read.data ? read.data.inbounds ?? [] : null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
   const protocolReady = catalog.data !== null && catalog.failure === null;
@@ -44,9 +51,15 @@ export function Inbounds() {
     && (!editing?.existing || rows?.some((row) => inboundID(row) === inboundID(editing.existing!)));
   const visible = useMemo(() => {
     const search = query.trim().toLowerCase();
-    return (rows ?? []).filter((row) => !search || [inboundID(row), row.name, inboundProtocol(row), row.listen]
-      .some((value) => value?.toLowerCase().includes(search)));
-  }, [rows, query]);
+    return (rows ?? []).filter((row) => {
+      if (statusFacets.size && !statusFacets.has(row.enabled ? 'enabled' : 'disabled')) return false;
+      if (protocolFacets.size && !protocolFacets.has(inboundProtocol(row))) return false;
+      return !search || [inboundID(row), row.name, inboundProtocol(row), row.listen]
+        .some((value) => value?.toLowerCase().includes(search));
+    });
+  }, [rows, query, statusFacets, protocolFacets]);
+  const label = (row: InboundConfig) => row.name || inboundID(row);
+  const protocolLabel = (name: string) => catalog.data?.protocols.find((item) => item.name === name)?.label ?? name;
 
   const openEditor = (existing: InboundConfig | null) => {
     if (!current || !protocolReady) return;
@@ -72,6 +85,22 @@ export function Inbounds() {
       title: t('inbounds.deleteNamed', { name: row.name || inboundID(row) }), confirmLabel: t('inbounds.delete'), destructive: true,
       description: t('inbounds.deleteHelp'),
     });
+  };
+
+  type Bulk = 'enable' | 'disable' | 'delete';
+  const checkedRows = (rows ?? []).filter((row) => checked.has(inboundID(row)));
+  const bulkTargets = (kind: Bulk) => kind === 'enable' ? checkedRows.filter((row) => !row.enabled)
+    : kind === 'disable' ? checkedRows.filter((row) => row.enabled) : checkedRows;
+  const bulk = (kind: Bulk) => {
+    if (!current) return;
+    reviewBulk({
+      targets: bulkTargets(kind), label, expectedRevision: read.data?.revision, destructive: kind === 'delete',
+      operation: (row) => kind === 'delete' ? mutations.inboundRemove(inboundID(row)) : mutations.inboundState(inboundID(row), kind === 'enable'),
+      single: (row) => kind === 'delete' ? reviewRemove(row) : reviewState(row, kind === 'enable'),
+      title: (count) => t(`inbounds.bulk.${kind}`, { count }),
+      confirmLabel: t(kind === 'enable' ? 'inbounds.enable' : kind === 'disable' ? 'inbounds.disable' : 'inbounds.delete'),
+      help: t(kind === 'enable' ? 'inbounds.enableHelp' : kind === 'disable' ? 'inbounds.disableHelp' : 'inbounds.deleteHelp'),
+    }, mutation.open, t);
   };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -106,17 +135,16 @@ export function Inbounds() {
     }
   };
 
-  const columns: TableColumn<InboundConfig>[] = [
-    { key: 'identity', header: t('inbounds.col.inbound'), cell: (row) => <div style={{ display: 'grid', gap: 2 }}>
+  const columns: DataTableColumn<InboundConfig>[] = [
+    { key: 'identity', header: t('inbounds.col.inbound'), value: label, hideable: false, cell: (row) => <div style={{ display: 'grid', gap: 2 }}>
       <strong>{row.name || inboundID(row)}</strong>
       {row.name && row.name !== inboundID(row) && <Code variant="plain">{inboundID(row)}</Code>}
     </div> },
-    { key: 'protocol', header: t('inbounds.col.protocol'), width: 155, cell: (row) => <Tag size="sm">
-      {catalog.data?.protocols.find((item) => item.name === inboundProtocol(row))?.label ?? inboundProtocol(row)}
-    </Tag> },
-    { key: 'listen', header: t('inbounds.col.listen'), cell: (row) => row.listen ? <Code variant="plain">{row.listen}</Code>
+    { key: 'protocol', header: t('inbounds.col.protocol'), width: 155, value: (row) => protocolLabel(inboundProtocol(row)),
+      cell: (row) => <Tag size="sm">{protocolLabel(inboundProtocol(row))}</Tag> },
+    { key: 'listen', header: t('inbounds.col.listen'), value: (row) => row.listen ?? null, cell: (row) => row.listen ? <Code variant="plain">{row.listen}</Code>
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{inboundProtocol(row) === 'tun' ? t('inbounds.hostInterface') : t('inbounds.notSet')}</span> },
-    { key: 'purpose', header: t('inbounds.col.purpose'), width: 200, cell: (row) => <div style={{ display: 'grid', gap: 2 }}>
+    { key: 'purpose', header: t('inbounds.col.purpose'), width: 200, value: (row) => row.purpose === 'node' ? 'node' : 'user', cell: (row) => <div style={{ display: 'grid', gap: 2 }}>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-3)' }}>
         {row.purpose === 'node' ? t('inbounds.purpose.node') : t('inbounds.purpose.user')}
         {row.managed_users && <Badge size="xs" variant="accent">{t('nav.users')}</Badge>}
@@ -136,9 +164,9 @@ export function Inbounds() {
         {stateWord(observed.state)}
       </Badge>;
     } },
-    { key: 'enabled', header: t('inbounds.col.enabled'), width: 90, cell: (row) => <Switch checked={row.enabled}
+    { key: 'enabled', header: t('inbounds.col.enabled'), width: 90, hideable: false, cell: (row) => <Switch checked={row.enabled}
       aria-label={t('inbounds.enableNamed', { name: row.name || inboundID(row) })} disabled={!current} onCheckedChange={(enabled) => reviewState(row, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('inbounds.col.actions'), width: 58, align: 'end', cell: (row) => (
+    { key: 'actions', header: '', headerLabel: t('inbounds.col.actions'), width: 58, align: 'end', hideable: false, cell: (row) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('inbounds.actionsFor', { name: row.name || inboundID(row) })} />}>
         <MenuItem disabled={!current || !protocolReady} onSelect={() => openEditor(row)}>{t('inbounds.edit')}</MenuItem>
         <MenuSeparator />
@@ -147,27 +175,52 @@ export function Inbounds() {
     ) },
   ];
 
+  const enabledCount = (rows ?? []).filter((row) => row.enabled).length;
+  const protocolOptions = [...new Set((rows ?? []).map(inboundProtocol))].map((name) => ({
+    value: name, label: protocolLabel(name), count: (rows ?? []).filter((row) => inboundProtocol(row) === name).length,
+  }));
+  const filtering = statusFacets.size > 0 || protocolFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        aria-label={t('inbounds.filter')} placeholder={t('inbounds.filterPlaceholder')} />
+      <FacetMenu label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
+        { value: 'enabled', label: t('inbounds.col.enabled'), count: rows ? enabledCount : null },
+        { value: 'disabled', label: t('inbounds.disabled'), count: rows ? rows.length - enabledCount : null },
+      ]} />
+      {protocolOptions.length > 1 && (
+        <FacetMenu label={t('inbounds.col.protocol')} value={[...protocolFacets]} onChange={(next) => setProtocolFacets(new Set(next))} options={protocolOptions} />
+      )}
+      {filtering && (
+        <Button size="sm" variant="ghost" onClick={() => {
+          setStatusFacets(new Set()); setProtocolFacets(new Set()); setQuery('');
+        }}>{t('console.clearFilters')}</Button>
+      )}
+    </>
+  );
+
   return (
-    <Screen fill header={<PageHeader title={t('nav.inbounds')} description={t('inbounds.description')}
+    <Screen header={<PageHeader title={t('nav.inbounds')} description={t('inbounds.description')}
       meta={rows ? <Badge size="sm">{rows.length === 1 ? t('inbounds.count.one') : t('inbounds.count.other', { count: rows.length })}</Badge> : <Badge variant="unknown" size="sm">{t('inbounds.notRead')}</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current || !protocolReady} onClick={() => openEditor(null)}>{t('inbounds.add')}</Button>} />}>
+      actions={<>
+        <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+          <Button size="sm" disabled={!current || !bulkTargets('enable').length} onClick={() => bulk('enable')}>{t('inbounds.enable')}</Button>
+          <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => bulk('disable')}>{t('inbounds.disable')}</Button>
+          <Button size="sm" variant="danger-subtle" disabled={!current} onClick={() => bulk('delete')}>{t('inbounds.delete')}</Button>
+        </SelectionActions>
+        <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current || !protocolReady} onClick={() => openEditor(null)}>{t('inbounds.add')}</Button>
+      </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('inbounds.tryAgain')}</Button>} />}
       {catalog.failure && <FailureNotice failure={catalog.failure} actions={<Button variant="default" size="sm" onClick={() => void catalog.reload()}>{t('inbounds.retryProtocols')}</Button>} />}
-      <Card variant="outlined" padding="none" fill style={{ flex: 1 }}>
-        <CardHeader title={t('inbounds.listeners')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
-          onClick={() => { void read.reload(); void refresh(); }} loading={read.loading}>{t('inbounds.refresh')}</Button>} />
-        <div style={{ padding: 'var(--stratum-space-5) var(--stratum-space-6)', borderBlockEnd: '1px solid var(--stratum-border-subtle)' }}>
-          <SearchInput value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
-            aria-label={t('inbounds.filter')} placeholder={t('inbounds.filterPlaceholder')} size="sm" style={{ inlineSize: 'min(100%, 24rem)' }} />
-        </div>
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={visible} columns={columns} rowKey={inboundID} stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('inbounds.caption')}
-            emptyState={<EmptyState headingLevel={3} title={rows === null ? t('inbounds.empty.notRead') : rows.length ? t('inbounds.empty.noMatch') : t('inbounds.empty.none')}
-              description={rows === null ? t('inbounds.empty.notReadHelp') : rows.length ? t('inbounds.empty.noMatchHelp') : t('inbounds.empty.noneHelp')}
-              actions={rows !== null && !rows.length ? <Button variant="primary" disabled={!current || !protocolReady} onClick={() => openEditor(null)}>{t('inbounds.add')}</Button> : undefined} />} />
-        </CardBody>
-      </Card>
+      <DataTable data={visible} columns={columns} rowKey={inboundID} {...prefs} stackBelow={720} toolbar={toolbar}
+        selected={checked} onSelectedChange={setChecked} labelSelectRow={(row) => t('inbounds.selectNamed', { name: label(row) })}
+        resetPageKey={`${query}|${[...statusFacets].join()}|${[...protocolFacets].join()}`}
+        onRowClick={(row) => openEditor(row)}
+        activeRowKey={editing?.existing ? inboundID(editing.existing) : null}
+        loading={read.pristine && read.loading} aria-label={t('inbounds.caption')}
+        emptyState={<EmptyState headingLevel={3} title={rows === null ? t('inbounds.empty.notRead') : rows.length ? t('inbounds.empty.noMatch') : t('inbounds.empty.none')}
+          description={rows === null ? t('inbounds.empty.notReadHelp') : rows.length ? t('inbounds.empty.noMatchHelp') : t('inbounds.empty.noneHelp')}
+          actions={rows !== null && !rows.length ? <Button variant="primary" disabled={!current || !protocolReady} onClick={() => openEditor(null)}>{t('inbounds.add')}</Button> : undefined} />} />
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? t('inbounds.editNamed', { name: editing.existing.name || inboundID(editing.existing) }) : t('inbounds.add')}
         footer={<FormActions><Button type="button" variant="subtle" onClick={closeEditor}>{t('inbounds.cancel')}</Button>
@@ -191,7 +244,7 @@ export function Inbounds() {
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
         if (outcome === 'applied' || outcome === 'unknown') closeEditor();
-      }} onApplied={() => { closeEditor(); void refresh(); }} />
+      }} onApplied={() => { closeEditor(); setChecked(new Set()); void refresh(); }} />
     </Screen>
   );
 }

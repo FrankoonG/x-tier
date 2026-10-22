@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, CopyButton, EmptyState, IconRefresh, Latency, PageHeader, Pagination, Row, Screen,
-  Switch, Table, Timestamp, Tooltip, VisuallyHidden,
+  Badge, Button, ByteSize, Code, CopyButton, DataTable, EmptyState, Latency, PageHeader, Pagination, Row, Screen,
+  Switch, Timestamp, Tooltip, VisuallyHidden,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
+import type { DataTableColumn } from '@stratum/ui';
 import { FLOW_PAGE_LIMIT, getFlows, type FlowsResponse, type ObservedFlow, type ObservedPath } from '../api/flows';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { FailureNotice } from '../components/FailureNotice';
 import { Muted } from './rules/Facts';
 import {
@@ -57,6 +58,7 @@ export function Flows() {
   // Runtime only: not tied to the shell's status refresh, so the table moves
   // on its own only while Live is on (A-015).
   const read = useDomainRead<FlowsResponse>('flows', () => getFlows(cursor), [cursor]);
+  const prefs = useTablePrefs('flows');
   const page = read.failure ? null : read.data?.flows ?? null;
   const notObserved = read.failure && NOT_OBSERVED[read.failure.code] ? t(NOT_OBSERVED[read.failure.code]!) : null;
 
@@ -84,8 +86,8 @@ export function Flows() {
     wasAbsent.current = !!daemonError;
   }, [daemonError, read.reload]);
 
-  const columns: TableColumn<ObservedFlow>[] = [
-    { key: 'flow', header: t('flows.col.flow'), width: 170, cell: (flow) => (
+  const columns: DataTableColumn<ObservedFlow>[] = [
+    { key: 'flow', header: t('flows.col.flow'), width: 170, hideable: false, cell: (flow) => (
       <Row gap="var(--stratum-space-2)" wrap={false} align="center">
         <Code variant="plain" title={flow.id} style={{ whiteSpace: 'nowrap' }}>{shortHex(flow.id)}</Code>
         <CopyButton value={flow.id} size="xs" variant="ghost" label={t('flows.copyId')} />
@@ -113,39 +115,26 @@ export function Flows() {
   const daemonAbsent = !!daemonError || notObserved !== null;
 
   return (
-    <Screen header={<PageHeader title={t('nav.flows')} description={t('flows.description')}
-      meta={total !== null ? <Badge size="sm">{total === 1 ? t('flows.countOne') : t('flows.countMany', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('flows.notObserved')}</Badge>} />}>
+    <Screen header={<PageHeader title={t('nav.flows')}
+      description={page ? <>{t('flows.description')} {t('flows.observed')} <Timestamp value={page.observed_at} display="relative" size="sm" /></> : t('flows.description')}
+      meta={total !== null ? <Badge size="sm">{total === 1 ? t('flows.countOne') : t('flows.countMany', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('flows.notObserved')}</Badge>}
+      actions={<Switch size="sm" checked={live} onCheckedChange={setLive} disabled={!daemon || daemonAbsent}>{t('flows.live')}</Switch>} />}>
       {read.failure && !notObserved && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('flows.tryAgain')}</Button>} />}
 
-      <Card variant="outlined" padding="none">
-        <CardHeader title={t('flows.cardTitle')} headingLevel={2} padding="sm"
-          description={page ? <>{t('flows.observed')} <Timestamp value={page.observed_at} display="relative" size="sm" /></> : t('flows.fromDaemon')}
-          actions={<Row gap="var(--stratum-space-6)" wrap={false}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--stratum-space-4)', fontSize: 'var(--stratum-text-sm)' }}>
-              <Switch checked={live} onCheckedChange={setLive} aria-label={t('flows.liveLabel')} disabled={!daemon || daemonAbsent} /> {t('flows.live')}
-            </label>
-            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading} onClick={() => void read.reload()}>{t('flows.refresh')}</Button>
-          </Row>} />
-        {page?.items.length || (read.pristine && read.loading)
-          ? <CardBody padding="none" scroll scrollOrientation="both">
-              <Table data={page?.items ?? []} columns={columns} rowKey={(flow) => `${flow.direction}:${flow.id}`} density="compact" stickyHeader
-                loading={read.pristine && read.loading} aria-label={t('flows.table')} />
-            </CardBody>
-          : <CardBody padding="sm">
-              <EmptyState headingLevel={3} size="sm"
-                title={t(page ? 'flows.empty.none' : 'flows.notObserved')}
-                description={page ? t('flows.empty.nothing')
-                  : notObserved ?? (daemonError ? t('flows.why.unreachable') : read.failure?.title ?? t('flows.empty.notReadYet'))} />
-            </CardBody>}
-        {page && pages > 1 && (
-          <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6)', borderBlockStart: '1px solid var(--stratum-border-subtle)' }}>
-            <Pagination pageCount={pages} page={pageOfCursor(cursor, FLOW_PAGE_LIMIT)} size="sm" totalItems={page.total}
-              onPageChange={(next) => setCursor(cursorOfPage(next, FLOW_PAGE_LIMIT))}
-              renderSummary={({ totalItems }) => t('flows.range', { from: cursor + 1, to: cursor + page.items.length, total: totalItems ?? page.total })}
-              label={t('flows.pages')} />
-          </div>
-        )}
-      </Card>
+      {/* The daemon pages flows, so the table shows one page as read and the
+        * page controls below move the read, not a slice of it. */}
+      <DataTable data={page?.items ?? []} columns={columns} rowKey={(flow) => `${flow.direction}:${flow.id}`} {...prefs} stackBelow={720}
+        pagination={false} density="compact" loading={read.pristine && read.loading} aria-label={t('flows.table')}
+        emptyState={<EmptyState headingLevel={3} size="sm"
+          title={t(page ? 'flows.empty.none' : 'flows.notObserved')}
+          description={page ? t('flows.empty.nothing')
+            : notObserved ?? (daemonError ? t('flows.why.unreachable') : read.failure?.title ?? t('flows.empty.notReadYet'))} />} />
+      {page && pages > 1 && (
+        <Pagination pageCount={pages} page={pageOfCursor(cursor, FLOW_PAGE_LIMIT)} size="sm" totalItems={page.total}
+          onPageChange={(next) => setCursor(cursorOfPage(next, FLOW_PAGE_LIMIT))}
+          renderSummary={({ totalItems }) => t('flows.range', { from: cursor + 1, to: cursor + page.items.length, total: totalItems ?? page.total })}
+          label={t('flows.pages')} />
+      )}
     </Screen>
   );
 }

@@ -3515,6 +3515,21 @@ export const en = {
   'chg.user.disabled': 'Disabled',
   'chg.user.removed': 'Deleted',
   'chg.user.trafficReset': 'Traffic reset',
+  'inbounds.selectNamed': 'Select {name}',
+  'inbounds.bulk.enable': 'Enable {count} inbounds',
+  'inbounds.bulk.disable': 'Disable {count} inbounds',
+  'inbounds.bulk.delete': 'Delete {count} inbounds',
+  'peers.selectNamed': 'Select {name}',
+  'peers.bulk.enable': 'Enable {count} peers',
+  'peers.bulk.disable': 'Disable {count} peers',
+  'peers.bulk.remove': 'Remove {count} peers',
+  'peers.filter.disabled': 'Disabled',
+  'profiles.selectNamed': 'Select {name}',
+  'profiles.bulk.remove': 'Remove {count} profiles',
+  'profiles.filter': 'Filter profiles',
+  'profiles.filterPlaceholder': 'Profile ID…',
+  'profiles.empty.noMatch': 'No matching profiles',
+  'profiles.empty.noMatchHelp': 'Try another ID or protocol.',
 } as const;
 
 export type MessageKey = keyof typeof en;

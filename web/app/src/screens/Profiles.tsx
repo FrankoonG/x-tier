@@ -3,13 +3,12 @@ import {
   Badge,
   Banner,
   Button,
-  Card,
-  CardBody,
-  CardHeader,
   Code,
   Combobox,
+  DataTable,
   Drawer,
   EmptyState,
+  FacetMenu,
   Field,
   FormActions,
   IconCheck,
@@ -22,12 +21,13 @@ import {
   PasswordInput,
   Row,
   Screen,
+  SearchInput,
   SegmentedControl,
-  Table,
+  SelectionActions,
   Tag,
   Tooltip,
 } from '@stratum/ui';
-import type { BadgeVariant, TableColumn } from '@stratum/ui';
+import type { BadgeVariant, DataTableColumn } from '@stratum/ui';
 import {
   getXrayProfiles,
   mutations,
@@ -37,8 +37,10 @@ import { describeFailure, type FailureView } from '../api/errors';
 import type { XrayProfile, XrayProfilesResponse } from '../api/types';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { discardProfileDraft, type ProfileKind } from './profileDraft';
 import { getCertificates, type CertificateInventory } from '../api/certificates';
@@ -99,6 +101,11 @@ export function Profiles() {
   const [validatingID, setValidatingID] = useState<string | null>(null);
   const [validated, setValidated] = useState<Record<string, ValidationReading>>({});
   const [validationFailure, setValidationFailure] = useState<FailureView | null>(null);
+  const [query, setQuery] = useState('');
+  const [kindFacets, setKindFacets] = useState<Set<string>>(new Set());
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const prefs = useTablePrefs('xray-profiles');
 
   const profiles = useMemo(
     () =>
@@ -107,6 +114,11 @@ export function Profiles() {
         : null,
     [read.data],
   );
+  const visible = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return (profiles ?? []).filter((profile) => (!kindFacets.size || kindFacets.has(profile.kind))
+      && (!search || profile.id.toLowerCase().includes(search)));
+  }, [profiles, query, kindFacets]);
 
   useEffect(() => {
     setValidated({});
@@ -176,20 +188,58 @@ export function Profiles() {
     }
   };
 
-  const columns: TableColumn<XrayProfile>[] = [
+  const kindLabel = (profile: XrayProfile) => isSupported(profile.kind)
+    ? `${SUPPORT[profile.kind].label} / ${profile.security === 'tls' ? 'TLS' : 'TCP'}`
+    : profile.kind || t('profiles.unknownKind');
+  const reviewRemove = (profile: XrayProfile) => {
+    if (!profilesCurrent) return;
+    mutation.open({
+      operation: mutations.xrayProfileRemove(profile.id),
+      expectedRevision: read.data!.revision,
+      title: t('profiles.removeNamed', { id: profile.id }),
+      description: t('profiles.removeHelp'),
+      confirmLabel: t('profiles.remove'),
+      destructive: true,
+      summarise: () => (
+        <>
+          {tx('profiles.removeConfirm', { id: <Code>{profile.id}</Code> })}
+        </>
+      ),
+    });
+  };
+  const checkedProfiles = (profiles ?? []).filter((profile) => checked.has(profile.id));
+  const bulkRemove = () => {
+    if (!profilesCurrent) return;
+    reviewBulk({
+      targets: checkedProfiles,
+      label: (profile) => profile.id,
+      expectedRevision: read.data?.revision,
+      destructive: true,
+      operation: (profile) => mutations.xrayProfileRemove(profile.id),
+      single: reviewRemove,
+      title: (count) => t('profiles.bulk.remove', { count }),
+      confirmLabel: t('profiles.remove'),
+      help: t('profiles.removeHelp'),
+    }, mutation.open, t);
+  };
+
+  const columns: DataTableColumn<XrayProfile>[] = [
     {
       key: 'id',
       header: t('profiles.col.id'),
+      value: (profile) => profile.id,
+      hideable: false,
       cell: (profile) => <Code variant="plain">{profile.id}</Code>,
     },
     {
       key: 'kind',
       header: t('profiles.col.protocol'),
       width: 180,
+      value: kindLabel,
       cell: (profile) =>
         isSupported(profile.kind) ? (
           <Tag size="sm" variant={profile.kind === 'vless' && profile.security === 'tls' ? 'info' : SUPPORT[profile.kind].variant}>
-            {SUPPORT[profile.kind].label} / {profile.security === 'tls' ? 'TLS' : 'TCP'}
+            {kindLabel(profile)}
           </Tag>
         ) : (
           <Tag size="sm" variant="danger" outline>
@@ -207,6 +257,7 @@ export function Profiles() {
       key: 'validation',
       header: t('profiles.col.validation'),
       width: 150,
+      value: (profile) => profilesCurrent && validated[profile.id]?.revision === revision,
       cell: (profile) => {
         const reading = validated[profile.id];
         return profilesCurrent && reading?.revision === revision ? (
@@ -226,6 +277,7 @@ export function Profiles() {
       headerLabel: t('profiles.col.actions'),
       width: 190,
       align: 'end',
+      hideable: false,
       cell: (profile) => (
         <Row gap="var(--stratum-space-3)" wrap={false}>
           <Button
@@ -247,21 +299,7 @@ export function Profiles() {
                 icon={<IconTrash />}
                 aria-label={t('profiles.removeProfileNamed', { id: profile.id })}
                 disabled={!profilesCurrent}
-                onClick={() =>
-                  mutation.open({
-                    operation: mutations.xrayProfileRemove(profile.id),
-                    expectedRevision: read.data!.revision,
-                    title: t('profiles.removeNamed', { id: profile.id }),
-                    description: t('profiles.removeHelp'),
-                    confirmLabel: t('profiles.remove'),
-                    destructive: true,
-                    summarise: () => (
-                      <>
-                        {tx('profiles.removeConfirm', { id: <Code>{profile.id}</Code> })}
-                      </>
-                    ),
-                  })
-                }
+                onClick={() => reviewRemove(profile)}
               />
             }
           >
@@ -272,9 +310,40 @@ export function Profiles() {
     },
   ];
 
+  const kindOptions = [...new Set((profiles ?? []).map((profile) => profile.kind))].map((value) => ({
+    value,
+    label: isSupported(value) ? SUPPORT[value].label : value || t('profiles.unknownKind'),
+    count: (profiles ?? []).filter((profile) => profile.kind === value).length,
+  }));
+  const filtering = kindFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput
+        size="sm"
+        value={query}
+        onChange={(event) => setQuery(event.currentTarget.value)}
+        onSearch={setQuery}
+        placeholder={t('profiles.filterPlaceholder')}
+        aria-label={t('profiles.filter')}
+      />
+      {kindOptions.length > 1 && (
+        <FacetMenu
+          label={t('profiles.col.protocol')}
+          value={[...kindFacets]}
+          onChange={(next) => setKindFacets(new Set(next))}
+          options={kindOptions}
+        />
+      )}
+      {filtering && (
+        <Button size="sm" variant="ghost" onClick={() => { setKindFacets(new Set()); setQuery(''); }}>
+          {t('console.clearFilters')}
+        </Button>
+      )}
+    </>
+  );
+
   return (
     <Screen
-      fill
       header={
         <PageHeader
           title={t('nav.profiles')}
@@ -291,15 +360,22 @@ export function Profiles() {
             )
           }
           actions={
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<IconPlus />}
-              disabled={!profilesCurrent}
-              onClick={() => setCreating(true)}
-            >
-              {t('profiles.add')}
-            </Button>
+            <>
+              <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+                <Button size="sm" variant="danger-subtle" disabled={!profilesCurrent} onClick={bulkRemove}>
+                  {t('profiles.remove')}
+                </Button>
+              </SelectionActions>
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<IconPlus />}
+                disabled={!profilesCurrent}
+                onClick={() => setCreating(true)}
+              >
+                {t('profiles.add')}
+              </Button>
+            </>
           }
         />
       }
@@ -501,37 +577,33 @@ export function Profiles() {
         )}
       </Drawer>
 
-      <Card variant="outlined" padding="none" fill style={{ flex: 1 }}>
-        <CardHeader
-          padding="sm"
-          headingLevel={2}
-          title={t('profiles.stored')}
-        />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table
-            data={profiles ?? []}
-            columns={columns}
-            rowKey={(profile) => profile.id}
-            layout="auto"
-           
-            stickyHeader
-            zebra
-            loading={read.pristine && read.loading}
-            captionHidden caption={t('profiles.caption')}
-            emptyState={
-              <EmptyState
-                title={read.data ? t('profiles.empty.none') : t('profiles.empty.notRead')}
-                headingLevel={3}
-                description={
-                  read.data
-                    ? t('profiles.empty.noneHelp')
-                    : t('profiles.empty.notReadHelp')
-                }
-              />
+      <DataTable
+        data={visible}
+        columns={columns}
+        rowKey={(profile) => profile.id}
+        {...prefs}
+        stackBelow={720}
+        toolbar={toolbar}
+        selected={checked}
+        onSelectedChange={setChecked}
+        labelSelectRow={(profile) => t('profiles.selectNamed', { name: profile.id })}
+        resetPageKey={`${query}|${[...kindFacets].join()}`}
+        loading={read.pristine && read.loading}
+        aria-label={t('profiles.caption')}
+        emptyState={
+          <EmptyState
+            title={!read.data ? t('profiles.empty.notRead') : profiles?.length ? t('profiles.empty.noMatch') : t('profiles.empty.none')}
+            headingLevel={3}
+            description={
+              !read.data
+                ? t('profiles.empty.notReadHelp')
+                : profiles?.length
+                  ? t('profiles.empty.noMatchHelp')
+                  : t('profiles.empty.noneHelp')
             }
           />
-        </CardBody>
-      </Card>
+        }
+      />
 
       <MutationDialog
         spec={mutation.spec}
@@ -543,6 +615,7 @@ export function Profiles() {
         }}
         onApplied={() => {
           resetForm();
+          setChecked(new Set());
           setValidated({});
           setValidationFailure(null);
           void refresh();
