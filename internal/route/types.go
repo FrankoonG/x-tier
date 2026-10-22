@@ -219,8 +219,6 @@ type RouteLeafDescriptor struct {
 	TerminalNodeID            NodeID       `json:"terminal_node_id"`
 	ExpectedRuntimeInstanceID string       `json:"expected_runtime_instance_id,omitempty"`
 	SessionKind               SessionKind  `json:"session_kind"`
-	EdgeConstraintRefs        []string     `json:"edge_constraint_refs,omitempty"`
-	TransitConstraintRefs     []string     `json:"transit_constraint_refs,omitempty"`
 	AuthPolicyRevision        uint64       `json:"auth_policy_revision,omitempty"`
 }
 
