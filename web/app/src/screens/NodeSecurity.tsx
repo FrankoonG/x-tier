@@ -1,10 +1,10 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, Drawer, EmptyState, Field, Fieldset, FormActions, FormGrid, IconMore, IconPlus,
-  IconRefresh, InlineMessage, Input, Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, SegmentedControl, Select, Switch, Table,
-  Tag, Tooltip,
+  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, Field, Fieldset, FormActions, FormGrid, IconMore, IconPlus,
+  InlineMessage, Input, Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, SearchInput, SegmentedControl, Select, SelectionActions,
+  Switch, Tag, Tooltip,
 } from '@stratum/ui';
-import type { SelectOption, TableColumn } from '@stratum/ui';
+import type { DataTableColumn, SelectOption } from '@stratum/ui';
 import {
   getNodeSecurity, getNodeSecurityStatus, nodeSecurityMutations, type CredentialMode, type NodeSecurityEntry,
   type NodeSecurityResponse, type NodeSecurityStatusResponse,
@@ -18,6 +18,8 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
+import { useTablePrefs } from '../state/useTablePrefs';
 import {
   acceptsInbound, buildBinding, carrierId, dialsOutbound, newBindingDraft, nodeCarriers, type BindingDraft,
 } from './nodeSecurity/nodeSecurityDraft';
@@ -39,6 +41,11 @@ export function NodeSecurity() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
+  const [query, setQuery] = useState('');
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled'>>(new Set());
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const prefs = useTablePrefs('node-security');
   useLive(live, status.reload);
   const bindings = read.data?.bindings ?? null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
@@ -48,6 +55,12 @@ export function NodeSecurity() {
   const inboundList = inbounds.data?.inbounds ?? [];
   const statusById = useMemo(() => new Map((status.data?.node_security.bindings ?? []).map((row) => [row.id, row])), [status.data]);
   const bookName = (id: string) => books.data?.books.find((book) => book.book_id === id)?.profile.display_name || books.data?.books.find((book) => book.book_id === id)?.name;
+  const search = query.trim().toLowerCase();
+  const visible = (bindings ?? []).filter((entry) => {
+    if (statusFacets.size && !statusFacets.has(entry.binding.enabled ? 'enabled' : 'disabled')) return false;
+    return !search || [entry.id, entry.binding.peer_name, bookName(entry.binding.book_id) ?? '', entry.binding.book_id]
+      .some((value) => value.toLowerCase().includes(search));
+  });
 
   const openEditor = (existing: NodeSecurityEntry | null) => {
     if (!current || !read.data) return;
@@ -99,6 +112,14 @@ export function NodeSecurity() {
     summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'id'))]]} />,
   });
 
+  const bulkRemove = () => reviewBulk({
+    targets: (bindings ?? []).filter((entry) => checked.has(entry.id)), label: (entry) => entry.id,
+    expectedRevision: read.data?.revision, destructive: true,
+    operation: (entry) => nodeSecurityMutations.remove(entry.id), single: reviewRemove,
+    title: (count) => t('nodeSecurity.bulk.delete', { count }), confirmLabel: t('nodeSecurity.deleteConfirm'),
+    help: t('nodeSecurity.bulk.deleteHelp'),
+  }, review, t);
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!editing || !editorCurrent) return;
@@ -118,13 +139,13 @@ export function NodeSecurity() {
     }
   };
 
-  const columns: TableColumn<NodeSecurityEntry>[] = [
-    { key: 'binding', header: t('nodeSecurity.col.binding'), cell: (entry) => <Stack main={<strong>{entry.id}</strong>} detail={t(MODE_KEY[entry.binding.credential_mode ?? ''])} /> },
-    { key: 'peer', header: t('nodeSecurity.col.peer'), cell: (entry) => {
+  const columns: DataTableColumn<NodeSecurityEntry>[] = [
+    { key: 'binding', header: t('nodeSecurity.col.binding'), value: (entry) => entry.id, hideable: false, cell: (entry) => <Stack main={<strong>{entry.id}</strong>} detail={t(MODE_KEY[entry.binding.credential_mode ?? ''])} /> },
+    { key: 'peer', header: t('nodeSecurity.col.peer'), value: (entry) => entry.binding.peer_name, cell: (entry) => {
       const peer = peerList.find((item) => item.name === entry.binding.peer_name);
       return <Stack main={entry.binding.peer_name} detail={peer ? peer.direction : t('nodeSecurity.peerMissing')} />;
     } },
-    { key: 'book', header: t('nodeSecurity.col.book'), cell: (entry) => <Tooltip trigger={<span tabIndex={0}><Stack main={bookName(entry.binding.book_id) ?? <Code variant="plain">{shortHex(entry.binding.book_id, 12)}</Code>}
+    { key: 'book', header: t('nodeSecurity.col.book'), value: (entry) => bookName(entry.binding.book_id) ?? entry.binding.book_id, cell: (entry) => <Tooltip trigger={<span tabIndex={0}><Stack main={bookName(entry.binding.book_id) ?? <Code variant="plain">{shortHex(entry.binding.book_id, 12)}</Code>}
       detail={bookName(entry.binding.book_id) ? shortHex(entry.binding.book_id, 12) : books.data ? t('nodeSecurity.bookMissing') : undefined} /></span>}>{entry.binding.book_id}</Tooltip> },
     { key: 'carrier', header: t('nodeSecurity.col.inbounds'), cell: (entry) => <Stack
       main={<Row gap="var(--stratum-space-3)">
@@ -135,15 +156,15 @@ export function NodeSecurity() {
     { key: 'relay', header: t('nodeSecurity.col.relay'), width: 120, cell: (entry) => entry.binding.allow_relay
       ? <Tooltip trigger={<Badge size="sm" variant="warning" tabIndex={0}>{t('nodeSecurity.relayAllowed')}</Badge>}>{t('nodeSecurity.relayNote')}</Tooltip>
       : <Muted>{t('nodeSecurity.relayNotAllowed')}</Muted> },
-    { key: 'status', header: t('nodeSecurity.col.status'), width: 170, cell: (entry) => {
+    { key: 'status', header: t('nodeSecurity.col.status'), width: 170, value: (entry) => statusById.get(entry.id)?.state, cell: (entry) => {
       if (!status.data) return <NotObserved failure={status.failure} />;
       const row = statusById.get(entry.id);
       if (!row) return <NotObserved label={t(entry.binding.enabled ? 'nodeSecurity.notApplied' : 'nodeSecurity.notAppliedOff')} />;
       return <Stack main={<StateBadge state={row.state} note={row.reason} />} detail={t('nodeSecurity.dialAccept', { dial: row.dial_state.replaceAll('_', ' '), accept: row.accept_state.replaceAll('_', ' ') })} />;
     } },
-    { key: 'enabled', header: t('net.enabled'), width: 90, cell: (entry) => <Switch checked={entry.binding.enabled} aria-label={t('net.enableAria', { name: entry.id })}
+    { key: 'enabled', header: t('net.enabled'), width: 90, hideable: false, cell: (entry) => <Switch checked={entry.binding.enabled} aria-label={t('net.enableAria', { name: entry.id })}
       disabled={!current} onCheckedChange={(enabled) => reviewEnabled(entry, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('nodeSecurity.actions'), width: 58, align: 'end', cell: (entry) => (
+    { key: 'actions', header: '', headerLabel: t('nodeSecurity.actions'), width: 58, align: 'end', hideable: false, cell: (entry) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: entry.id })} />}>
         <MenuItem disabled={!current} onSelect={() => openEditor(entry)}>{t('nodeSecurity.edit')}</MenuItem>
         <MenuSeparator />
@@ -153,27 +174,42 @@ export function NodeSecurity() {
   ];
 
   const total = bindings?.length ?? 0;
+  const enabledCount = (bindings ?? []).filter((entry) => entry.binding.enabled).length;
+  const filtering = statusFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('nodeSecurity.filterPlaceholder')} aria-label={t('nodeSecurity.filter')} />
+      <FacetMenu label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
+        { value: 'enabled', label: t('net.enabled'), count: bindings ? enabledCount : null },
+        { value: 'disabled', label: t('net.disabled'), count: bindings ? total - enabledCount : null },
+      ]} />
+      {filtering && <Button size="sm" variant="ghost" onClick={() => { setStatusFacets(new Set()); setQuery(''); }}>{t('console.clearFilters')}</Button>}
+      <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('nodeSecurity.liveWhat')} />
+      <Muted><Observed at={status.data?.observed_at} fallback={t('nodeSecurity.statusFallback')} /></Muted>
+    </>
+  );
+
   return (
     <Screen header={<PageHeader title={t('nav.nodeSecurity')} description={t('nodeSecurity.description')}
       meta={bindings ? <Badge size="sm">{total === 1 ? t('nodeSecurity.countOne') : t('nodeSecurity.count', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('nodeSecurity.add')}</Button>} />}>
+      actions={<>
+        <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+          <Button size="sm" variant="danger-subtle" disabled={!current} onClick={bulkRemove}>{t('nodeSecurity.delete')}</Button>
+        </SelectionActions>
+        <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('nodeSecurity.add')}</Button>
+      </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
 
-      <Card variant="outlined" padding="none">
-        <CardHeader title={t('nodeSecurity.bindings')} headingLevel={2} padding="sm" description={<Observed at={status.data?.observed_at} fallback={t('nodeSecurity.statusFallback')} />}
-          actions={<Row gap="var(--stratum-space-4)">
-            <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('nodeSecurity.liveWhat')} />
-            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading || status.loading}
-              onClick={() => { void read.reload(); void status.reload(); void refresh(); }}>{t('shell.refresh')}</Button>
-          </Row>} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={bindings ?? []} columns={columns} rowKey={(entry) => entry.id} stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('nodeSecurity.caption')}
-            emptyState={<EmptyState headingLevel={3} title={t(bindings === null ? 'nodeSecurity.notReadTitle' : 'nodeSecurity.emptyTitle')}
-              description={t(bindings === null ? 'net.listUnknown' : peerList.length ? 'nodeSecurity.emptyBody' : 'nodeSecurity.emptyNoPeers')}
-              actions={bindings !== null && !bindings.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('nodeSecurity.add')}</Button> : undefined} />} />
-        </CardBody>
-      </Card>
+      <DataTable data={visible} columns={columns} rowKey={(entry) => entry.id} {...prefs} stackBelow={720} toolbar={toolbar}
+        selected={checked} onSelectedChange={setChecked} labelSelectRow={(entry) => t('nodeSecurity.selectNamed', { name: entry.id })}
+        resetPageKey={`${query}|${[...statusFacets].join()}`}
+        onRowClick={(entry) => openEditor(entry)} activeRowKey={editing?.existing?.id ?? null}
+        loading={read.pristine && read.loading} aria-label={t('nodeSecurity.caption')}
+        emptyState={<EmptyState headingLevel={3}
+          title={t(bindings === null ? 'nodeSecurity.notReadTitle' : bindings.length ? 'nodeSecurity.noMatchTitle' : 'nodeSecurity.emptyTitle')}
+          description={t(bindings === null ? 'net.listUnknown' : bindings.length ? 'nodeSecurity.noMatchBody' : peerList.length ? 'nodeSecurity.emptyBody' : 'nodeSecurity.emptyNoPeers')}
+          actions={bindings !== null && !bindings.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('nodeSecurity.add')}</Button> : undefined} />} />
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? t('net.editTitle', { name: editing.existing.id }) : t('nodeSecurity.addTitle')}
@@ -196,7 +232,7 @@ export function NodeSecurity() {
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
         if (outcome === 'applied' || outcome === 'unknown') closeEditor();
-      }} onApplied={() => { closeEditor(); void refresh(); void status.reload(); }} />
+      }} onApplied={() => { closeEditor(); setChecked(new Set()); void refresh(); void status.reload(); }} />
     </Screen>
   );
 }

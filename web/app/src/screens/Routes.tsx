@@ -1,10 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Card, CardBody, CardHeader, Code, CopyButton, Drawer, EmptyState, FormActions, IconMore, IconPlus,
-  IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, PathChain, Row, Screen, Select, Spinner,
-  StateMatrix, Switch, Table, Tag, Tooltip,
+  Badge, Button, Code, CopyButton, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconMore, IconPlus,
+  InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, PathChain, Row, Screen, SearchInput, Select, SelectionActions, Spinner,
+  StateMatrix, Switch, Tag, Tooltip,
 } from '@stratum/ui';
-import type { PathHop, TableColumn } from '@stratum/ui';
+import type { DataTableColumn, PathHop } from '@stratum/ui';
 import { getPeers } from '../api/control';
 import type { PeersResponse } from '../api/types';
 import { explainRoute, getRoutes, routeMutations, type RouteExplainResponse, type RouteIntentView, type RoutesResponse, type RouteUserInbound } from '../api/routes';
@@ -14,9 +14,11 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
 import { RouteEditor } from './routes/RouteEditor';
 import { buildRouteIntent, newRouteDraft, STRATEGY_LABEL, type RouteDraft } from './routes/routeDraft';
 import { useShows } from '../shell/view';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { useT } from '../i18n';
 
 interface Editing {
@@ -41,10 +43,24 @@ export function Routes() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [explaining, setExplaining] = useState<Explaining | null>(null);
+  const [query, setQuery] = useState('');
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled'>>(new Set());
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const prefs = useTablePrefs('routes');
+  const exitPrefs = useTablePrefs('route-exits');
   const routes = read.data?.route_intents ?? null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
   const editorCurrent = current && editing?.revision === read.data?.revision
     && (!editing?.existing || routes?.some((route) => route.id === editing.existing!.id));
+
+  const visible = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return (routes ?? []).filter((route) => {
+      if (statusFacets.size && !statusFacets.has(route.enabled ? 'enabled' : 'disabled')) return false;
+      return !search || [route.id, route.name].some((value) => value.toLowerCase().includes(search));
+    });
+  }, [routes, query, statusFacets]);
 
   const peerLabel = (nodeId: string) => {
     if (nodeId === read.data?.local_node_id) return t('routes.thisNode');
@@ -89,6 +105,26 @@ export function Routes() {
       : t('routes.unbindHelp'),
   });
 
+  type Bulk = 'enable' | 'disable' | 'delete';
+  const checkedRoutes = (routes ?? []).filter((route) => checked.has(route.id));
+  const bulkTargets = (kind: Bulk) => kind === 'enable' ? checkedRoutes.filter((route) => !route.enabled)
+    : kind === 'disable' ? checkedRoutes.filter((route) => route.enabled) : checkedRoutes;
+  const bulk = (kind: Bulk) => {
+    const targets = bulkTargets(kind);
+    // What the single reviews say about bound inbounds, for all the targets at once.
+    const bound = [...new Set(targets.flatMap((route) => route.bound_inbounds))];
+    reviewBulk({
+      targets, label: (route) => route.name, expectedRevision: read.data?.revision, destructive: kind === 'delete',
+      operation: (route) => kind === 'delete' ? routeMutations.remove(route.id) : routeMutations.state(route.id, kind === 'enable'),
+      single: (route) => kind === 'delete' ? reviewRemove(route) : reviewState(route, kind === 'enable'),
+      title: (count) => t(`routes.bulk.${kind}`, { count }),
+      confirmLabel: t(kind === 'enable' ? 'routes.enable' : kind === 'disable' ? 'routes.disable' : 'routes.delete'),
+      help: kind === 'enable' ? t('routes.enableHelp')
+        : kind === 'disable' ? (bound.length ? t('routes.disableHelp', { inbounds: bound.join(', ') }) : t('routes.disableUnused'))
+        : t(bound.length ? 'routes.deleteInUse' : 'routes.deleteHelp'),
+    }, review, t);
+  };
+
   const openExplain = async (route: RouteIntentView) => {
     setExplaining({ intent: route, data: null, failure: null });
     try {
@@ -119,12 +155,12 @@ export function Routes() {
     }
   };
 
-  const columns: TableColumn<RouteIntentView>[] = [
-    { key: 'route', header: t('routes.col.route'), cell: (route) => <div style={{ display: 'grid', gap: 2 }}>
+  const columns: DataTableColumn<RouteIntentView>[] = [
+    { key: 'route', header: t('routes.col.route'), value: (route) => route.name, hideable: false, cell: (route) => <div style={{ display: 'grid', gap: 2 }}>
       <strong>{route.name}</strong>
       <Code variant="plain">{route.id}</Code>
     </div> },
-    { key: 'kind', header: t('routes.col.kind'), width: 140, cell: (route) => route.version === 1
+    { key: 'kind', header: t('routes.col.kind'), width: 140, value: (route) => route.version === 1 ? t('routes.direct') : t(STRATEGY_LABEL[route.strategy]), cell: (route) => route.version === 1
       ? <Tag size="sm">{t('routes.direct')}</Tag>
       : <Row gap="var(--stratum-space-3)" wrap={false}><Tag size="sm">{t(STRATEGY_LABEL[route.strategy])}</Tag><span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>{(route.paths?.length ?? 0) === 1 ? t('routes.paths.one') : t('routes.paths.other', { count: route.paths?.length ?? 0 })}</span></Row> },
     { key: 'path', header: t('routes.col.path'), cell: (route) => {
@@ -136,12 +172,12 @@ export function Routes() {
     { key: 'auth', header: t('routes.col.exitCheck'), width: 130, cell: (route) => route.binding_assurance === 'node_session_required'
       ? <Tooltip trigger={<Badge size="sm" variant="success">{t('routes.nodeSession')}</Badge>}>{t('routes.nodeSessionHelp')}</Tooltip>
       : <Tooltip trigger={<Badge size="sm" variant="warning">{t('routes.credential')}</Badge>}>{t('routes.credentialHelp')}</Tooltip> },
-    { key: 'used', header: t('routes.col.usedBy'), cell: (route) => route.bound_inbounds.length
+    { key: 'used', header: t('routes.col.usedBy'), value: (route) => route.bound_inbounds.length, cell: (route) => route.bound_inbounds.length
       ? <Row gap="var(--stratum-space-3)">{route.bound_inbounds.map((id) => <Tag key={id} size="sm">{read.data?.user_inbounds.find((item) => item.id === id)?.name || id}</Tag>)}</Row>
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('routes.noInbound')}</span> },
-    { key: 'enabled', header: t('routes.col.enabled'), width: 90, cell: (route) => <Switch checked={route.enabled} aria-label={t('routes.enableNamed', { name: route.name })} disabled={!current}
+    { key: 'enabled', header: t('routes.col.enabled'), width: 90, hideable: false, cell: (route) => <Switch checked={route.enabled} aria-label={t('routes.enableNamed', { name: route.name })} disabled={!current}
       onCheckedChange={(enabled) => reviewState(route, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('routes.col.actions'), width: 58, align: 'end', cell: (route) => (
+    { key: 'actions', header: '', headerLabel: t('routes.col.actions'), width: 58, align: 'end', hideable: false, cell: (route) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('routes.actionsFor', { name: route.name })} />}>
         <MenuItem disabled={!current} onSelect={() => openEditor(route)}>{t('routes.edit')}</MenuItem>
         <MenuItem onSelect={() => void openExplain(route)}>{t('routes.checkStatus')}</MenuItem>
@@ -155,18 +191,18 @@ export function Routes() {
     { value: '@none', label: t('routes.noRoute'), description: t('routes.noRouteHelp') },
     ...(routes ?? []).map((route) => ({ value: route.id, label: route.name, description: route.enabled ? route.id : t('routes.idDisabled', { id: route.id }) })),
   ];
-  const inboundColumns: TableColumn<RouteUserInbound>[] = [
-    { key: 'inbound', header: t('routes.col.inbound'), cell: (inbound) => <div style={{ display: 'grid', gap: 2 }}>
+  const inboundColumns: DataTableColumn<RouteUserInbound>[] = [
+    { key: 'inbound', header: t('routes.col.inbound'), value: (inbound) => inbound.name || inbound.id, hideable: false, cell: (inbound) => <div style={{ display: 'grid', gap: 2 }}>
       <strong>{inbound.name || inbound.id}</strong>
       {inbound.protocol && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>{inbound.protocol}</span>}
     </div> },
     { key: 'exit', header: t('routes.col.currentExit'), cell: (inbound) => inbound.route_intent_id
       ? <span>{tx('routes.exitRoute', { name: <strong>{routes?.find((route) => route.id === inbound.route_intent_id)?.name ?? inbound.route_intent_id}</strong> })}</span>
       : inbound.exit_peer ? <span>{tx('routes.exitPeer', { name: <strong>{inbound.exit_peer}</strong> })}</span> : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('routes.direct')}</span> },
-    { key: 'state', header: t('routes.col.state'), width: 200, cell: (inbound) => inbound.enabled
+    { key: 'state', header: t('routes.col.state'), width: 200, value: (inbound) => inbound.enabled, cell: (inbound) => inbound.enabled
       ? <Badge size="sm" variant="success">{t('routes.enabled')}</Badge>
       : <Tooltip trigger={<Badge size="sm" variant="neutral">{t('routes.disabled')}</Badge>}>{inbound.disabled_cause || t('routes.disabled')}</Tooltip> },
-    { key: 'route', header: t('routes.col.route'), width: 260, cell: (inbound) => <Select size="sm" options={routeOptions} value={inbound.route_intent_id || '@none'}
+    { key: 'route', header: t('routes.col.route'), width: 260, hideable: false, cell: (inbound) => <Select size="sm" options={routeOptions} value={inbound.route_intent_id || '@none'}
       aria-label={t('routes.routeFor', { name: inbound.name || inbound.id })} disabled={!current || !routes?.length}
       onChange={(value) => {
         const next = !value || value === '@none' ? '' : value;
@@ -175,32 +211,58 @@ export function Routes() {
   ];
 
   const total = routes?.length ?? 0;
+  const enabledCount = (routes ?? []).filter((route) => route.enabled).length;
+  const filtering = statusFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('routes.filterPlaceholder')} aria-label={t('routes.filter')} />
+      <FacetMenu label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
+        { value: 'enabled', label: t('routes.enabled'), count: routes ? enabledCount : null },
+        { value: 'disabled', label: t('routes.disabled'), count: routes ? total - enabledCount : null },
+      ]} />
+      {filtering && <Button size="sm" variant="ghost" onClick={() => { setStatusFacets(new Set()); setQuery(''); }}>{t('console.clearFilters')}</Button>}
+    </>
+  );
+  const exits = read.data?.user_inbounds ?? null;
+
   return (
-    <Screen header={<PageHeader title={t('nav.routes')} description={t('routes.description')}
-      meta={routes ? <Badge size="sm">{total === 1 ? t('routes.count.one') : t('routes.count.other', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('routes.notRead')}</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('routes.add')}</Button>} />}>
+    // The exits view shows only the inbound list; the route actions belong to the route list.
+    <Screen header={shows('list')
+      ? <PageHeader title={t('nav.routes')} description={t('routes.description')}
+          meta={routes ? <Badge size="sm">{total === 1 ? t('routes.count.one') : t('routes.count.other', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('routes.notRead')}</Badge>}
+          actions={<>
+            <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+              <Button size="sm" disabled={!current || !bulkTargets('enable').length} onClick={() => bulk('enable')}>{t('routes.enable')}</Button>
+              <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => bulk('disable')}>{t('routes.disable')}</Button>
+              <Button size="sm" variant="danger-subtle" disabled={!current} onClick={() => bulk('delete')}>{t('routes.delete')}</Button>
+            </SelectionActions>
+            <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={() => openEditor(null)}>{t('routes.add')}</Button>
+          </>} />
+      : <PageHeader title={t('routes.exits')} description={t('routes.exitsHelp')}
+          meta={exits ? <Badge size="sm">{exits.length}</Badge> : <Badge variant="unknown" size="sm">{t('routes.notRead')}</Badge>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('routes.tryAgain')}</Button>} />}
 
-      {shows('list') && <Card variant="outlined" padding="none">
-        <CardHeader title={t('nav.routes')} headingLevel={2} padding="sm" actions={<Button variant="ghost" size="sm" icon={<IconRefresh />}
-          loading={read.loading} onClick={() => { void read.reload(); void refresh(); }}>{t('routes.refresh')}</Button>} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={routes ?? []} columns={columns} rowKey={(route) => route.id} stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('routes.caption')}
-            emptyState={<EmptyState headingLevel={3} title={routes === null ? t('routes.empty.notRead') : t('routes.empty.none')}
-              description={t(routes === null ? 'routes.empty.unknown' : read.data?.peers.some((peer) => peer.can_dial_outbound) ? 'routes.empty.add' : 'routes.empty.needPeer')}
-              actions={routes !== null && !routes.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('routes.add')}</Button> : undefined} />} />
-        </CardBody>
-      </Card>}
+      {shows('list') && (
+        <DataTable data={visible} columns={columns} rowKey={(route) => route.id} {...prefs} stackBelow={720} toolbar={toolbar}
+          selected={checked} onSelectedChange={setChecked} labelSelectRow={(route) => t('routes.selectNamed', { name: route.name })}
+          resetPageKey={`${query}|${[...statusFacets].join()}`}
+          onRowClick={(route) => openEditor(route)} activeRowKey={editing?.existing?.id ?? null}
+          loading={read.pristine && read.loading} aria-label={t('routes.caption')}
+          emptyState={<EmptyState headingLevel={3}
+            title={t(routes === null ? 'routes.empty.notRead' : routes.length ? 'routes.empty.noMatch' : 'routes.empty.none')}
+            description={t(routes === null ? 'routes.empty.unknown' : routes.length ? 'routes.empty.tryOther'
+              : read.data?.peers.some((peer) => peer.can_dial_outbound) ? 'routes.empty.add' : 'routes.empty.needPeer')}
+            actions={routes !== null && !routes.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('routes.add')}</Button> : undefined} />} />
+      )}
 
-      {shows('bindings') && <Card variant="outlined" padding="none">
-        <CardHeader title={t('routes.exits')} headingLevel={2} padding="sm" description={t('routes.exitsHelp')} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={read.data?.user_inbounds ?? []} columns={inboundColumns} rowKey={(inbound) => inbound.id}
-            loading={read.pristine && read.loading} captionHidden caption={t('routes.exitsCaption')}
-            emptyState={<EmptyState headingLevel={3} size="sm" title={t('routes.exits.none')} description={t('routes.exits.noneHelp')} />} />
-        </CardBody>
-      </Card>}
+      {/* Beneath the routes, the inbound list names itself; on its own it has the page header. */}
+      {shows('list') && shows('bindings') && <PageHeader level={2} size="sm" title={t('routes.exits')} description={t('routes.exitsHelp')} />}
+      {shows('bindings') && (
+        <DataTable data={exits ?? []} columns={inboundColumns} rowKey={(inbound) => inbound.id} {...exitPrefs} stackBelow={720}
+          loading={read.pristine && read.loading} aria-label={t('routes.exitsCaption')}
+          emptyState={<EmptyState headingLevel={3} size="sm" title={t('routes.exits.none')} description={t('routes.exits.noneHelp')} />} />
+      )}
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? t('routes.editNamed', { name: editing.existing.name }) : t('routes.add')}
@@ -227,7 +289,7 @@ export function Routes() {
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
         if (outcome === 'applied' || outcome === 'unknown') closeEditor();
-      }} onApplied={() => { closeEditor(); void refresh(); }} />
+      }} onApplied={() => { closeEditor(); setChecked(new Set()); void refresh(); }} />
     </Screen>
   );
 }

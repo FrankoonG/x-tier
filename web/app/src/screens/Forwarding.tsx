@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, Drawer, EmptyState, Field, FormActions, IconMore, IconPlus, IconRefresh,
-  InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, StateMatrix, Switch, Table, Textarea, Timestamp, Tooltip,
+  Badge, Button, ByteSize, Code, DataTable, Drawer, EmptyState, FacetMenu, Field, FormActions, IconMore, IconPlus,
+  InlineMessage, Menu, MenuItem, MenuSeparator, PageHeader, Row, Screen, SearchInput, SelectionActions, StateMatrix, Switch, Textarea,
+  Timestamp, Tooltip,
 } from '@stratum/ui';
-import type { TableColumn } from '@stratum/ui';
+import type { DataTableColumn } from '@stratum/ui';
 import {
   forwardingMutations, getForwarding, getForwardingStatus, type ForwardIntent, type ForwardLease, type ForwardingResponse,
   type ForwardingStatusResponse,
@@ -14,6 +15,8 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
+import { reviewBulk } from '../components/bulkReview';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { parseIntent, specSummary, type ParsedIntent } from './forwarding/forwardingDraft';
 import { LiveSwitch, Muted, NotObserved, Observed, PreviewRows, Small, StateBadge, Stack, field, shortNode, useLive } from './network/common';
 
@@ -38,12 +41,25 @@ export function Forwarding() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
+  const [query, setQuery] = useState('');
+  const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled'>>(new Set());
+  // Rows checked for an action on several at once.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const prefs = useTablePrefs('forwarding');
   useLive(live, status.reload);
   const now = useNow(editing !== null);
   const intents = read.data?.intents ?? null;
   const current = isVersionedReadCurrent(revisionRead, revision, read);
   const editorCurrent = current && editing?.revision === read.data?.revision;
   const localNodeId = local?.node?.node_id ?? null;
+
+  const visible = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return (intents ?? []).filter((intent) => {
+      if (statusFacets.size && !statusFacets.has(intent.enabled ? 'enabled' : 'disabled')) return false;
+      return !search || [intent.spec.id, specSummary(intent.spec)].some((value) => value.toLowerCase().includes(search));
+    });
+  }, [intents, query, statusFacets]);
 
   const leases = useMemo(() => new Map((status.data?.forwarding.leases ?? []).map((lease) => [lease.handle.id, lease])), [status.data]);
   const failures = status.data?.forwarding.failures ?? {};
@@ -76,6 +92,19 @@ export function Forwarding() {
     title: t('net.deleteTitle', { name: intent.spec.id }), confirmLabel: t('forwarding.delete'), description: t('forwarding.deleteDesc'),
     summarise: (payload) => <PreviewRows rows={[[t('net.removes'), text(field(payload, 'result', 'id'))]]} />,
   });
+
+  type Bulk = 'enable' | 'disable' | 'delete';
+  const checkedIntents = (intents ?? []).filter((intent) => checked.has(intent.spec.id));
+  const bulkTargets = (kind: Bulk) => kind === 'enable' ? checkedIntents.filter((intent) => !intent.enabled)
+    : kind === 'disable' ? checkedIntents.filter((intent) => intent.enabled) : checkedIntents;
+  const bulk = (kind: Bulk) => reviewBulk({
+    targets: bulkTargets(kind), label: (intent) => intent.spec.id, expectedRevision: read.data?.revision, destructive: kind === 'delete',
+    operation: (intent) => kind === 'delete' ? forwardingMutations.remove(intent.spec.id) : forwardingMutations.state(intent.spec.id, kind === 'enable'),
+    single: (intent) => kind === 'delete' ? reviewRemove(intent) : reviewState(intent, kind === 'enable'),
+    title: (count) => t(`forwarding.bulk.${kind}`, { count }),
+    confirmLabel: t(kind === 'enable' ? 'net.enable' : kind === 'disable' ? 'net.disable' : 'forwarding.delete'),
+    help: t(kind === 'enable' ? 'forwarding.enableDesc' : kind === 'disable' ? 'forwarding.disableDesc' : 'forwarding.deleteDesc'),
+  }, review, t);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -115,22 +144,23 @@ export function Forwarding() {
     return <Muted>{t(intent.enabled ? 'forwarding.noLease' : 'forwarding.off')}</Muted>;
   };
 
-  const columns: TableColumn<ForwardIntent>[] = [
-    { key: 'intent', header: t('forwarding.col.intent'), cell: (intent) => <Stack main={<strong>{intent.spec.id}</strong>}
+  const expiresAt = (intent: ForwardIntent) => Date.parse(String(intent.spec.expires_at ?? ''));
+  const columns: DataTableColumn<ForwardIntent>[] = [
+    { key: 'intent', header: t('forwarding.col.intent'), value: (intent) => intent.spec.id, hideable: false, cell: (intent) => <Stack main={<strong>{intent.spec.id}</strong>}
       detail={<Tooltip trigger={<span tabIndex={0}>{t('forwarding.from', { node: shortNode(String(intent.spec.origin ?? '')) })}</span>}>{String(intent.spec.origin ?? '')}</Tooltip>} /> },
-    { key: 'spec', header: t('forwarding.col.forwards'), cell: (intent) => <Stack main={<Code variant="plain">{specSummary(intent.spec)}</Code>}
+    { key: 'spec', header: t('forwarding.col.forwards'), value: (intent) => specSummary(intent.spec), cell: (intent) => <Stack main={<Code variant="plain">{specSummary(intent.spec)}</Code>}
       detail={intent.spec.target_node ? t('forwarding.to', { node: shortNode(String(intent.spec.target_node)) }) : undefined} /> },
-    { key: 'expires', header: t('net.expires'), width: 150, cell: (intent) => {
-      const at = Date.parse(String(intent.spec.expires_at ?? ''));
+    { key: 'expires', header: t('net.expires'), width: 150, value: expiresAt, cell: (intent) => {
+      const at = expiresAt(intent);
       if (!Number.isFinite(at)) return <Muted>{t('net.unknown')}</Muted>;
       return at <= Date.now()
         ? <Tooltip trigger={<Badge size="sm" variant="danger" tabIndex={0}>{t('net.expired')}</Badge>}><Timestamp value={at} size="sm" /></Tooltip>
         : <Timestamp value={at} display="relative" size="sm" />;
     } },
     { key: 'lease', header: t('forwarding.col.lease'), width: 170, cell: leaseCell },
-    { key: 'enabled', header: t('net.enabled'), width: 90, cell: (intent) => <Switch checked={intent.enabled} aria-label={t('net.enableAria', { name: intent.spec.id })}
+    { key: 'enabled', header: t('net.enabled'), width: 90, hideable: false, cell: (intent) => <Switch checked={intent.enabled} aria-label={t('net.enableAria', { name: intent.spec.id })}
       disabled={!current} onCheckedChange={(enabled) => reviewState(intent, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('forwarding.actions'), width: 58, align: 'end', cell: (intent) => (
+    { key: 'actions', header: '', headerLabel: t('forwarding.actions'), width: 58, align: 'end', hideable: false, cell: (intent) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('net.actionsFor', { name: intent.spec.id })} />}>
         <MenuItem disabled={!current} onSelect={openEditor}>{t('forwarding.replace')}</MenuItem>
         <MenuSeparator />
@@ -140,30 +170,45 @@ export function Forwarding() {
   ];
 
   const total = intents?.length ?? 0;
+  const enabledCount = (intents ?? []).filter((intent) => intent.enabled).length;
   const value = parsed.value;
   const replaces = value ? intents?.some((intent) => intent.spec.id === value.id) : false;
+  const filtering = statusFacets.size > 0 || query.trim() !== '';
+  const toolbar = (
+    <>
+      <SearchInput size="sm" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onSearch={setQuery}
+        placeholder={t('forwarding.filterPlaceholder')} aria-label={t('forwarding.filter')} />
+      <FacetMenu label={t('console.facet.status')} value={[...statusFacets]} onChange={(next) => setStatusFacets(new Set(next))} options={[
+        { value: 'enabled', label: t('net.enabled'), count: intents ? enabledCount : null },
+        { value: 'disabled', label: t('net.disabled'), count: intents ? total - enabledCount : null },
+      ]} />
+      {filtering && <Button size="sm" variant="ghost" onClick={() => { setStatusFacets(new Set()); setQuery(''); }}>{t('console.clearFilters')}</Button>}
+      <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('forwarding.liveWhat')} />
+      <Muted><Observed at={status.data?.observed_at} fallback={t('forwarding.leasesFallback')} /></Muted>
+    </>
+  );
 
   return (
     <Screen header={<PageHeader title={t('nav.forwarding')} description={t('forwarding.description')}
       meta={intents ? <Badge size="sm">{total === 1 ? t('forwarding.countOne') : t('forwarding.count', { count: total })}</Badge> : <Badge variant="unknown" size="sm">{t('net.notRead')}</Badge>}
-      actions={<Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={openEditor}>{t('forwarding.add')}</Button>} />}>
+      actions={<>
+        <SelectionActions count={checked.size} onClear={() => setChecked(new Set())}>
+          <Button size="sm" disabled={!current || !bulkTargets('enable').length} onClick={() => bulk('enable')}>{t('net.enable')}</Button>
+          <Button size="sm" disabled={!current || !bulkTargets('disable').length} onClick={() => bulk('disable')}>{t('net.disable')}</Button>
+          <Button size="sm" variant="danger-subtle" disabled={!current} onClick={() => bulk('delete')}>{t('forwarding.delete')}</Button>
+        </SelectionActions>
+        <Button variant="primary" size="sm" icon={<IconPlus />} disabled={!current} onClick={openEditor}>{t('forwarding.add')}</Button>
+      </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('net.tryAgain')}</Button>} />}
 
-      <Card variant="outlined" padding="none">
-        <CardHeader title={t('forwarding.intents')} headingLevel={2} padding="sm" description={<Observed at={status.data?.observed_at} fallback={t('forwarding.leasesFallback')} />}
-          actions={<Row gap="var(--stratum-space-4)">
-            <LiveSwitch live={live} onChange={setLive} disabled={!daemon || !!daemonError} what={t('forwarding.liveWhat')} />
-            <Button variant="ghost" size="sm" icon={<IconRefresh />} loading={read.loading || status.loading}
-              onClick={() => { void read.reload(); void status.reload(); void refresh(); }}>{t('shell.refresh')}</Button>
-          </Row>} />
-        <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={intents ?? []} columns={columns} rowKey={(intent) => intent.spec.id} stickyHeader zebra
-            loading={read.pristine && read.loading} captionHidden caption={t('forwarding.caption')}
-            emptyState={<EmptyState headingLevel={3} title={t(intents === null ? 'forwarding.notReadTitle' : 'forwarding.emptyTitle')}
-              description={t(intents === null ? 'net.listUnknown' : 'forwarding.emptyBody')}
-              actions={intents !== null && !intents.length ? <Button variant="primary" disabled={!current} onClick={openEditor}>{t('forwarding.add')}</Button> : undefined} />} />
-        </CardBody>
-      </Card>
+      <DataTable data={visible} columns={columns} rowKey={(intent) => intent.spec.id} {...prefs} stackBelow={720} toolbar={toolbar}
+        selected={checked} onSelectedChange={setChecked} labelSelectRow={(intent) => t('forwarding.selectNamed', { name: intent.spec.id })}
+        resetPageKey={`${query}|${[...statusFacets].join()}`}
+        loading={read.pristine && read.loading} aria-label={t('forwarding.caption')}
+        emptyState={<EmptyState headingLevel={3}
+          title={t(intents === null ? 'forwarding.notReadTitle' : intents.length ? 'forwarding.noMatchTitle' : 'forwarding.emptyTitle')}
+          description={t(intents === null ? 'net.listUnknown' : intents.length ? 'forwarding.noMatchBody' : 'forwarding.emptyBody')}
+          actions={intents !== null && !intents.length ? <Button variant="primary" disabled={!current} onClick={openEditor}>{t('forwarding.add')}</Button> : undefined} />} />
 
       <Drawer open={editing !== null && mutation.spec === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={t('forwarding.drawerTitle')}
@@ -201,7 +246,7 @@ export function Forwarding() {
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
         if (outcome === 'applied' || outcome === 'unknown') closeEditor();
-      }} onApplied={() => { closeEditor(); void refresh(); void status.reload(); }} />
+      }} onApplied={() => { closeEditor(); setChecked(new Set()); void refresh(); void status.reload(); }} />
     </Screen>
   );
 }
