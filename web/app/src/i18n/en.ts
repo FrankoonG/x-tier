@@ -27,6 +27,11 @@ export const en = {
   'nav.nodeSecurity': 'Node security',
   'nav.addressBook': 'Address book',
 
+  'retired.title': 'Page removed',
+  'retired.description': 'This address pointed to a page of the earlier peer mesh.',
+  'retired.empty': 'Peers, the address book, node security and forwarding have been removed',
+  'retired.emptyBody': 'Nodes will connect through realms: nodes that hold the same realm key are members of one realm. Realm pages arrive with that feature. Local services, users, rules and routes are not affected.',
+
   'shell.thisNode': 'this node',
   'shell.refresh': 'Refresh',
   'shell.signOut': 'Sign out',

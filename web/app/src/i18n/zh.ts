@@ -27,6 +27,11 @@ export const zh: Dictionary = {
   'nav.nodeSecurity': '节点安全',
   'nav.addressBook': '地址簿',
 
+  'retired.title': '页面已移除',
+  'retired.description': '这个地址指向旧的节点互联（peer）页面。',
+  'retired.empty': '节点、地址簿、节点安全和转发已经移除',
+  'retired.emptyBody': '节点今后通过“域”互联：持有同一个域密钥的节点是同一个域的成员。域页面随这项功能一起提供。本机的服务、用户、规则和路由不受影响。',
+
   'shell.thisNode': '本节点',
   'shell.refresh': '刷新',
   'shell.signOut': '退出登录',

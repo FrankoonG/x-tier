@@ -9,7 +9,7 @@
 import type { ReactNode } from 'react';
 import {
   Badge, Button, ByteSize, Card, CardBody, CardHeader, Columns, IconAlert, IconCheck, PageHeader, Screen,
-  Stat, StatGroup, StateMatrix, StatusDot, Timestamp, ConsolePanelSection, BarList, EmptyState, Table, IconDaemon, IconDiagnostics, IconPath, IconSettings,
+  Stat, StatGroup, StateMatrix, StatusDot, Timestamp, ConsolePanelSection, BarList, EmptyState, Table,
 } from '@stratum/ui';
 import type { IdentityState } from '../api/types';
 import { runtimeStatus } from '../api/runtimeStatus';
@@ -59,7 +59,6 @@ export function Overview() {
   const { t, tx, stateWord } = useT();
   const identity = local?.identity;
   const inbounds = local ? local.inbounds ?? [] : null;
-  const peerCount = local?.peer_counts ? local.peer_counts.inbound + local.peer_counts.outbound + local.peer_counts.bidirectional : null;
   const userList = users.data?.users ?? null;
   const routeList = routes.data?.route_intents ?? null;
   const sessions = runtime.data && !runtime.failure ? (runtime.data.sessions ?? []).length : null;
@@ -131,14 +130,6 @@ export function Overview() {
           { key: 'listeners', label: t('console.listeners'), value: bound !== null && inbounds ? `${bound} / ${inbounds.filter((item) => item.enabled).length}` : null },
         ]} />
       </ConsolePanelSection>
-      <ConsolePanelSection>
-        <div style={{ display: 'grid', justifyItems: 'start', gap: 'var(--stratum-space-2)' }}>
-          <Button size="sm" variant="ghost" icon={<IconPath />} onClick={() => goTo('paths')}>{t('nav.paths')}</Button>
-          <Button size="sm" variant="ghost" icon={<IconDiagnostics />} onClick={() => goTo('diagnostics')}>{t('nav.diagnostics')}</Button>
-          <Button size="sm" variant="ghost" icon={<IconSettings />} onClick={() => goTo('config')}>{t('console.settingsOverviewLink')}</Button>
-          <Button size="sm" variant="ghost" icon={<IconDaemon />} onClick={() => goTo('runtime')}>{t('console.daemonDetails')}</Button>
-        </div>
-      </ConsolePanelSection>
     </ConsolePanel>
   );
 
@@ -155,7 +146,6 @@ export function Overview() {
               hint={inbounds ? t('overview.configured', { count: inbounds.length }) : t('overview.notRead')} />
             <Stat label={t('nav.routes')} value={routeList ? routeList.filter((route) => route.enabled).length : null}
               hint={routeList ? t('overview.configured', { count: routeList.length }) : t('overview.notRead')} />
-            <Stat label={t('nav.peers')} value={peerCount} hint={peerCount === null ? t('overview.notRead') : t('overview.inAddressBook')} />
           </StatGroup>
         </CardBody>
       </Card>

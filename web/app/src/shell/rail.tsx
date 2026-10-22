@@ -2,8 +2,8 @@
  * clients, topology and insights are; configuration lives in Settings at the
  * foot, whose panel lists its sections. */
 import {
-  IconArrowBoth, IconBook, IconDaemon, IconDiagnostics, IconFilter, IconForward, IconGlobe, IconIdentity, IconInbound,
-  IconLink, IconLock, IconOverview, IconPath, IconPeers, IconPlug, IconRelay, IconSettings, IconShield, IconSignal, IconTunnel, IconUsers,
+  IconArrowBoth, IconDaemon, IconDiagnostics, IconFilter, IconGlobe, IconIdentity, IconInbound,
+  IconLock, IconOverview, IconPlug, IconRelay, IconSettings, IconSignal, IconTunnel, IconUsers,
 } from '@stratum/ui';
 import { useControl } from '../state/store';
 import { useT } from '../i18n';
@@ -44,13 +44,6 @@ export function useRailPages(): RailPage[] {
   return [
     { key: 'dashboard', title: t('console.domain.dashboard'), icon: <IconOverview />, screens: ['overview'] },
     {
-      key: 'topology', title: t('console.topology'), icon: <IconPeers />, screens: ['peers', 'paths'],
-      nav: [{ key: 'topology', entries: [
-        e('peers', t('nav.peers'), 'peers', <IconPeers />),
-        e('paths', t('nav.paths'), 'paths', <IconPath />),
-      ] }],
-    },
-    {
       key: 'services', title: t('console.domain.services'), icon: <IconInbound />, screens: ['inbounds', 'users'],
       nav: [{ key: 'services', entries: [
         e('inbounds', t('nav.inbounds'), 'inbounds', <IconInbound />),
@@ -64,10 +57,9 @@ export function useRailPages(): RailPage[] {
     },
     {
       key: 'settings', title: t('nav.settings'), icon: <IconSettings />, foot: true,
-      screens: ['config', 'vpn', 'rules', 'routes', 'dns', 'addressBook', 'nodeSecurity', 'profiles', 'forwarding', 'connectivity', 'identity', 'certificates', 'settings'],
+      screens: ['vpn', 'rules', 'routes', 'dns', 'connectivity', 'identity', 'certificates', 'settings'],
       navSearchLabel: t('console.searchSettings'),
       nav: [
-        { key: 'top', entries: [e('config', t('console.settingsOverview'), 'config', <IconOverview />)] },
         { key: 'access', title: t('console.sec.access'), entries: [
           e('vpn', t('nav.vpn'), 'vpn', <IconTunnel />),
         ] },
@@ -76,13 +68,7 @@ export function useRailPages(): RailPage[] {
           e('routes', t('nav.routes'), 'routes', <IconRelay />),
           e('dns', t('nav.dns'), 'dns', <IconGlobe />),
         ] },
-        { key: 'mesh', title: t('nav.group.mesh'), entries: [
-          e('addressBook', t('nav.addressBook'), 'addressBook', <IconBook />),
-          e('nodeSecurity', t('nav.nodeSecurity'), 'nodeSecurity', <IconLink />),
-          e('profiles', t('nav.profiles'), 'profiles', <IconShield />),
-        ] },
         { key: 'gateway', title: t('console.sec.gateway'), entries: [
-          e('forwarding', t('nav.forwarding'), 'forwarding', <IconForward />),
           e('connectivity', t('nav.connectivity'), 'connectivity', <IconSignal />),
         ] },
         { key: 'system', title: t('console.sec.system'), entries: [

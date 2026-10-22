@@ -244,7 +244,6 @@ export function Certificates() {
     } },
     { key: 'usage', header: t('certificates.col.usedBy'), value: (cert) => cert.in_use_by.length, cell: (cert) => cert.in_use_by.length ? <div style={{ display: 'grid', gap: 'var(--stratum-space-2)' }}>{cert.in_use_by.map((usage) => (
       <span key={usage}>{usage.startsWith('inbound:') ? <a href="#/inbounds">{t('certificates.usage.inbound', { id: usage.slice(8) })}</a>
-        : usage.startsWith('profile:') ? <a href="#/profiles">{t('certificates.usage.profile', { id: usage.slice(8).replace(/:trust$/, '') })}</a>
           : usage.startsWith('last-known-good:') ? t('certificates.usage.recovery') : usage === 'panel' ? t('certificates.panelHttps') : usage}</span>
     ))}</div> : <span style={{ color: 'var(--stratum-text-muted)' }}>{cert.has_private_key ? t('certificates.unused') : t('certificates.trustCert')}</span> },
     { key: 'actions', header: '', headerLabel: t('certificates.col.actions'), width: 60, hideable: false, cell: (cert) => (

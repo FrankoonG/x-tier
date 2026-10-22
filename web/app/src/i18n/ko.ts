@@ -27,6 +27,11 @@ export const ko: Dictionary = {
   'nav.nodeSecurity': '노드 보안',
   'nav.addressBook': '주소록',
 
+  'retired.title': '페이지가 제거됨',
+  'retired.description': '이 주소는 이전 피어 메시의 페이지를 가리킵니다.',
+  'retired.empty': '피어, 주소록, 노드 보안, 포워딩이 제거되었습니다',
+  'retired.emptyBody': '노드는 앞으로 영역을 통해 연결됩니다. 같은 영역 키를 가진 노드가 한 영역의 구성원입니다. 영역 페이지는 이 기능과 함께 제공됩니다. 로컬 서비스, 사용자, 규칙, 경로는 영향을 받지 않습니다.',
+
   'shell.thisNode': '이 노드',
   'shell.refresh': '새로 고침',
   'shell.signOut': '로그아웃',

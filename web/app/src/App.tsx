@@ -18,117 +18,71 @@
  * beside it — an operator who has had a form open for ten minutes can see that
  * the configuration has moved without discovering it at submit.
  * ======================================================================== */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Badge,
-  Button,
+  IconArrowBoth,
   IconDaemon,
   IconDiagnostics,
-  IconArrowBoth,
   IconFilter,
   IconGlobe,
   IconIdentity,
   IconInbound,
   IconLock,
-  IconMoon,
   IconOverview,
-  IconPath,
-  IconPeers,
-  IconRefresh,
   IconRelay,
   IconSettings,
-  IconShield,
-  IconSignOut,
-  IconSun,
-  IconSystem,
-  IconUsers,
-  IconBook,
-  IconForward,
-  IconLink,
   IconSignal,
   IconTunnel,
-  Mark,
-  Row,
-  Separator,
-  StatusDot,
-  Timestamp,
-  Tooltip,
-  Topbar,
-  useMediaQuery,
-  useTheme,
+  IconUsers,
 } from '@stratum/ui';
-import { ControlProvider, useControl } from './state/store';
+import { ControlProvider } from './state/store';
 import { Overview } from './screens/Overview';
-import { Peers } from './screens/Peers';
-import { Paths } from './screens/Paths';
 import { Identity } from './screens/Identity';
 import { Runtime } from './screens/Runtime';
 import { Inbounds } from './screens/Inbounds';
 import { Settings } from './screens/Settings';
-import { Profiles } from './screens/Profiles';
 import { Certificates } from './screens/Certificates';
 import { Diagnostics } from './screens/Diagnostics';
-import { PathEditor } from './screens/PathEditor';
 import { Users } from './screens/Users';
 import { Routes } from './screens/Routes';
 import { Rules } from './screens/Rules';
 import { DNS } from './screens/DNS';
 import { Flows } from './screens/Flows';
 import { VPN } from './screens/VPN';
-import { Forwarding } from './screens/Forwarding';
 import { Connectivity } from './screens/Connectivity';
-import { NodeSecurity } from './screens/NodeSecurity';
-import { AddressBook } from './screens/AddressBook';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { Shell } from './shell/Shell';
-import { SettingsOverview } from './screens/SettingsOverview';
 import { NavigateContext, ScreenViewContext } from './shell/view';
-import { LanguageSwitcher, useT, type MessageKey } from './i18n';
+import { Retired } from './screens/Retired';
+import { useT, type MessageKey } from './i18n';
 
 const SCREENS = {
   overview: { title: 'Overview', icon: <IconOverview />, render: () => <Overview /> },
   users: { title: 'Users', icon: <IconUsers />, render: () => <Users /> },
   routes: { title: 'Routes', icon: <IconRelay />, render: () => <Routes /> },
   identity: { title: 'Identity', icon: <IconIdentity />, render: () => <Identity /> },
-  profiles: { title: 'Profiles', icon: <IconShield />, render: () => <Profiles /> },
   certificates: { title: 'Certificates', icon: <IconLock />, render: () => <Certificates /> },
   rules: { title: 'Rules', icon: <IconFilter />, render: () => <Rules /> },
   dns: { title: 'DNS', icon: <IconGlobe />, render: () => <DNS /> },
-  peers: { title: 'Peers', icon: <IconPeers />, render: () => <Peers /> },
-  paths: { title: 'Paths', icon: <IconPath />, render: () => <Paths /> },
   inbounds: { title: 'Inbounds', icon: <IconInbound />, render: () => <Inbounds /> },
   settings: { title: 'Settings', icon: <IconSettings />, render: () => <Settings /> },
   runtime: { title: 'Daemon', icon: <IconDaemon />, render: () => <Runtime /> },
   flows: { title: 'Flows', icon: <IconArrowBoth />, render: () => <Flows /> },
   diagnostics: { title: 'Diagnostics', icon: <IconDiagnostics />, render: () => <Diagnostics /> },
-  addressBook: { title: 'Address book', icon: <IconBook />, render: () => <AddressBook /> },
-  nodeSecurity: { title: 'Node security', icon: <IconLink />, render: () => <NodeSecurity /> },
   vpn: { title: 'VPN', icon: <IconTunnel />, render: () => <VPN /> },
-  forwarding: { title: 'Forwarding', icon: <IconForward />, render: () => <Forwarding /> },
   connectivity: { title: 'Connectivity', icon: <IconSignal />, render: () => <Connectivity /> },
-  config: { title: 'Settings overview', icon: <IconSettings />, render: () => <SettingsOverview /> },
+  // Where a bookmark to a page of the retired peer mesh lands. No rail page owns it.
+  retired: { title: 'Page removed', icon: <IconOverview />, render: () => <Retired /> },
 } as const;
 
 type ScreenKey = keyof typeof SCREENS;
 
 /* Translation keys for screen titles. A screen missing here shows its English title. */
 const SCREEN_TITLE_KEYS: Partial<Record<string, MessageKey>> = {
-  overview: 'nav.overview', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity', profiles: 'nav.profiles',
-  certificates: 'nav.certificates', peers: 'nav.peers', paths: 'nav.paths', inbounds: 'nav.inbounds', settings: 'nav.settings',
+  overview: 'nav.overview', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity',
+  certificates: 'nav.certificates', inbounds: 'nav.inbounds', settings: 'nav.settings',
   runtime: 'nav.daemon', diagnostics: 'nav.diagnostics', rules: 'nav.rules', dns: 'nav.dns', flows: 'nav.flows', vpn: 'nav.vpn',
-  forwarding: 'nav.forwarding', connectivity: 'nav.connectivity', config: 'console.settingsOverview', nodeSecurity: 'nav.nodeSecurity', addressBook: 'nav.addressBook',
-};
-
-/**
- * Sub-route renderers, keyed `screen/sub`.
- *
- * Kept beside SCREENS rather than inside it so the nav, the transition order
- * and the sidebar highlight all keep working off the top-level key alone —
- * Paths stays lit while its editor is open, which is what makes the editor read
- * as a place inside Paths rather than a ninth destination.
- */
-const SUB_RENDER: Record<string, (route: Route, go: (s: ScreenKey, sub?: string | null) => void) => ReactNode> = {
-  'paths/edit': (route, go) => <PathEditor query={route.query} onLeave={() => go('paths')} />,
+  connectivity: 'nav.connectivity', retired: 'retired.title',
 };
 
 const isScreen = (v: string): v is ScreenKey => v in SCREENS;
@@ -138,7 +92,6 @@ const isScreen = (v: string): v is ScreenKey => v in SCREENS;
  * no third level and no dependency.
  */
 const SUBROUTES: Partial<Record<ScreenKey, readonly string[]>> = {
-  paths: ['edit'],
   // Views: one functional area of a screen, linked from the console panel.
   users: ['all', 'enabled', 'disabled', 'expired', 'sessions', 'new'],
   rules: ['list', 'test'],
@@ -159,6 +112,18 @@ export interface Route {
 const isSub = (screen: ScreenKey, seg: string): boolean =>
   (SUBROUTES[screen] ?? []).includes(seg);
 
+/*
+ * Bookmarks into pages the realm model removed. Where the content has a new
+ * home the hash is redirected there; the peer mesh's own pages have none yet,
+ * so they say they were removed instead of silently landing on the overview.
+ */
+const MOVED: Readonly<Record<string, ScreenKey>> = {
+  paths: 'routes',
+  profiles: 'inbounds',
+  config: 'vpn',
+};
+const RETIRED = new Set(['peers', 'addressBook', 'nodeSecurity', 'forwarding']);
+
 /**
  * Hash routing over two segments.
  *
@@ -174,7 +139,13 @@ function useHashRoute(): [Route, (screen: ScreenKey, sub?: string | null) => voi
     const query = rest.join('?');
     const [seg0 = '', seg1 = ''] = pathPart.split('/');
 
-    if (!isScreen(seg0)) {
+    const moved = MOVED[seg0];
+    if (moved) {
+      window.history.replaceState(null, '', `#/${moved}`);
+      return { screen: moved, sub: null, query: '' };
+    }
+    if (RETIRED.has(seg0)) return { screen: 'retired', sub: null, query: '' };
+    if (!isScreen(seg0) || seg0 === 'retired') {
       window.history.replaceState(null, '', '#/overview');
       return { screen: 'overview', sub: null, query: '' };
     }
@@ -201,26 +172,10 @@ function useHashRoute(): [Route, (screen: ScreenKey, sub?: string | null) => voi
   ];
 }
 
-/**
- * Three states, not two.
- *
- * `system` is a real preference and the one most operators want, so the control
- * cycles through all three and names which is in force. A two-way toggle
- * silently strands anyone who chose to follow the OS — and an emoji, which is
- * what stood here, is not an icon: it renders in the platform's colour font at
- * a size nobody controls and ignores `currentColor` entirely.
- */
-
-
-
 function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [route, navigate] = useHashRoute();
   const { screen, sub } = route;
-  const { refresh, local, daemon, daemonError } = useControl();
-  const { t, stateWord } = useT();
-
-  const isNarrow = useMediaQuery('(max-width: 767px)');
-
+  const { t } = useT();
 
   /*
    * Which way the screen should enter.
@@ -235,9 +190,10 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const previousIndex = useRef(order.indexOf(screen));
   const index = order.indexOf(screen);
   /*
-   * Descending into a sub-route always reads as forward, and leaving it as
-   * back, whatever the nav order says. Without this, entering the editor from
-   * Paths would compare Paths to itself and enter from an arbitrary side.
+   * Descending into a view always reads as forward, and leaving it as back,
+   * whatever the nav order says. Without this, opening a view of the screen
+   * already shown would compare the screen to itself and enter from an
+   * arbitrary side.
    */
   const wasSub = useRef(sub);
   const direction = sub && !wasSub.current
@@ -250,29 +206,20 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   previousIndex.current = index;
   wasSub.current = sub;
 
-  const counts = local?.peer_counts;
-  const peerCount = counts ? counts.inbound + counts.outbound + counts.bidirectional : null;
-  // `inbounds` is `null` for a node with no listeners — a nil Go slice, not an
-  // empty array — so an absent count and a zero count are different facts.
-  const enabledListeners = local ? (local.inbounds ?? []).filter((i) => i.enabled).length : null;
-
-
-
-
   // A view narrows a screen to one area; keyed on the screen only, so moving
   // between views of one screen keeps its state and reads.
   const screenBody = (
-    <div key={SUB_RENDER[`${screen}/${sub}`] ? `${screen}/${sub}` : screen} className="xtier-screen" style={{ '--_dy': direction } as React.CSSProperties}>
+    <div key={screen} className="xtier-screen" style={{ '--_dy': direction } as React.CSSProperties}>
       <NavigateContext.Provider value={(key, view) => navigate(key as ScreenKey, view ?? null)}>
-        <ScreenViewContext.Provider value={SUB_RENDER[`${screen}/${sub}`] ? null : sub}>
-          {(sub && SUB_RENDER[`${screen}/${sub}`]?.(route, navigate)) ?? SCREENS[screen].render()}
+        <ScreenViewContext.Provider value={sub}>
+          {SCREENS[screen].render()}
         </ScreenViewContext.Provider>
       </NavigateContext.Provider>
     </div>
   );
 
   return (
-    <Shell screen={screen} view={SUB_RENDER[`${screen}/${sub}`] ? null : sub}
+    <Shell screen={screen} view={sub}
       screenTitle={SCREEN_TITLE_KEYS[screen] ? t(SCREEN_TITLE_KEYS[screen]!) : SCREENS[screen].title}
       onNavigate={(key, view) => navigate(key as ScreenKey, view)} onSignOut={onSignOut}>
       {screenBody}
