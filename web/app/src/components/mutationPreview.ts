@@ -66,16 +66,9 @@ const settingLabels: Record<string, MessageKey> = {
   max_fetch_fan_out: 'chg.settings.fanOut',
 };
 
-const peerLabels: Record<string, MessageKey> = {
-  name: 'chg.peer.name', node_id: 'chg.nodeId', addr: 'chg.peer.addr', direction: 'chg.peer.direction',
-  xray_profile_id: 'chg.profile', nested_enabled: 'chg.peer.nested', enabled: 'chg.enabled',
-  disabled_cause: 'chg.reason',
-};
-
 const inboundLabels: Record<string, MessageKey> = {
   id: 'chg.inbound.id', name: 'chg.inbound.name', protocol: 'chg.protocol',
-  kind: 'chg.inbound.kind', listen: 'chg.inbound.listen', purpose: 'chg.inbound.purpose',
-  xray_profile_id: 'chg.profile', exit_peer: 'chg.inbound.exitPeer', enabled: 'chg.enabled',
+  kind: 'chg.inbound.kind', listen: 'chg.inbound.listen', purpose: 'chg.inbound.purpose', enabled: 'chg.enabled',
   certificate_id: 'chg.inbound.certificate',
   disabled_cause: 'chg.reason',
 };
@@ -96,40 +89,23 @@ export function mutationChangePreview(operation: DomainMutation, payload: unknow
       if (!label) continue;
       // These Go fields use omitempty: a missing optional string on a
       // reported resource means empty, not a missing proposed resource.
-      const optional = ['addr', 'xray_profile_id', 'exit_peer', 'purpose', 'certificate_id'].includes(key);
+      const optional = ['purpose', 'certificate_id'].includes(key);
       const reported = typeof source.name === 'string' || typeof source.kind === 'string' || typeof source.id === 'string';
       add(label, source[key] === undefined && optional && reported ? '' : source[key]);
     }
   };
   const requested = (source: RecordValue) => Object.keys(source).filter((key) => source[key] !== undefined);
-  const revokedGrant = () => {
-    if (result.node_egress_grant_revoked === true) add('chg.egressGrant', t('chg.revoked'));
-  };
 
   switch (`${operation.method} ${operation.path}`) {
     case 'PATCH /v1/domain/settings':
       fields(record(result.settings), settingLabels, requested(record(operation.body.settings)));
       break;
-    case 'POST /v1/domain/peers':
-      fields(record(result.peer), peerLabels, ['name', 'node_id', 'addr', 'direction', 'xray_profile_id', 'nested_enabled', 'enabled']);
-      break;
-    case 'PATCH /v1/domain/peers':
-      fields(record(result.peer), peerLabels, ['name', ...requested(record(operation.body.patch))]);
-      revokedGrant();
-      break;
-    case 'PATCH /v1/domain/peers/state':
-      fields(record(result.peer), peerLabels, ['name', 'enabled', ...(record(result.peer).disabled_cause ? ['disabled_cause'] : [])]);
-      break;
-    case 'DELETE /v1/domain/peers':
-      add('chg.removePeer', result.removed);
-      revokedGrant();
-      break;
     case 'PUT /v1/domain/inbounds':
-      fields(record(result.inbound), inboundLabels, ['kind', 'listen', 'purpose', 'xray_profile_id', 'exit_peer', 'certificate_id', 'enabled']);
+      fields(record(result.inbound), inboundLabels, ['kind', 'listen', 'purpose', 'certificate_id', 'enabled']);
       break;
     case 'POST /v1/domain/inbounds':
     case 'PATCH /v1/domain/inbounds': {
-      fields(record(result.inbound), inboundLabels, ['id', 'name', 'protocol', 'listen', 'purpose', 'exit_peer', 'certificate_id', 'enabled']);
+      fields(record(result.inbound), inboundLabels, ['id', 'name', 'protocol', 'listen', 'purpose', 'certificate_id', 'enabled']);
       const native = record(operation.body.native);
       const flags = record(record(result.inbound).native);
       for (const [key, label] of [['settings', 'chg.native.settings'], ['stream_settings', 'chg.native.stream'], ['sniffing', 'chg.native.sniffing']] as const) {
@@ -180,33 +156,6 @@ export function mutationChangePreview(operation: DomainMutation, payload: unknow
       return { rows, ...(result.would_create_backing === true
         ? { note: t('chg.note.nodeIdGenerated') } : {}) };
     }
-    case 'PUT /v1/domain/xray-profiles':
-      add('chg.profile', record(result.xray_profile).id);
-      add('chg.protocol', record(result.xray_profile).kind);
-      break;
-    case 'DELETE /v1/domain/xray-profiles':
-      add('chg.removeProfile', result.removed);
-      break;
-    case 'PUT /v1/domain/node-egress-grants': {
-      const grant = record(result.node_egress_grant);
-      add('chg.egress.source', grant.source_node_id);
-      add('chg.egress.network', grant.network);
-      add('chg.egress.allow', grant.allow_cidrs);
-      add('chg.egress.allowPrivate', grant.allow_private_cidrs);
-      add('chg.egress.deny', grant.deny_cidrs);
-      const ports = grant.allow_ports;
-      add('chg.egress.ports', Array.isArray(ports) && ports.every((entry) => {
-        const range = record(entry);
-        return typeof range.from === 'number' && typeof range.to === 'number';
-      }) ? ports.map((entry) => {
-        const range = record(entry);
-        return range.from === range.to ? String(range.from) : `${range.from}–${range.to}`;
-      }) : undefined);
-      return { rows, note: t('chg.note.egress') };
-    }
-    case 'DELETE /v1/domain/node-egress-grants':
-      add('chg.egress.revokeFor', result.source_node_id);
-      break;
     case 'POST /v1/domain/config/restore-last-good':
       add('chg.restoreFrom', result.source);
       return { rows, note: t('chg.note.restore') };

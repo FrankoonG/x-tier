@@ -22,38 +22,15 @@ test('a missing daemon value never falls back to the requested value', () => {
     'Not reported');
 });
 
-test('peer edits include only requested fields and the actual grant revocation', () => {
-  const operation = mutations.peerUpdate('peer-a', { direction: 'outbound', nestedEnabled: false, revokeNodeEgressGrant: true });
-  assert.deepEqual(mutationChangePreview(operation, preview({
-    peer: { name: 'peer-a', direction: 'outbound', nested_enabled: false, addr: 'not-a-change' },
-    node_egress_grant_revoked: true,
-  })).rows, [
-    { label: 'Peer', proposed: 'peer-a' }, { label: 'May dial', proposed: 'outbound' },
-    { label: 'Intermediate hop', proposed: 'No' }, { label: 'Node egress grant', proposed: 'Revoked' },
-  ]);
-});
-
-test('peer creation reports daemon defaults including omitted optional profile', () => {
-  const operation = mutations.peerCreate({ name: 'new', nodeId: 'node-a', direction: 'outbound', nestedEnabled: false });
-  const rows = mutationChangePreview(operation, preview({ peer: {
-    name: 'new', node_id: 'node-a', direction: 'outbound', nested_enabled: false, enabled: true,
-  } })).rows;
-  assert.deepEqual(rows.find((row) => row.label === 'Profile'), { label: 'Profile', proposed: 'None' });
-  assert.deepEqual(rows.find((row) => row.label === 'Enabled'), { label: 'Enabled', proposed: 'Yes' });
-});
-
 test('state and removal summaries use daemon resource identities', () => {
-  assert.deepEqual(mutationChangePreview(mutations.peerState('request', false), preview({
-    peer: { name: 'checked-peer', enabled: false, disabled_cause: 'maintenance' },
+  assert.deepEqual(mutationChangePreview(mutations.inboundState('request', false), preview({
+    inbound: { id: 'checked-inbound', enabled: false, disabled_cause: 'maintenance' },
   })).rows, [
-    { label: 'Peer', proposed: 'checked-peer' }, { label: 'Enabled', proposed: 'No' },
+    { label: 'Inbound ID', proposed: 'checked-inbound' }, { label: 'Enabled', proposed: 'No' },
     { label: 'Reason', proposed: 'maintenance' },
   ]);
-  assert.deepEqual(mutationChangePreview(mutations.peerRemove('request'), preview({
-    removed: 'checked-peer', node_egress_grant_revoked: true,
-  })).rows, [
-    { label: 'Remove peer', proposed: 'checked-peer' }, { label: 'Node egress grant', proposed: 'Revoked' },
-  ]);
+  assert.deepEqual(mutationChangePreview(mutations.inboundRemove('request'), preview({ removed: 'checked-inbound' })).rows,
+    [{ label: 'Remove inbound', proposed: 'checked-inbound' }]);
   assert.deepEqual(mutationChangePreview(mutations.inboundState('socks', true), preview({
     inbound: { kind: 'socks', enabled: true },
   })).rows, [{ label: 'Listener', proposed: 'socks' }, { label: 'Enabled', proposed: 'Yes' }]);
@@ -64,7 +41,7 @@ test('inbound edits report the resolved listener including existing disabled sta
     inbound: { kind: 'socks', listen: '127.0.0.1:2000', purpose: 'client', enabled: false },
   })).rows;
   assert.deepEqual(rows.find((row) => row.label === 'Enabled'), { label: 'Enabled', proposed: 'No' });
-  assert.deepEqual(rows.find((row) => row.label === 'Exit peer'), { label: 'Exit peer', proposed: 'None' });
+  assert.deepEqual(rows.find((row) => row.label === 'Purpose'), { label: 'Purpose', proposed: 'client' });
 });
 
 test('identity initialization distinguishes creation and recovery without inventing a node ID', () => {
@@ -82,22 +59,18 @@ test('identity initialization distinguishes creation and recovery without invent
   ]);
 });
 
-test('profile summary and expandable evidence exclude credential material', () => {
-  const operation = mutations.xrayProfilePut({ id: 'profile-a', kind: 'vless', credential: 'private-test-value' });
+test('expandable evidence excludes credential material wherever it appears', () => {
+  const operation = mutations.inboundCreate({ id: 'socks-a', protocol: 'socks', purpose: 'user',
+    native: { settings: { auth: 'password', accounts: [{ user: 'alice', pass: 'private-test-value' }] } } });
   const response = preview({
-    xray_profile: { id: 'profile-a', kind: 'vless', credential: 'private-test-value' },
+    inbound: { id: 'socks-a', protocol: 'socks' },
     password: 'different-password', nested: [{ private_key: 'different-key', message: 'echo private-test-value' }],
     'private-test-value': 'echo',
   });
-  assert.deepEqual(mutationChangePreview(operation, response).rows, [
-    { label: 'Profile', proposed: 'profile-a' }, { label: 'Protocol', proposed: 'vless' },
-  ]);
   const evidence = JSON.stringify(safeMutationPayload(operation, response));
   for (const secret of ['private-test-value', 'different-password', 'different-key']) {
     assert.equal(evidence.includes(secret), false);
   }
-  assert.deepEqual(mutationChangePreview(mutations.xrayProfileRemove('requested'), preview({ removed: 'checked' })).rows,
-    [{ label: 'Remove profile', proposed: 'checked' }]);
 });
 
 test('native credential redaction preserves public inbound IDs and usernames', () => {
@@ -131,26 +104,6 @@ test('native inbound summary uses public flags and reports deletion by immutable
     [{ label: 'Remove inbound', proposed: 'listener-a' }]);
 });
 
-test('egress replacement includes every policy list and inclusive port ranges', () => {
-  const operation = mutations.nodeEgressGrantPut('peer-a', {
-    sourceNodeId: 'source-a', network: 'tcp', allowCIDRs: ['10.0.0.0/8'],
-    allowPrivateCIDRs: [], denyCIDRs: [], allowPorts: [{ from: 443, to: 443 }],
-  });
-  const summary = mutationChangePreview(operation, preview({ node_egress_grant: {
-    source_node_id: 'source-a', network: 'tcp', allow_cidrs: ['0.0.0.0/0'],
-    allow_private_cidrs: [], deny_cidrs: ['10.0.0.0/8'], allow_ports: [{ from: 80, to: 80 }, { from: 443, to: 444 }],
-  } }));
-  assert.deepEqual(summary.rows, [
-    { label: 'Source node', proposed: 'source-a' }, { label: 'Network', proposed: 'tcp' },
-    { label: 'Allowed CIDRs', proposed: '0.0.0.0/0' }, { label: 'Allowed private CIDRs', proposed: 'None' },
-    { label: 'Denied CIDRs', proposed: '10.0.0.0/8' }, { label: 'Allowed ports', proposed: '80, 443–444' },
-  ]);
-  assert.match(summary.note ?? '', /complete egress grant/);
-  assert.deepEqual(mutationChangePreview(mutations.nodeEgressGrantRevoke('peer-a', 'source-a'), preview({
-    source_node_id: 'source-a',
-  })).rows, [{ label: 'Revoke egress for', proposed: 'source-a' }]);
-});
-
 test('restore and runtime reload describe scope without inventing a field diff', () => {
   const restore = mutationChangePreview(mutations.configRestoreLastGood(), preview({ source: 'last-known-good', restored: false }));
   assert.deepEqual(restore.rows, [{ label: 'Restore from', proposed: 'last-known-good' }]);
@@ -169,12 +122,12 @@ test('unknown operations do not stringify arbitrary response fields', () => {
 });
 
 test('a batch reads as its operations, in order', () => {
-  const operation = batchMutation([mutations.peerState('peer-a', false), mutations.peerRemove('peer-b')]);
+  const operation = batchMutation([mutations.inboundState('in-a', false), mutations.inboundRemove('in-b')]);
   assert.deepEqual(mutationChangePreview(operation, preview({ action: 'batch', results: [
-    { peer: { name: 'peer-a', enabled: false } },
-    { removed: 'peer-b' },
+    { inbound: { id: 'in-a', enabled: false } },
+    { removed: 'in-b' },
   ] })).rows, [
-    { label: 'Peer', proposed: 'peer-a' }, { label: 'Enabled', proposed: 'No' },
-    { label: 'Remove peer', proposed: 'peer-b' },
+    { label: 'Inbound ID', proposed: 'in-a' }, { label: 'Enabled', proposed: 'No' },
+    { label: 'Remove inbound', proposed: 'in-b' },
   ]);
 });

@@ -5,8 +5,6 @@ import {
   StateMatrix, Switch, Tag, Tooltip,
 } from '@stratum/ui';
 import type { DataTableColumn, PathHop } from '@stratum/ui';
-import { getPeers } from '../api/control';
-import type { PeersResponse } from '../api/types';
 import { explainRoute, getRoutes, routeMutations, type RouteExplainResponse, type RouteIntentView, type RoutesResponse, type RouteUserInbound } from '../api/routes';
 import { describeFailure, type FailureView } from '../api/errors';
 import { useControl } from '../state/store';
@@ -37,7 +35,6 @@ export function Routes() {
   const { revision, revisionRead, epoch, refresh } = useControl();
   const shows = useShows();
   const read = useDomainRead<RoutesResponse>('routes', getRoutes, [revision, epoch]);
-  const peers = useDomainRead<PeersResponse>('peers', getPeers, [revision, epoch]);
   const mutation = useMutationDialog();
   const { t, tx } = useT();
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -101,7 +98,7 @@ export function Routes() {
     confirmLabel: t(routeId ? 'routes.bind' : 'routes.unbind'),
     destructive: !routeId,
     description: routeId
-      ? (inbound.exit_peer ? t('routes.bindReplaces', { peer: inbound.exit_peer }) : t('routes.bindHelp'))
+      ? t('routes.bindHelp')
       : t('routes.unbindHelp'),
   });
 
@@ -169,9 +166,6 @@ export function Routes() {
         overflowLabel={(count) => count === 1 ? t('routes.morePaths.one') : t('routes.morePaths.other', { count })} /> : null;
     } },
     { key: 'networks', header: t('routes.col.carries'), width: 110, cell: (route) => <Row gap="var(--stratum-space-3)">{route.networks.map((network) => <Badge key={network} size="xs" variant="neutral">{network.toUpperCase()}</Badge>)}</Row> },
-    { key: 'auth', header: t('routes.col.exitCheck'), width: 130, cell: (route) => route.binding_assurance === 'node_session_required'
-      ? <Tooltip trigger={<Badge size="sm" variant="success">{t('routes.nodeSession')}</Badge>}>{t('routes.nodeSessionHelp')}</Tooltip>
-      : <Tooltip trigger={<Badge size="sm" variant="warning">{t('routes.credential')}</Badge>}>{t('routes.credentialHelp')}</Tooltip> },
     { key: 'used', header: t('routes.col.usedBy'), value: (route) => route.bound_inbounds.length, cell: (route) => route.bound_inbounds.length
       ? <Row gap="var(--stratum-space-3)">{route.bound_inbounds.map((id) => <Tag key={id} size="sm">{read.data?.user_inbounds.find((item) => item.id === id)?.name || id}</Tag>)}</Row>
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('routes.noInbound')}</span> },
@@ -198,7 +192,7 @@ export function Routes() {
     </div> },
     { key: 'exit', header: t('routes.col.currentExit'), cell: (inbound) => inbound.route_intent_id
       ? <span>{tx('routes.exitRoute', { name: <strong>{routes?.find((route) => route.id === inbound.route_intent_id)?.name ?? inbound.route_intent_id}</strong> })}</span>
-      : inbound.exit_peer ? <span>{tx('routes.exitPeer', { name: <strong>{inbound.exit_peer}</strong> })}</span> : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('routes.direct')}</span> },
+      : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('routes.direct')}</span> },
     { key: 'state', header: t('routes.col.state'), width: 200, value: (inbound) => inbound.enabled, cell: (inbound) => inbound.enabled
       ? <Badge size="sm" variant="success">{t('routes.enabled')}</Badge>
       : <Tooltip trigger={<Badge size="sm" variant="neutral">{t('routes.disabled')}</Badge>}>{inbound.disabled_cause || t('routes.disabled')}</Tooltip> },
@@ -276,7 +270,7 @@ export function Routes() {
             {t('routes.stale')}
             <Button type="button" size="xs" variant="ghost" disabled={!current} onClick={() => openEditor(editing.existing ? routes?.find((route) => route.id === editing.existing!.id) ?? null : null)}>{t('routes.reload')}</Button>
           </InlineMessage>}
-          <RouteEditor existing={editing.existing} draft={editing.draft} catalog={read.data} peerAddresses={peers.data?.peers ?? null}
+          <RouteEditor existing={editing.existing} draft={editing.draft} catalog={read.data}
             onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }} />
         </form>}
       </Drawer>

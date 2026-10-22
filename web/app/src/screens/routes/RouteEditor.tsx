@@ -1,34 +1,27 @@
 import {
-  Badge, Button, Checkbox, Code, Combobox, Field, Fieldset, FormGrid, IconPlus, IconTrash, InlineMessage, Input,
-  MultiSelect, Row, SegmentedControl, Select, Switch, Tooltip,
+  Button, Checkbox, Code, Combobox, Field, Fieldset, FormGrid, IconPlus, IconTrash, InlineMessage, Input,
+  Row, SegmentedControl, Select, Switch, Tooltip,
 } from '@stratum/ui';
 import type { SelectOption } from '@stratum/ui';
-import type { PeerConfig } from '../../api/types';
 import type { RouteIntentView, RoutesResponse, RouteStrategy } from '../../api/routes';
 import { useT } from '../../i18n';
-import { bindingForPeer, blankHop, peerLocator, STRATEGY_HINT, STRATEGY_LABEL, type HopDraft, type PathDraft, type RouteDraft } from './routeDraft';
+import { bindingForPeer, blankHop, STRATEGY_HINT, STRATEGY_LABEL, type HopDraft, type PathDraft, type RouteDraft } from './routeDraft';
 
 interface Props {
   existing: RouteIntentView | null;
   draft: RouteDraft;
   onChange: (draft: RouteDraft) => void;
   catalog: RoutesResponse;
-  /** Saved peer addresses, to prefill locators. Null when not read. */
-  peerAddresses: PeerConfig[] | null;
 }
 
 const grid = { display: 'grid', gap: 'var(--stratum-space-7)' } as const;
 
-export function RouteEditor({ existing, draft, onChange, catalog, peerAddresses }: Props) {
+export function RouteEditor({ existing, draft, onChange, catalog }: Props) {
   const { t, tx } = useT();
   const set = <K extends keyof RouteDraft>(key: K, value: RouteDraft[K]) => onChange({ ...draft, [key]: value });
   const peerName = (nodeId: string) => {
     const peer = catalog.peers.find((item) => item.node_id === nodeId);
     return peer ? peer.display_name || peer.name : null;
-  };
-  const addressOf = (nodeId: string) => {
-    const peer = catalog.peers.find((item) => item.node_id === nodeId);
-    return peerLocator(peerAddresses?.find((item) => item.name === peer?.name)?.addr);
   };
   const dialable = catalog.peers.filter((peer) => peer.can_dial_outbound);
   const terminalOptions: SelectOption[] = catalog.peers.map((peer) => ({
@@ -49,8 +42,6 @@ export function RouteEditor({ existing, draft, onChange, catalog, peerAddresses 
   const chooseHopNode = (pathIndex: number, hopIndex: number, nodeId: string) => {
     const peer = catalog.peers.find((item) => item.node_id === nodeId);
     const patch: Partial<HopDraft> = { nodeId };
-    const locator = addressOf(nodeId);
-    if (locator && !draft.paths[pathIndex]!.hops[hopIndex]!.locator) patch.locator = locator;
     if (hopIndex === 0) {
       const binding = bindingForPeer(peer, catalog);
       if (binding?.remote_inbound_id) patch.inboundId = binding.remote_inbound_id;
@@ -102,7 +93,7 @@ export function RouteEditor({ existing, draft, onChange, catalog, peerAddresses 
             {!dialable.length && <InlineMessage variant="info">{t('routes.ed.noDialable')}</InlineMessage>}
             <Field label={t('routes.ed.peer')} required description={t('routes.ed.peerHelp')}>
               <Select options={terminalOptions} value={draft.terminalNodeId || null} aria-label={t('routes.ed.exitPeer')} fullWidth placeholder={t('routes.ed.choosePeer')}
-                onChange={(value) => onChange({ ...draft, terminalNodeId: value ?? '', locator: draft.locator || addressOf(value ?? '') })} />
+                onChange={(value) => set('terminalNodeId', value ?? '')} />
             </Field>
             <FormGrid columns={2}>
               <Field label={t('routes.ed.address')} required description={t('routes.ed.addressHelp')}>
@@ -121,17 +112,13 @@ export function RouteEditor({ existing, draft, onChange, catalog, peerAddresses 
             {draft.paths.map((path, index) => {
               const pinned = pinnedRuntime(path);
               return (
-                <Fieldset key={index} legend={<Row gap="var(--stratum-space-4)" wrap={false}>
-                  <span>{t('routes.ed.pathN', { n: index + 1 })}</span>
-                  {draft.strategy === 'peak' && draft.peakTargets.includes(path.id) && <Badge size="xs" variant="accent">{t('routes.strategy.peak')}</Badge>}
-                </Row>} variant="card" size="sm">
+                <Fieldset key={index} legend={t('routes.ed.pathN', { n: index + 1 })} variant="card" size="sm">
                   <div style={grid}>
                     <FormGrid columns={2}>
                       <Field label={t('routes.ed.pathId')} required>
                         <Input value={path.id} fullWidth spellCheck={false} onChange={(event) => {
                           const id = event.currentTarget.value;
-                          onChange({ ...draft, paths: draft.paths.map((item, at) => at === index ? { ...item, id } : item),
-                            peakTargets: draft.peakTargets.map((target) => target === path.id ? id : target) });
+                          setPath(index, { ...path, id });
                         }} />
                       </Field>
                       <Field label={t('routes.ed.runtime')} required description={pinned ? t('routes.ed.runtimePinned') : t('routes.ed.runtimeHelp')}>
@@ -178,7 +165,7 @@ export function RouteEditor({ existing, draft, onChange, catalog, peerAddresses 
                       <Button type="button" size="sm" variant="subtle" icon={<IconPlus />} disabled={path.hops.length >= catalog.limits.max_hops}
                         onClick={() => setPath(index, { ...path, hops: [...path.hops, blankHop()] })}>{t('routes.ed.addHop')}</Button>
                       {draft.paths.length > 1 && <Button type="button" size="sm" variant="ghost" icon={<IconTrash />}
-                        onClick={() => onChange({ ...draft, paths: draft.paths.filter((_, i) => i !== index), peakTargets: draft.peakTargets.filter((target) => target !== path.id) })}>{t('routes.ed.removePath')}</Button>}
+                        onClick={() => set('paths', draft.paths.filter((_, i) => i !== index))}>{t('routes.ed.removePath')}</Button>}
                     </Row>
                   </div>
                 </Fieldset>
@@ -191,10 +178,6 @@ export function RouteEditor({ existing, draft, onChange, catalog, peerAddresses 
                 {tx('routes.ed.endsAt', { node: <Code variant="plain">{peerName(draft.paths[0]!.hops.at(-1)?.nodeId ?? '') ?? (draft.paths[0]!.hops.at(-1)?.nodeId.slice(0, 24) || t('routes.ed.notSet'))}</Code> })}
               </span>}
             </Row>
-            {draft.strategy === 'peak' && <Field label={t('routes.ed.peakPaths')} description={t('routes.ed.peakPathsHelp')}>
-              <MultiSelect options={draft.paths.filter((path) => path.id).map((path) => ({ value: path.id, label: path.id }))} value={draft.peakTargets}
-                aria-label={t('routes.ed.peakPaths')} fullWidth onChange={(values) => set('peakTargets', values)} />
-            </Field>}
           </>}
         </div>
       </Fieldset>

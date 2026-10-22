@@ -43,9 +43,9 @@ test('a selected replacement is a full block while an explicit empty object is r
   assert.throws(() => buildInboundInput({ ...draft, settingsMode: 'form' }, existing, socks), /Complete every account/);
 });
 
-test('legacy listeners retain their profile and native state by omission', () => {
+test('legacy listeners retain their native state by omission', () => {
   const legacy: InboundConfig = { kind: 'socks', purpose: 'user', listen: '127.0.0.1:1080',
-    enabled: true, xray_profile_id: 'saved-profile', exit_peer: 'peer-a' };
+    enabled: true };
   assert.equal(legacyInbound(legacy), true);
   const draft = newInboundDraft(legacy, socks);
   const input = buildInboundInput({ ...draft, listen: '127.0.0.1:2080' }, legacy, socks);
@@ -53,8 +53,7 @@ test('legacy listeners retain their profile and native state by omission', () =>
   assert.equal(input.protocol, undefined);
   assert.equal(input.native, undefined);
   assert.equal(input.name, undefined);
-  assert.equal(input.exitPeer, 'peer-a');
-  assert.equal('xrayProfileId' in input, false);
+  assert.equal('exitPeer' in input, false);
 });
 
 test('protocol changes reset account secrets and explicitly replace transport', () => {

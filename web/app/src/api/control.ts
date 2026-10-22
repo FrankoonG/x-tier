@@ -1,21 +1,13 @@
 /** Browser control client for the versioned JSON domain API. */
 import type {
-  CompileResult,
   DaemonStatus,
-  Direction,
-  EndpointKind,
-  EgressPortRange,
   InboundsResponse,
   InboundConfig,
   InboundProtocolsResponse,
   NativeInboundInput,
   LocalStatus,
-  NodeEgressGrantsResponse,
-  PeersResponse,
   SettingsResponse,
-  Strategy,
   SystemSettings,
-  XrayProfilesResponse,
 } from './types';
 import {
   adoptSessionProof,
@@ -102,15 +94,9 @@ const ROUTES = {
   identity: '/v1/domain/identity',
   identityInit: '/v1/domain/identity/init',
   settings: '/v1/domain/settings',
-  peers: '/v1/domain/peers',
-  peerState: '/v1/domain/peers/state',
-  nodeEgressGrants: '/v1/domain/node-egress-grants',
   inbounds: '/v1/domain/inbounds',
   inboundProtocols: '/v1/domain/inbound-protocols',
   inboundState: '/v1/domain/inbounds/state',
-  profiles: '/v1/domain/xray-profiles',
-  profileValidate: '/v1/domain/xray-profiles/validate',
-  pathCompile: '/v1/domain/paths/compile',
   runtimeReload: '/v1/domain/runtime/reload',
   configRestoreLastGood: '/v1/domain/config/restore-last-good',
   batch: '/v1/domain/batch',
@@ -488,8 +474,6 @@ export interface InboundPutInput {
   kind: string;
   listen?: string;
   purpose?: string;
-  xrayProfileId?: string;
-  exitPeer?: string;
   certificateId?: string;
 }
 
@@ -500,7 +484,6 @@ export interface InboundInstanceInput {
   purpose?: 'user' | 'node';
   listen?: string;
   certificateId?: string;
-  exitPeer?: string;
   /** Accept accounts from the Users page instead of embedded native accounts. */
   managedUsers?: boolean;
   routeIntentId?: string;
@@ -529,54 +512,13 @@ function inboundInstanceMutation(input: InboundInstanceInput, create: boolean): 
   option(argv, 'purpose', input.purpose);
   option(argv, 'listen', input.listen);
   option(argv, 'certificate', input.certificateId);
-  option(argv, 'exit-peer', input.exitPeer);
   if (input.native !== undefined) option(argv, 'native-file', '<protected-file>');
   return mutation(argv, ROUTES.inbounds, create ? 'POST' : 'PATCH', {
     id: input.id, name: input.name, protocol: input.protocol, purpose: input.purpose,
-    listen: input.listen, certificate_id: input.certificateId, exit_peer: input.exitPeer,
+    listen: input.listen, certificate_id: input.certificateId,
     managed_users: input.managedUsers, route_intent_id: input.routeIntentId,
     native: input.native,
   }, nativeSecretValues(input.native));
-}
-
-export interface PeerCreateInput {
-  name: string;
-  nodeId: string;
-  addr?: string;
-  direction: Direction;
-  xrayProfileId?: string;
-  nestedEnabled: boolean;
-}
-
-export interface PeerPatchInput {
-  addr?: string;
-  direction?: Direction;
-  xrayProfileId?: string;
-  nestedEnabled?: boolean;
-  /** Required when a direction patch removes inbound permission from a granted source. */
-  revokeNodeEgressGrant?: boolean;
-}
-
-/** Full replacement. Omitted fields are intentionally replaced by empty lists. */
-export interface NodeEgressGrantPutInput {
-  sourceNodeId: string;
-  network: 'tcp';
-  allowCIDRs: string[];
-  allowPrivateCIDRs: string[];
-  denyCIDRs: string[];
-  allowPorts: EgressPortRange[];
-}
-
-export interface XrayProfilePutInput {
-  id: string;
-  kind: string;
-  credential: string;
-  username?: string;
-  transport?: string;
-  security?: string;
-  allowInsecurePlaintext?: boolean;
-  serverName?: string;
-  caCertificateId?: string;
 }
 
 export type SettingsPatchInput = Partial<Pick<
@@ -621,15 +563,11 @@ export const mutations = {
     const argv = ['local', 'inbound', 'set', input.kind];
     option(argv, 'listen', input.listen);
     option(argv, 'purpose', input.purpose);
-    option(argv, 'profile', input.xrayProfileId);
-    option(argv, 'exit-peer', input.exitPeer);
     option(argv, 'certificate', input.certificateId);
     return mutation(argv, ROUTES.inbounds, 'PUT', {
       kind: input.kind,
       listen: input.listen,
       purpose: input.purpose,
-      xray_profile_id: input.xrayProfileId,
-      exit_peer: input.exitPeer,
       certificate_id: input.certificateId,
     });
   },
@@ -650,110 +588,6 @@ export const mutations = {
     const argv = ['local', 'inbound', enabled ? 'enable' : 'disable', id];
     if (reason) option(argv, 'reason', reason);
     return mutation(argv, ROUTES.inboundState, 'PATCH', { id, enabled, reason });
-  },
-
-  peerCreate(input: PeerCreateInput): DomainMutation {
-    const argv = ['local', 'peer', 'add', input.name, '--node-id', input.nodeId];
-    option(argv, 'addr', input.addr);
-    option(argv, 'direction', input.direction);
-    option(argv, 'profile', input.xrayProfileId);
-    if (input.nestedEnabled) argv.push('--nested');
-    return mutation(argv, ROUTES.peers, 'POST', {
-      name: input.name,
-      node_id: input.nodeId,
-      addr: input.addr,
-      direction: input.direction,
-      xray_profile_id: input.xrayProfileId,
-      nested_enabled: input.nestedEnabled,
-    });
-  },
-
-  peerUpdate(name: string, patch: PeerPatchInput): DomainMutation {
-    const argv = ['local', 'peer', 'set', name];
-    option(argv, 'addr', patch.addr);
-    option(argv, 'direction', patch.direction);
-    option(argv, 'profile', patch.xrayProfileId);
-    if (patch.nestedEnabled !== undefined) {
-      argv.push(patch.nestedEnabled ? '--nested' : '--nested=false');
-    }
-    if (patch.revokeNodeEgressGrant) argv.push('--revoke-egress-grant');
-    return mutation(argv, ROUTES.peers, 'PATCH', {
-      name,
-      patch: {
-        addr: patch.addr,
-        direction: patch.direction,
-        xray_profile_id: patch.xrayProfileId,
-        nested_enabled: patch.nestedEnabled,
-        revoke_node_egress_grant: patch.revokeNodeEgressGrant,
-      },
-    });
-  },
-
-  peerState(name: string, enabled: boolean, reason = ''): DomainMutation {
-    const argv = ['local', 'peer', enabled ? 'enable' : 'disable', name];
-    if (reason) option(argv, 'reason', reason);
-    return mutation(argv, ROUTES.peerState, 'PATCH', { name, enabled, reason });
-  },
-
-  peerRemove(name: string): DomainMutation {
-    return mutation(['local', 'peer', 'remove', name], ROUTES.peers, 'DELETE', { name });
-  },
-
-  nodeEgressGrantPut(peerName: string, input: NodeEgressGrantPutInput): DomainMutation {
-    const argv = ['local', 'peer', 'egress', 'set', peerName, '--network', input.network];
-    option(argv, 'allow-cidrs', input.allowCIDRs.join(','));
-    option(argv, 'allow-private-cidrs', input.allowPrivateCIDRs.join(','));
-    option(argv, 'deny-cidrs', input.denyCIDRs.join(','));
-    option(
-      argv,
-      'allow-ports',
-      input.allowPorts.map((range) => (
-        range.from === range.to ? String(range.from) : `${range.from}-${range.to}`
-      )).join(','),
-    );
-    return mutation(argv, ROUTES.nodeEgressGrants, 'PUT', {
-      source_node_id: input.sourceNodeId,
-      network: input.network,
-      allow_cidrs: [...input.allowCIDRs],
-      allow_private_cidrs: [...input.allowPrivateCIDRs],
-      deny_cidrs: [...input.denyCIDRs],
-      allow_ports: input.allowPorts.map((range) => ({ ...range })),
-    });
-  },
-
-  nodeEgressGrantRevoke(peerName: string, sourceNodeId: string): DomainMutation {
-    return mutation(
-      ['local', 'peer', 'egress', 'revoke', peerName],
-      ROUTES.nodeEgressGrants,
-      'DELETE',
-      { source_node_id: sourceNodeId },
-    );
-  },
-
-  xrayProfilePut(input: XrayProfilePutInput): DomainMutation {
-    const argv = ['local', 'xray', 'profile', 'add', input.id, '--kind', input.kind];
-    option(argv, 'credential', input.credential);
-    option(argv, 'username', input.username);
-    option(argv, 'transport', input.transport);
-    option(argv, 'security', input.security);
-    option(argv, 'server-name', input.serverName);
-    option(argv, 'ca-certificate', input.caCertificateId);
-    if (input.allowInsecurePlaintext) argv.push('--allow-insecure-plaintext');
-    return mutation(argv, ROUTES.profiles, 'PUT', {
-      id: input.id,
-      kind: input.kind,
-      credential: input.credential,
-      username: input.username,
-      transport: input.transport,
-      security: input.security,
-      allow_insecure_plaintext: input.allowInsecurePlaintext ?? false,
-      server_name: input.serverName,
-      ca_certificate_id: input.caCertificateId,
-    }, [input.credential]);
-  },
-
-  xrayProfileRemove(id: string): DomainMutation {
-    return mutation(['local', 'xray', 'profile', 'remove', id], ROUTES.profiles, 'DELETE', { id });
   },
 
   runtimeReload(): DomainMutation {
@@ -875,44 +709,8 @@ export function registerRuntimeActionPath(path: string): void {
   RUNTIME_ACTION_PATHS.add(path);
 }
 
-/**
- * Books mutations carry the books inventory revision (`revision_scope:
- * "books"`), not the configuration revision. A committed change advances it
- * by one; a repeated cancel or revoke reports `changed:false` and leaves it.
- */
-const BOOKS_MUTATION_PATHS = new Set<string>();
-
-export function registerBooksMutationPath(path: string): void {
-  BOOKS_MUTATION_PATHS.add(path);
-}
-
-function safeRevision(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`mutation response ${field} is invalid`);
-  }
-  return value;
-}
-
-function validateBooksMutationSuccess(value: Record<string, unknown>, call: DomainCall): void {
-  const requested = call.body?.revision;
-  if (typeof requested !== 'number' || !Number.isSafeInteger(requested) || requested < 0) {
-    throw new Error('mutation request revision is invalid');
-  }
-  if (value.dry_run !== call.dryRun) throw new Error('mutation response dry_run does not match the request');
-  if (typeof value.changed !== 'boolean') throw new Error('mutation response is missing changed');
-  if (value.revision_scope !== 'books') throw new Error('books mutation response revision_scope is not books');
-  const before = safeRevision(value.before_revision, 'before_revision');
-  const after = safeRevision(value.after_revision, 'after_revision');
-  if (before !== requested) throw new Error('mutation response revision does not match the request');
-  if (after !== before + (value.changed ? 1 : 0)) throw new Error('mutation response revision transition is invalid');
-}
-
 function validateMutationSuccess(value: Record<string, unknown>, call: DomainCall): void {
   if (!call.mutating) return;
-  if (BOOKS_MUTATION_PATHS.has(call.path)) {
-    validateBooksMutationSuccess(value, call);
-    return;
-  }
   if (RUNTIME_ACTION_PATHS.has(call.path)) {
     if (value.dry_run !== call.dryRun) throw new Error('mutation response dry_run does not match the request');
     if (typeof value.changed !== 'boolean') throw new Error('mutation response is missing changed');
@@ -1022,51 +820,6 @@ function validateGeneration(value: unknown): void {
   optionalString(generation, 'cleanup_error');
 }
 
-function validateNodeEgressGrant(value: unknown, expectedSource?: string): void {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('node egress grant is invalid');
-  }
-  const grant = value as Record<string, unknown>;
-  if (typeof grant.source_node_id !== 'string' || grant.source_node_id.length === 0
-    || (expectedSource !== undefined && grant.source_node_id !== expectedSource)
-    || grant.network !== 'tcp') {
-    throw new Error('node egress grant identity is invalid');
-  }
-  for (const key of ['allow_cidrs', 'allow_private_cidrs', 'deny_cidrs']) {
-    if (!Array.isArray(grant[key]) || !grant[key].every((entry) => typeof entry === 'string')) {
-      throw new Error(`node egress grant ${key} is invalid`);
-    }
-  }
-  if (!Array.isArray(grant.allow_ports)) {
-    throw new Error('node egress grant allow_ports is invalid');
-  }
-  for (const value of grant.allow_ports) {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      throw new Error('node egress grant port range is invalid');
-    }
-    const portRange = value as Record<string, unknown>;
-    if (typeof portRange.from !== 'number' || !Number.isSafeInteger(portRange.from)
-      || typeof portRange.to !== 'number' || !Number.isSafeInteger(portRange.to)
-      || portRange.from < 1 || portRange.to > 65535 || portRange.from > portRange.to) {
-      throw new Error('node egress grant port range is invalid');
-    }
-  }
-}
-
-function validateNodeEgressGrantsResponse(value: Record<string, unknown>): void {
-  if (value.ok !== true || typeof value.revision !== 'number'
-    || !Number.isSafeInteger(value.revision) || value.revision < 0
-    || typeof value.target_local_node_id !== 'string'
-    || typeof value.node_egress_grants !== 'object' || value.node_egress_grants === null
-    || Array.isArray(value.node_egress_grants)) {
-    throw new Error('node egress grants response is invalid');
-  }
-  for (const [source, grant] of Object.entries(value.node_egress_grants)) {
-    if (!source) throw new Error('node egress grant key is invalid');
-    validateNodeEgressGrant(grant, source);
-  }
-}
-
 function validateDaemonStatus(value: Record<string, unknown>): void {
   requireStatusFields(value, ['boot_id', 'config_path', 'control_addr', 'started_at'], [], ['revision']);
   const daemonState = requireEnum(value, 'state', DAEMON_STATES);
@@ -1163,37 +916,8 @@ function validateDaemonStatus(value: Record<string, unknown>): void {
   }
 
   const xray = recordField(value, 'xray');
-  requireStatusFields(
-    xray,
-    ['egress_authorization_digest'],
-    ['fail_stopped', 'strict_stream_outbound', 'strict_packet_outbound'],
-    ['egress_authorization_sources', 'egress_authorization_denials'],
-  );
+  requireStatusFields(xray, [], ['fail_stopped', 'strict_stream_outbound', 'strict_packet_outbound'], []);
   const xrayState = requireEnum(xray, 'state', RUNTIME_STATES);
-  const authorizationRevision = xray.egress_authorization_revision;
-  const authorizationDigest = xray.egress_authorization_digest as string;
-  const authorizationDigestValid = authorizationDigest === ''
-    || /^[0-9a-f]{64}$/.test(authorizationDigest);
-  const authorizationFieldsValid = typeof authorizationRevision === 'number'
-    && Number.isSafeInteger(authorizationRevision)
-    && authorizationRevision >= -1
-    && authorizationDigestValid;
-  const authorizationFailStopped = xray.fail_stopped === true
-    && authorizationRevision === -1
-    && /^[0-9a-f]{64}$/.test(authorizationDigest)
-    && xray.egress_authorization_sources === 0;
-  const authorizationRunning = xrayState === 'running'
-    && xray.fail_stopped === false
-    && typeof authorizationRevision === 'number'
-    && Number.isSafeInteger(authorizationRevision)
-    && authorizationRevision >= 0
-    && authorizationRevision === reconcile.applied_revision
-    && /^[0-9a-f]{64}$/.test(authorizationDigest);
-  if (!authorizationFieldsValid
-    || (xray.fail_stopped === true && !authorizationFailStopped)
-    || (xrayState === 'running' && !authorizationRunning)) {
-    throw new Error('daemon status xray egress authorization is invalid');
-  }
   if (!Array.isArray(xray.draining) || !Array.isArray(xray.inbounds)) {
     throw new Error('daemon status xray collections are invalid');
   }
@@ -1352,9 +1076,6 @@ async function fetchJSON<T>(call: DomainCall, expectDomainOK: boolean): Promise<
     mutationFacts(parsed, call, true);
     validateMutationSuccess(parsed, call);
     if (call.path === ROUTES.status) validateDaemonStatus(parsed);
-    if (call.path === ROUTES.nodeEgressGrants && call.method === 'GET') {
-      validateNodeEgressGrantsResponse(parsed);
-    }
   } catch (error) {
     const unknown = call.mutating && !call.dryRun;
     throw new TransportFailure(
@@ -1468,14 +1189,6 @@ export function getSettings(): Promise<SettingsResponse> {
   return getDomain(['local', 'settings', 'show'], ROUTES.settings);
 }
 
-export function getPeers(): Promise<PeersResponse> {
-  return getDomain(['local', 'peers'], ROUTES.peers);
-}
-
-export function getNodeEgressGrants(): Promise<NodeEgressGrantsResponse> {
-  return getDomain(['local', 'peer', 'egress', 'list'], ROUTES.nodeEgressGrants);
-}
-
 function publicInbounds(value: unknown): InboundConfig[] | null {
   if (value === null) return null;
   if (!Array.isArray(value)) throw new TransportFailure('control.response_invalid: inbound list is invalid');
@@ -1486,7 +1199,7 @@ function publicInbounds(value: unknown): InboundConfig[] | null {
       throw new TransportFailure('control.response_invalid: inbound identity is invalid');
     }
     const row: InboundConfig = { listen: item.listen, enabled: item.enabled };
-    for (const key of ['id', 'name', 'protocol', 'kind', 'purpose', 'xray_profile_id', 'exit_peer', 'disabled_cause', 'certificate_id', 'runtime_tag'] as const) {
+    for (const key of ['id', 'name', 'protocol', 'kind', 'purpose', 'disabled_cause', 'certificate_id', 'runtime_tag'] as const) {
       if (item[key] !== undefined) {
         if (typeof item[key] !== 'string') throw new TransportFailure('control.response_invalid: inbound field is invalid');
         row[key] = item[key];
@@ -1518,50 +1231,6 @@ export async function getInboundProtocols(): Promise<InboundProtocolsResponse> {
     || typeof entry.default_settings !== 'object' || Array.isArray(entry.default_settings)
   ))) throw new TransportFailure('control.response_invalid: inbound protocol catalog is invalid');
   return response;
-}
-
-export function getXrayProfiles(): Promise<XrayProfilesResponse> {
-  return getDomain(['local', 'xray', 'profiles'], ROUTES.profiles);
-}
-
-export interface ProfileValidationResponse {
-  api_version: 1;
-  ok: true;
-  revision: number;
-  profile: string;
-}
-
-export function validateXrayProfile(id: string): Promise<ProfileValidationResponse> {
-  return executeRead(['local', 'xray', 'profile', 'validate', id], {
-    path: ROUTES.profileValidate,
-    method: 'POST',
-    body: { api_version: API_VERSION, id },
-    mutating: false,
-    dryRun: false,
-  });
-}
-
-export function compilePath(
-  expression: string,
-  strategy: Strategy = 'selector',
-  endpointKind: EndpointKind = 'rendr_stream',
-): Promise<CompileResult> {
-  return executeRead([
-    'path', 'compile', expression,
-    `--strategy=${strategy}`,
-    `--endpoint=${endpointKind}`,
-  ], {
-    path: ROUTES.pathCompile,
-    method: 'POST',
-    body: {
-      api_version: API_VERSION,
-      expression,
-      strategy,
-      endpoint_kind: endpointKind,
-    },
-    mutating: false,
-    dryRun: false,
-  });
 }
 
 export async function getDaemonStatus(): Promise<DaemonStatus> {

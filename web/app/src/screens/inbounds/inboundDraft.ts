@@ -10,7 +10,7 @@ export type BlockMode = 'keep' | 'form' | 'json';
 export interface InboundAccountDraft { username: string; secret: string; email: string }
 export interface InboundDraft {
   id: string; name: string; protocol: string; purpose: 'user' | 'node'; listen: string;
-  exitPeer: string; certificateID: string;
+  certificateID: string;
   settingsMode: BlockMode; settingsJSON: string;
   streamMode: BlockMode; streamJSON: string;
   sniffingMode: 'keep' | 'json'; sniffingJSON: string;
@@ -38,7 +38,7 @@ export function newInboundDraft(existing: InboundConfig | null, protocol?: Inbou
     id: existing ? inboundID(existing) : '', name: existing?.name ?? '',
     protocol: selected, purpose: existing?.purpose === 'node' ? 'node' : 'user',
     listen: existing?.listen ?? (protocol?.listen_required === false ? '' : '127.0.0.1:1080'),
-    exitPeer: existing?.exit_peer ?? '', certificateID: existing?.certificate_id ?? '',
+    certificateID: existing?.certificate_id ?? '',
     settingsMode: existing ? 'keep' : structuredProtocols.has(selected) ? 'form' : 'json',
     settingsJSON: JSON.stringify(protocol?.default_settings ?? {}, null, 2),
     streamMode: existing ? 'keep' : defaultStream ? 'json' : structuredProtocols.has(selected) ? 'form' : 'keep',
@@ -56,7 +56,7 @@ export function selectInboundProtocol(draft: InboundDraft, protocol: InboundProt
   return { ...reset, id: draft.id, name: draft.name, purpose: draft.purpose,
     managedUsers: draft.managedUsers && managedProtocols.has(protocol.name),
     streamMode: reset.streamMode === 'keep' ? 'json' : reset.streamMode,
-    listen: protocol.listen_required ? draft.listen || '127.0.0.1:1080' : '', exitPeer: draft.exitPeer };
+    listen: protocol.listen_required ? draft.listen || '127.0.0.1:1080' : '' };
 }
 
 export function structuredSettings(draft: InboundDraft): Record<string, unknown> {
@@ -169,7 +169,6 @@ export function buildInboundInput(
   }
   const input: InboundInstanceInput = {
     id: draft.id, name: legacy ? undefined : draft.name.trim(), listen: draft.listen.trim(),
-    exitPeer: draft.purpose === 'user' ? draft.exitPeer : undefined,
     certificateId: draft.certificateID,
   };
   if (!existing) { input.protocol = draft.protocol; input.purpose = draft.purpose; }

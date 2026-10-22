@@ -101,10 +101,6 @@ export function Runtime() {
    * a reported value from an uninitialised struct field.
    */
   const xrayPresent = daemon ? daemon.xray.state !== 'unavailable' : false;
-  const authorizationDigest = daemon?.xray.egress_authorization_digest ?? '';
-  const shortAuthorizationDigest = authorizationDigest
-    ? `${authorizationDigest.slice(0, 12)}...`
-    : null;
 
   return (
     <Screen
@@ -333,41 +329,6 @@ export function Runtime() {
                       ? 'degraded'
                       : 'ok',
                     note: t('daemon.xray.inboundsNote'),
-                  },
-                  {
-                    key: 'egress_authorization_revision',
-                    label: t('daemon.xray.authRevision'),
-                    value: !xrayPresent
-                      ? null
-                      : daemon.xray.egress_authorization_revision === -1
-                        ? t('daemon.xray.failStop')
-                        : String(daemon.xray.egress_authorization_revision),
-                    status: daemon.xray.fail_stopped ? 'failed' : 'ok',
-                    note: t('daemon.xray.authRevisionNote'),
-                  },
-                  {
-                    key: 'egress_authorization_sources',
-                    label: t('daemon.xray.authSources'),
-                    value: xrayPresent ? String(daemon.xray.egress_authorization_sources) : null,
-                    status: daemon.xray.fail_stopped ? 'inactive' : 'info',
-                    note: t('daemon.xray.authSourcesNote'),
-                  },
-                  {
-                    key: 'egress_authorization_denials',
-                    label: t('daemon.xray.authDenials'),
-                    value: xrayPresent ? String(daemon.xray.egress_authorization_denials) : null,
-                    status: daemon.xray.egress_authorization_denials > 0 ? 'info' : 'ok',
-                    note: t('daemon.xray.authDenialsNote'),
-                  },
-                  {
-                    key: 'egress_authorization_digest',
-                    label: t('daemon.xray.authDigest'),
-                    value: shortAuthorizationDigest ? (
-                      <span title={authorizationDigest}>
-                        <Code variant="plain">{shortAuthorizationDigest}</Code>
-                      </span>
-                    ) : null,
-                    note: t('daemon.xray.authDigestNote'),
                   },
                   {
                     key: 'strict_stream',

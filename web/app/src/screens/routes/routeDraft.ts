@@ -30,7 +30,6 @@ export interface RouteDraft {
   /** Paths mode. */
   strategy: RouteStrategy;
   paths: PathDraft[];
-  peakTargets: string[];
 }
 
 export const blankHop = (): HopDraft => ({ nodeId: '', inboundId: '', locator: '', sourceIp: '' });
@@ -53,7 +52,6 @@ export function newRouteDraft(existing: RouteIntent | null): RouteDraft {
           hops: path.hops.map((hop) => ({ nodeId: hop.node_id, inboundId: hop.inbound_id, locator: hop.locator, sourceIp: hop.source_ip ?? '' })),
         }))
       : [{ id: 'primary', expectedRuntime: '', hops: [blankHop()] }],
-    peakTargets: existing?.peak_targets ?? [],
   };
 }
 
@@ -88,11 +86,6 @@ export function canonicalLocator(value: string): { text: string; family: Family 
   const ip = canonicalIP(host);
   if (!ip || ip.text === '0.0.0.0' || ip.text === '::') return null;
   return { text: ip.family === 6 ? `[${ip.text}]:${Number(port)}` : `${ip.text}:${Number(port)}`, family: ip.family };
-}
-
-/** A peer's saved address as a locator, when it is already an IP literal. */
-export function peerLocator(addr: string | undefined): string {
-  return addr ? canonicalLocator(addr)?.text ?? '' : '';
 }
 
 export function bindingForPeer(peer: RoutePeer | undefined, catalog: Pick<RoutesResponse, 'node_security'>): RouteNodeSecurity | undefined {
@@ -187,10 +180,9 @@ export function buildRouteIntent(draft: RouteDraft, existing: RouteIntentView | 
     return { id: path.id, hops, expected_runtime_instance_id: expected };
   });
   if (terminal === catalog.local_node_id) throw new Error(t('routes.err.endsHere'));
-  const peaks = draft.strategy === 'peak' ? draft.peakTargets.filter((target) => pathIds.has(target)) : [];
   return {
     version: 2, id, name, enabled: draft.enabled, terminal_node_id: terminal, locator: '', networks,
-    strategy: draft.strategy, paths, ...(peaks.length ? { peak_targets: peaks } : {}),
+    strategy: draft.strategy, paths,
   };
 }
 
@@ -199,12 +191,10 @@ export const STRATEGY_LABEL: Record<RouteStrategy, MessageKey> = {
   selector: 'routes.strategy.selector',
   race: 'routes.strategy.race',
   bond: 'routes.strategy.bond',
-  peak: 'routes.strategy.peak',
 };
 
 export const STRATEGY_HINT: Record<RouteStrategy, MessageKey> = {
   selector: 'routes.strategy.selectorHint',
   race: 'routes.strategy.raceHint',
   bond: 'routes.strategy.bondHint',
-  peak: 'routes.strategy.peakHint',
 };

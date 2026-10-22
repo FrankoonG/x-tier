@@ -16,7 +16,7 @@ const catalog: RoutesResponse = {
     { name: 'exit', node_id: EXIT, direction: 'inbound', can_dial_outbound: false, enabled: true, rendr_capable: true },
   ],
   node_security: [{ id: 'sec-relay', peer_name: 'relay', book_id: 'book-1', mode: 'pairwise', remote_inbound_id: 'node-in', expected_runtime_instance_id: 'ab'.repeat(16), enabled: true }],
-  limits: { max_paths: 16, max_hops: 8, v1_strategies: ['selector'], v2_strategies: ['selector', 'race', 'bond', 'peak'] },
+  limits: { max_paths: 16, max_hops: 8, v1_strategies: ['selector'], v2_strategies: ['selector', 'race', 'bond'] },
 };
 
 test('locators are canonical IP literals', () => {
@@ -55,14 +55,15 @@ test('paths follow the node security binding of their first hop', () => {
   draft.paths[1]!.hops.push({ nodeId: EXIT, inboundId: 'exit-in', locator: '192.0.2.9:443', sourceIp: '' });
   assert.throws(() => buildRouteIntent(draft, null, catalog), /same terminal runtime/);
   draft.paths[1]!.expectedRuntime = 'cd'.repeat(16);
-  draft.strategy = 'peak';
-  draft.peakTargets = ['p2', 'missing'];
-  assert.deepEqual(buildRouteIntent(draft, null, catalog).peak_targets, ['p2']);
+  draft.strategy = 'bond';
+  const bonded = buildRouteIntent(draft, null, catalog);
+  assert.equal(bonded.strategy, 'bond');
+  assert.equal('peak_targets' in bonded, false);
 });
 
 test('editing keeps the ID and round-trips a saved intent', () => {
   const saved = buildRouteIntent({ ...newRouteDraft(null), id: 'r', name: 'R', terminalNodeId: RELAY, locator: '198.51.100.7:443' }, null, catalog);
-  const view = { ...saved, binding_assurance: 'xray_bearer' as const, bound_inbounds: [] };
+  const view = { ...saved, bound_inbounds: [] };
   assert.deepEqual(buildRouteIntent(newRouteDraft(view), view, catalog), saved);
 });
 

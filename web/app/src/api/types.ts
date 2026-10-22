@@ -7,27 +7,6 @@
  * values that will never arrive.
  * ======================================================================== */
 
-/* -- internal/route/types.go:64-70 ---------------------------------------- */
-export type Strategy = 'selector' | 'race' | 'bond' | 'peak';
-
-/** Who may dial whom. NOT a description of traffic, and not a live state. */
-export type Direction = 'inbound' | 'outbound' | 'bidirectional';
-
-/*
- * The three the daemon actually accepts.
- *
- * `EndpointKind.SessionKind()` (route/types.go:53-62) switches on exactly
- * rendr_stream, rendr_packet and egress; anything else falls to `default` and
- * the compile is refused with route.endpoint_unknown. This union previously
- * carried `legacy_stream`, which the daemon has never known — so the one option
- * the panel offered beyond the two rendr kinds could not compile, while the
- * guidance shown on failure named it as valid.
- *
- * `egress` maps to the STREAM session kind, not to a third kind, and it is the
- * only endpoint that does not require the terminal to advertise rendr.
- */
-export type EndpointKind = 'rendr_stream' | 'rendr_packet' | 'egress';
-
 /* -- internal/controlserver/domain.go ------------------------------------- */
 export type IdentityState =
   | 'uninitialized'
@@ -63,31 +42,6 @@ export interface NodeConfig {
   disabled_cause?: string;
 }
 
-/* -- internal/configstore/config.go:52-66 ---------------------------------
- * Note what is NOT here: a public key. A peer is identified by an opaque
- * string that is never parsed or validated against the identity package
- * (config.go:421-423). Peers are not cryptographically identified, and the UI
- * must not imply otherwise. */
-export interface PeerConfig {
-  /** Primary key, unique. Also what `peer set/enable/disable/remove` accept. */
-  name: string;
-  /** Arbitrary string. Path expressions resolve hops by THIS, never by name. */
-  node_id: string;
-  display_name?: string;
-  addr?: string;
-  gateway_addr?: string;
-  direction: Direction;
-  xray_profile_id?: string;
-  /** Permission to be a NON-FINAL hop. False is still fine as a direct hop. */
-  nested_enabled: boolean;
-  /** Administrative intent, typed by a human. Never derived from a dial. */
-  enabled: boolean;
-  disabled_cause?: string;
-  rendr_capable: boolean;
-  rendr_instance_id?: string;
-  children?: PeerConfig[];
-}
-
 /** Public inbound identity. Native Xray blocks are write-only. */
 export interface InboundConfig {
   id?: string;
@@ -97,8 +51,6 @@ export interface InboundConfig {
   purpose?: string;
   listen: string;
   enabled: boolean;
-  xray_profile_id?: string;
-  exit_peer?: string;
   route_intent_id?: string;
   /** Accounts come from the Users page; the native settings carry none. */
   managed_users?: boolean;
@@ -176,7 +128,6 @@ export interface LocalStatus {
   settings: SystemSettings;
   /** `available` is hardcoded false — "cannot observe", not "is down". */
   runtime: { available: boolean; source: string };
-  peer_counts: { inbound: number; outbound: number; bidirectional: number };
   /**
    * `null` when no listener is configured.
    *
@@ -186,43 +137,6 @@ export interface LocalStatus {
    * healthy node that simply has no inbounds.
    */
   inbounds: InboundConfig[] | null;
-}
-
-export interface PeersResponse {
-  api_version: 1;
-  ok: true;
-  revision: number;
-  /** The node the directions are relative to. */
-  target_local_node_id: string;
-  /** `null` for an empty address book — see the note on `LocalStatus.inbounds`. */
-  peers: PeerConfig[] | null;
-}
-
-export interface EgressPortRange {
-  /** Inclusive first TCP destination port. */
-  from: number;
-  /** Inclusive last TCP destination port. */
-  to: number;
-}
-
-/** Complete source-bound permission for using this node as a TCP exit. */
-export interface NodeEgressGrant {
-  source_node_id: string;
-  network: 'tcp';
-  allow_cidrs: string[];
-  allow_private_cidrs: string[];
-  deny_cidrs: string[];
-  allow_ports: EgressPortRange[];
-}
-
-export interface NodeEgressGrantsResponse {
-  api_version: 1;
-  ok: true;
-  revision: number;
-  /** The local node enforcing every grant in this response. */
-  target_local_node_id: string;
-  /** Keyed by the authenticated source peer node ID. */
-  node_egress_grants: Record<string, NodeEgressGrant>;
 }
 
 export interface InboundsResponse {
@@ -239,28 +153,6 @@ export interface SettingsResponse {
   ok: true;
   revision: number;
   settings: SystemSettings;
-}
-
-/* Profile reads expose identity and kind only. Credentials and free-form
- * options never cross the domain API boundary. */
-export interface XrayProfile {
-  id: string;
-  kind: string;
-  transport?: string;
-  security?: 'none' | 'tls';
-  server_name?: string;
-  ca_certificate_id?: string;
-  /** Equality-only label generated from public profile IDs after the daemon
-   * groups Xray-equivalent credentials. It contains no credential material. */
-  credential_group_id?: string;
-}
-
-export interface XrayProfilesResponse {
-  api_version: 1;
-  ok: true;
-  revision: number;
-  /** Omitted entirely when the map is empty — `json:"xray_profiles,omitempty"`. */
-  xray_profiles?: Record<string, XrayProfile>;
 }
 
 /* -- internal/controlapi/control.go:35-96 --------------------------------- */
@@ -345,14 +237,6 @@ export interface XrayStatus {
   draining: XrayGenerationStatus[];
   strict_stream_outbound: boolean;
   strict_packet_outbound: boolean;
-  /** Applied runtime revision that confirmed the active immutable authorization. */
-  egress_authorization_revision: number;
-  /** Lowercase SHA-256 digest; empty only when no Xray runtime is available. */
-  egress_authorization_digest: string;
-  /** Number of authenticated source peers granted by the active snapshot. */
-  egress_authorization_sources: number;
-  /** Cumulative source/snapshot/policy denials since this daemon started. */
-  egress_authorization_denials: number;
   inbounds: XrayInboundStatus[];
 }
 
@@ -380,91 +264,4 @@ export interface DaemonStatus {
   configuration: ConfigurationStatus;
   rendr: RuntimeStatus;
   xray: XrayStatus;
-}
-
-/* -- internal/route/types.go:83-168 --------------------------------------- */
-export interface Edge {
-  from: string;
-  to: string;
-  peer_name?: string;
-  direction: Direction;
-  xray_profile_id?: string;
-  gateway_addr?: string;
-  nested_enabled: boolean;
-  enabled: boolean;
-  disabled_cause?: string;
-}
-
-export interface ResolvedPath {
-  /** Derived from the expression by route.PathID, not assigned. Not unique. */
-  id: string;
-  expression: string;
-  /** `hops[0]` is ALWAYS the local node. A one-hop expression yields two entries. */
-  hops: string[];
-  final_peer: string;
-  /** Identical to `final_peer`. Two names for the last hop. */
-  rendr_terminal: string;
-  expected_terminal_runtime_instance_id?: string;
-  endpoint_kind: EndpointKind;
-  session_kind: SessionKind;
-  /** The constant `"xtier-chain"`. */
-  leaf_transport: string;
-  /** `direct` for one written hop, `relay_chain` for two or more. */
-  legacy_carrier_kind?: 'direct' | 'relay_chain';
-  legacy_carrier_entry?: string;
-  legacy_dialable?: boolean;
-  disabled_reason?: string;
-  edges: Edge[];
-}
-
-export type SessionKind = 'stream' | 'packet';
-
-/** One leaf of the target tree — a single resolved path, ready for a runtime. */
-export interface RouteLeafDescriptor {
-  id: string;
-  logical_path_id: string;
-  logical_path: ResolvedPath;
-  terminal_node_id: string;
-  expected_runtime_instance_id?: string;
-  session_kind: SessionKind;
-}
-
-/**
- * The group tree. x-tier's compiler emits EXACTLY one level — a root whose kind
- * is the strategy, over one `path` leaf per resolved path — so `children` is
- * never itself a group in this build (compiler.go:85-103).
- */
-export interface TargetSummary {
-  name: string;
-  kind: 'path' | 'selector' | 'race' | 'bond' | 'peak';
-  children?: TargetSummary[];
-  descriptor?: RouteLeafDescriptor;
-}
-
-export interface CompileResult {
-  api_version: 1;
-  ok: boolean;
-  revision: number;
-  /**
-   * route.CompiledRoute, verbatim.
-   *
-   * The field is `resolved_paths`, not `resolved` — this type said `resolved`
-   * and had no `leaves`, `session_kind` or `target` at all, which is how the
-   * panel came to have no way of showing the group it had just built.
-   *
-   * `intent.primary_path` is omitted deliberately: the field exists on the Go
-   * struct and NOTHING in the daemon ever assigns it, so any UI keyed on it is
-   * permanently dead.
-   */
-  compiled: {
-    intent: {
-      paths: string[];
-      strategy: Strategy;
-      endpoint_kind: EndpointKind;
-    };
-    resolved_paths: ResolvedPath[];
-    leaves: RouteLeafDescriptor[];
-    session_kind: SessionKind;
-    target: TargetSummary;
-  };
 }

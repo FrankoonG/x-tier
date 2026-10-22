@@ -8,7 +8,7 @@ const ROUTES = {
   binding: '/v1/domain/routes/binding',
 } as const;
 
-export type RouteStrategy = 'selector' | 'race' | 'bond' | 'peak';
+export type RouteStrategy = 'selector' | 'race' | 'bond';
 export type RouteNetwork = 'tcp' | 'udp';
 
 export interface RouteHop {
@@ -37,12 +37,9 @@ export interface RouteIntent {
   networks: RouteNetwork[];
   strategy: RouteStrategy;
   paths?: RoutePath[];
-  peak_targets?: string[];
 }
 
 export interface RouteIntentView extends RouteIntent {
-  /** How the terminal is authenticated: a bearer credential, or a node session. */
-  binding_assurance: 'xray_bearer' | 'node_session_required';
   bound_inbounds: string[];
 }
 
@@ -63,7 +60,6 @@ export interface RouteUserInbound {
   protocol?: string;
   enabled: boolean;
   route_intent_id?: string;
-  exit_peer?: string;
   disabled_cause?: string;
 }
 
@@ -100,7 +96,6 @@ export interface DirectRouteBinding {
   assurance: string;
   node_security_id?: string;
   strategy?: string;
-  peak_targets?: string[];
   lanes?: { id: string; outbound_tag: string; descriptor_digest: string; entry_node_id: string; path: string }[];
 }
 
@@ -108,7 +103,6 @@ export interface RouteExplainResponse {
   ok: true;
   revision: number;
   route_intent: RouteIntent;
-  binding_assurance: string;
   bound_inbounds: string[];
   configured_candidate_available: boolean;
   configured_error?: string;

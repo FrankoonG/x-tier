@@ -5,8 +5,8 @@ import { parseIPv4Bytes, parseIPv6 } from '../../../../ui-framework/src/network/
 
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const NODE_ID_PATTERN = /^xtier-v2-ed25519-[a-z2-7]{52}$/;
-export const BOOK_ID_PATTERN = /^[0-9a-f]{64}$/;
-export const RUNTIME_ID_PATTERN = /^[0-9a-f]{32}$/;
+/** A realm ID: `realm-` and 16 random bytes as unpadded lowercase base32. */
+export const REALM_ID_PATTERN = /^realm-[a-z2-7]{26}$/;
 
 export function idProblem(value: string, what = 'ID'): string | null {
   return ID_PATTERN.test(value)

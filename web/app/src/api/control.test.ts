@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   CSRF_HEADER,
@@ -7,7 +8,6 @@ import {
   TransportFailure,
   activateControlSession,
   clearJournal,
-  compilePath,
   currentCSRFToken,
   executeMutation,
   formatCommand,
@@ -16,15 +16,11 @@ import {
   getInboundProtocols,
   getJournal,
   getLocalStatus,
-  getNodeEgressGrants,
-  getPeers,
   getSettings,
-  getXrayProfiles,
   mutations,
   onControlSessionLost,
   redactSecretArguments,
   resetControlSession as clearControlSession,
-  validateXrayProfile,
   type DomainMutation,
 } from './control.ts';
 import { isConfigContentInvalid } from './runtimeStatus.ts';
@@ -83,10 +79,6 @@ function validDaemonStatus(): Record<string, unknown> {
     xray: {
       state: 'running', fail_stopped: false, draining: [], inbounds: [],
       strict_stream_outbound: true, strict_packet_outbound: false,
-      egress_authorization_revision: 9,
-      egress_authorization_digest: 'a'.repeat(64),
-      egress_authorization_sources: 1,
-      egress_authorization_denials: 2,
     },
   };
 }
@@ -109,9 +101,9 @@ test('formats an injection-safe independent CLI equivalent', () => {
 
 test('secret values are redacted from CLI equivalents, thrown errors, and journals', async () => {
   const secret = 'browser-secret-never-journal';
-  const operation = mutations.xrayProfilePut({
-    id: 'secret-profile', kind: 'vless', credential: secret,
-    transport: 'tcp', security: 'none', allowInsecurePlaintext: true,
+  const operation = mutations.inboundCreate({
+    id: 'socks-secret', protocol: 'socks', purpose: 'user', listen: '127.0.0.1:1080',
+    native: { settings: { auth: 'password', accounts: [{ user: 'alice', pass: secret }] } },
   });
   assert.equal(redactSecretArguments([...operation.cliEquivalent]).includes(secret), false);
   assert.equal(
@@ -126,7 +118,7 @@ test('secret values are redacted from CLI equivalents, thrown errors, and journa
     return Response.json({
       api_version: 1,
       ok: false,
-      error_code: 'config.profile_rejected',
+      error_code: 'config.inbound_rejected',
       message: `rejected credential ${secret}`,
       applied: false,
       outcome: 'not_applied',
@@ -137,7 +129,7 @@ test('secret values are redacted from CLI equivalents, thrown errors, and journa
     await assert.rejects(
       executeMutation(operation, { revision: 0 }),
       (error: unknown) => error instanceof CommandFailure
-        && error.code === 'config.profile_rejected'
+        && error.code === 'config.inbound_rejected'
         && !error.message.includes(secret)
         && !error.detail.includes(secret)
         && error.detail.includes('<redacted>'),
@@ -720,35 +712,7 @@ test('illegal daemon status values are rejected before screens consume them', as
     (status) => { (status.rendr as Record<string, unknown>).packet_max_payload = -1; },
     (status) => { Object.assign(status.rendr as Record<string, unknown>, { packet_supported: false, packet_max_payload: 1200 }); },
     (status) => { (status.xray as Record<string, unknown>).inbounds = [{ tag: 'user/socks', state: 'bogus' }]; },
-    (status) => { delete (status.xray as Record<string, unknown>).egress_authorization_revision; },
-    (status) => { (status.xray as Record<string, unknown>).egress_authorization_revision = -1; },
-    (status) => { (status.xray as Record<string, unknown>).egress_authorization_digest = 'A'.repeat(64); },
-    (status) => { (status.xray as Record<string, unknown>).egress_authorization_digest = 'a'.repeat(63); },
-    (status) => { (status.xray as Record<string, unknown>).egress_authorization_sources = -1; },
-    (status) => { (status.xray as Record<string, unknown>).egress_authorization_denials = -1; },
-    (status) => { delete (status.xray as Record<string, unknown>).egress_authorization_denials; },
-    (status) => {
-      const xray = status.xray as Record<string, unknown>;
-      xray.state = 'failed';
-      xray.fail_stopped = true;
-      xray.egress_authorization_revision = 9;
-      xray.egress_authorization_sources = 0;
-    },
-    (status) => {
-      const xray = status.xray as Record<string, unknown>;
-      xray.state = 'failed';
-      xray.fail_stopped = true;
-      xray.egress_authorization_revision = -1;
-      xray.egress_authorization_sources = 1;
-    },
-    (status) => {
-      const xray = status.xray as Record<string, unknown>;
-      xray.state = 'failed';
-      xray.fail_stopped = true;
-      xray.egress_authorization_revision = -1;
-      xray.egress_authorization_digest = '';
-      xray.egress_authorization_sources = 0;
-    },
+    (status) => { (status.xray as Record<string, unknown>).fail_stopped = true; },
   ];
   const originalFetch = globalThis.fetch;
   try {
@@ -770,108 +734,35 @@ test('illegal daemon status values are rejected before screens consume them', as
   }
 });
 
-test('unavailable and fail-stopped authorization snapshots keep distinct valid shapes', async () => {
+test('unavailable and fail-stopped Xray runtimes are valid shapes', async () => {
   const unavailable = validDaemonStatus();
   unavailable.xray = {
     state: 'unavailable', fail_stopped: false, draining: [], inbounds: [],
     strict_stream_outbound: false, strict_packet_outbound: false,
-    egress_authorization_revision: 0,
-    egress_authorization_digest: 'c'.repeat(64),
-    egress_authorization_sources: 0,
-    egress_authorization_denials: 0,
   };
   const failStopped = validDaemonStatus();
   failStopped.state = 'degraded';
   failStopped.xray = {
     state: 'failed', fail_stopped: true, draining: [], inbounds: [],
     strict_stream_outbound: true, strict_packet_outbound: false,
-    egress_authorization_revision: -1,
-    egress_authorization_digest: 'b'.repeat(64),
-    egress_authorization_sources: 0,
-    egress_authorization_denials: 3,
   };
+  // A daemon from before the realm model still reports the retired source
+  // egress snapshot; its fields are ignored rather than rejected.
+  const previous = validDaemonStatus();
+  Object.assign(previous.xray as Record<string, unknown>, {
+    egress_authorization_revision: 9,
+    egress_authorization_digest: 'a'.repeat(64),
+    egress_authorization_sources: 1,
+    egress_authorization_denials: 2,
+  });
 
   const originalFetch = globalThis.fetch;
   try {
-    for (const status of [unavailable, failStopped]) {
+    for (const status of [unavailable, failStopped, previous]) {
       clearJournal();
       resetControlSession();
       globalThis.fetch = async () => Response.json(status);
       await assert.doesNotReject(getDaemonStatus());
-    }
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('a recovered grantless runtime carries the current revision and canonical empty digest', async () => {
-  const status = validDaemonStatus();
-  const xray = status.xray as Record<string, unknown>;
-  xray.egress_authorization_sources = 0;
-  xray.egress_authorization_digest = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
-
-  const originalFetch = globalThis.fetch;
-  try {
-    clearJournal();
-    resetControlSession();
-    globalThis.fetch = async () => Response.json(status);
-    await assert.doesNotReject(getDaemonStatus());
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('malformed node egress grant reads are rejected at the API boundary', async () => {
-  const base = () => ({
-    api_version: 1,
-    ok: true,
-    revision: 9,
-    target_local_node_id: 'node-a',
-    node_egress_grants: {
-      'node-b': {
-        source_node_id: 'node-b',
-        network: 'tcp',
-        allow_cidrs: ['8.8.8.0/24'],
-        allow_private_cidrs: [],
-        deny_cidrs: [],
-        allow_ports: [{ from: 443, to: 443 }],
-      },
-    },
-  });
-  const malformed: Record<string, unknown>[] = [
-    { ...base(), node_egress_grants: null },
-    {
-      ...base(),
-      node_egress_grants: {
-        'node-b': { ...base().node_egress_grants['node-b'], source_node_id: 'node-c' },
-      },
-    },
-    {
-      ...base(),
-      node_egress_grants: {
-        'node-b': { ...base().node_egress_grants['node-b'], network: 'udp' },
-      },
-    },
-    {
-      ...base(),
-      node_egress_grants: {
-        'node-b': { ...base().node_egress_grants['node-b'], allow_ports: [{ from: 0, to: 443 }] },
-      },
-    },
-  ];
-
-  const originalFetch = globalThis.fetch;
-  try {
-    for (const response of malformed) {
-      clearJournal();
-      resetControlSession();
-      globalThis.fetch = async () => Response.json(response);
-      await assert.rejects(
-        getNodeEgressGrants(),
-        (error: unknown) => error instanceof TransportFailure
-          && !error.outcomeUnknown
-          && error.message.startsWith('control.response_invalid'),
-      );
     }
   } finally {
     globalThis.fetch = originalFetch;
@@ -933,15 +824,12 @@ const mappings: MappingCase[] = [
   { name: 'daemon status', path: '/v1/status', method: 'GET', mutating: false, invoke: () => getDaemonStatus() },
   { name: 'local status', path: '/v1/domain/local', method: 'GET', mutating: false, invoke: () => getLocalStatus() },
   { name: 'settings read', path: '/v1/domain/settings', method: 'GET', mutating: false, invoke: () => getSettings() },
-  { name: 'peers read', path: '/v1/domain/peers', method: 'GET', mutating: false, invoke: () => getPeers() },
-  { name: 'node egress grants read', path: '/v1/domain/node-egress-grants', method: 'GET', mutating: false, invoke: () => getNodeEgressGrants() },
   { name: 'inbounds read', path: '/v1/domain/inbounds', method: 'GET', mutating: false, invoke: () => getInbounds() },
   { name: 'inbound protocols', path: '/v1/domain/inbound-protocols', method: 'GET', mutating: false, invoke: () => getInboundProtocols() },
-  { name: 'profiles read', path: '/v1/domain/xray-profiles', method: 'GET', mutating: false, invoke: () => getXrayProfiles() },
   mutationCase('identity init', '/v1/domain/identity/init', 'POST', mutations.identityInit('A'), { name: 'A' }),
   mutationCase('identity rename', '/v1/domain/identity', 'PATCH', mutations.identityRename('A'), { name: 'A' }),
   mutationCase('settings update', '/v1/domain/settings', 'PATCH', mutations.settingsUpdate({ max_fetch_fan_out: 12 }), { settings: { max_fetch_fan_out: 12 } }),
-  mutationCase('inbound put', '/v1/domain/inbounds', 'PUT', mutations.inboundPut({ kind: 'socks', listen: '127.0.0.1:1080', xrayProfileId: 'socks', exitPeer: 'B' }), { kind: 'socks', listen: '127.0.0.1:1080', xray_profile_id: 'socks', exit_peer: 'B' }),
+  mutationCase('inbound put', '/v1/domain/inbounds', 'PUT', mutations.inboundPut({ kind: 'socks', listen: '127.0.0.1:1080', purpose: 'user' }), { kind: 'socks', listen: '127.0.0.1:1080', purpose: 'user' }),
   mutationCase('TLS inbound put', '/v1/domain/inbounds', 'PUT', mutations.inboundPut({ kind: 'node-vless', listen: '10.130.40.32:443', certificateId: 'server-tls' }), { kind: 'node-vless', listen: '10.130.40.32:443', certificate_id: 'server-tls' }),
   mutationCase('explicit plaintext inbound put', '/v1/domain/inbounds', 'PUT', mutations.inboundPut({ kind: 'node-vless', certificateId: '' }), { kind: 'node-vless', certificate_id: '' }),
   mutationCase('inbound state', '/v1/domain/inbounds/state', 'PATCH', mutations.inboundState('socks-office', false, 'maintenance'), { id: 'socks-office', enabled: false, reason: 'maintenance' }),
@@ -949,37 +837,18 @@ const mappings: MappingCase[] = [
   mutationCase('inbound metadata update', '/v1/domain/inbounds', 'PATCH', mutations.inboundUpdate({ id: 'socks-office', name: 'Renamed' }), { id: 'socks-office', name: 'Renamed' }),
   mutationCase('inbound explicit empty block', '/v1/domain/inbounds', 'PATCH', mutations.inboundUpdate({ id: 'socks-office', native: { sniffing: {} } }), { id: 'socks-office', native: { sniffing: {} } }),
   mutationCase('inbound remove', '/v1/domain/inbounds', 'DELETE', mutations.inboundRemove('socks-office'), { id: 'socks-office' }),
-  mutationCase('peer add', '/v1/domain/peers', 'POST', mutations.peerCreate({ name: 'B', nodeId: 'node-b', addr: '10.0.0.2:443', direction: 'outbound', xrayProfileId: 'vless', nestedEnabled: true }), { name: 'B', node_id: 'node-b', addr: '10.0.0.2:443', direction: 'outbound', xray_profile_id: 'vless', nested_enabled: true }),
-  mutationCase('peer patch', '/v1/domain/peers', 'PATCH', mutations.peerUpdate('B', { direction: 'outbound', nestedEnabled: false, addr: '10.0.0.3:443', revokeNodeEgressGrant: true }), { name: 'B', patch: { direction: 'outbound', nested_enabled: false, addr: '10.0.0.3:443', revoke_node_egress_grant: true } }),
-  mutationCase('peer state', '/v1/domain/peers/state', 'PATCH', mutations.peerState('B', true), { name: 'B', enabled: true, reason: '' }),
-  mutationCase('peer remove', '/v1/domain/peers', 'DELETE', mutations.peerRemove('B'), { name: 'B' }),
-  mutationCase('node egress grant replace', '/v1/domain/node-egress-grants', 'PUT', mutations.nodeEgressGrantPut('B', {
-    sourceNodeId: 'node-b', network: 'tcp',
-    allowCIDRs: ['8.8.8.0/24'], allowPrivateCIDRs: ['10.0.0.0/8'],
-    denyCIDRs: ['8.8.8.8/32'], allowPorts: [{ from: 443, to: 443 }, { from: 8000, to: 8099 }],
-  }), {
-    source_node_id: 'node-b', network: 'tcp',
-    allow_cidrs: ['8.8.8.0/24'], allow_private_cidrs: ['10.0.0.0/8'],
-    deny_cidrs: ['8.8.8.8/32'], allow_ports: [{ from: 443, to: 443 }, { from: 8000, to: 8099 }],
-  }),
-  mutationCase('node egress grant revoke', '/v1/domain/node-egress-grants', 'DELETE', mutations.nodeEgressGrantRevoke('B', 'node-b'), { source_node_id: 'node-b' }),
-  mutationCase('profile put', '/v1/domain/xray-profiles', 'PUT', mutations.xrayProfilePut({ id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'none', allowInsecurePlaintext: true }), { id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'none', allow_insecure_plaintext: true }),
-  mutationCase('TLS profile put', '/v1/domain/xray-profiles', 'PUT', mutations.xrayProfilePut({ id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'tls', serverName: 'node.example.com', caCertificateId: 'node-trust' }), { id: 'vless', kind: 'vless', credential: 'browser-secret', transport: 'tcp', security: 'tls', allow_insecure_plaintext: false, server_name: 'node.example.com', ca_certificate_id: 'node-trust' }),
-  mutationCase('profile remove', '/v1/domain/xray-profiles', 'DELETE', mutations.xrayProfileRemove('vless'), { id: 'vless' }),
-  { name: 'profile validate', path: '/v1/domain/xray-profiles/validate', method: 'POST', expected: { api_version: 1, id: 'vless' }, mutating: false, invoke: () => validateXrayProfile('vless') },
-  { name: 'path compile', path: '/v1/domain/paths/compile', method: 'POST', expected: { api_version: 1, expression: 'node-b', strategy: 'race', endpoint_kind: 'egress' }, mutating: false, invoke: () => compilePath('node-b', 'race', 'egress') },
   mutationCase('runtime reload', '/v1/domain/runtime/reload', 'POST', mutations.runtimeReload(), {}),
   mutationCase('config restore last good', '/v1/domain/config/restore-last-good', 'POST', mutations.configRestoreLastGood(), {}),
-  mutationCase('batch', '/v1/domain/batch', 'POST', batchMutation([mutations.inboundState('socks', false), mutations.peerRemove('tokyo')]), {
+  mutationCase('batch', '/v1/domain/batch', 'POST', batchMutation([mutations.inboundState('socks', false), mutations.inboundRemove('tokyo')]), {
     operations: [
       { method: mutations.inboundState('socks', false).method, path: '/v1/domain/inbounds/state', body: mutations.inboundState('socks', false).body },
-      { method: 'DELETE', path: '/v1/domain/peers', body: mutations.peerRemove('tokyo').body },
+      { method: 'DELETE', path: '/v1/domain/inbounds', body: mutations.inboundRemove('tokyo').body },
     ],
   }),
 ];
 
 test('a batch of one is the operation itself', () => {
-  const single = mutations.peerRemove('tokyo');
+  const single = mutations.inboundRemove('tokyo');
   assert.equal(batchMutation([single]), single);
 });
 
@@ -992,7 +861,7 @@ test('a failed batch names the operation it stopped at', async () => {
   }, { status: 404 });
   try {
     await assert.rejects(
-      executeMutation(batchMutation([mutations.peerState('tokyo', false), mutations.peerRemove('nobody')]), { revision: 4 }),
+      executeMutation(batchMutation([mutations.inboundState('tokyo', false), mutations.inboundRemove('nobody')]), { revision: 4 }),
       (error: unknown) => error instanceof CommandFailure && error.code === 'config.user_unknown' && error.operation === 2,
     );
   } finally {
@@ -1023,15 +892,6 @@ test('all screen operations call versioned domain routes without a CLI transport
             { name: 'socks', label: 'SOCKS', listen_required: true, default_settings: { auth: 'password', accounts: [] } },
           ] });
           if (mapping.name === 'inbounds read' || mapping.name === 'local status') return Response.json({ api_version: 1, ok: true, revision: 9, inbounds: null });
-          if (mapping.name === 'node egress grants read') {
-            return Response.json({
-              api_version: 1,
-              ok: true,
-              revision: 9,
-              target_local_node_id: 'node-a',
-              node_egress_grants: {},
-            });
-          }
           return Response.json({
             api_version: 1,
             ok: true,
@@ -1048,11 +908,6 @@ test('all screen operations call versioned domain routes without a CLI transport
 
         const requestId = index.toString(16).padStart(32, '0');
         await mapping.invoke(requestId);
-        if (mapping.name === 'profile put') {
-          const entry = getJournal()[0]!;
-          assert.equal(JSON.stringify(entry).includes('browser-secret'), false);
-          assert.equal(formatCommand(entry.argv, { shell: 'posix', target }).includes('browser-secret'), false);
-        }
         assert.equal(requests.some((request) => request.url === '/v1/command'), false);
         const request = requests.at(-1)!;
         assert.equal(request.url, mapping.path);
@@ -1075,5 +930,23 @@ test('all screen operations call versioned domain routes without a CLI transport
   } finally {
     globalThis.fetch = originalFetch;
     resetControlSession();
+  }
+});
+
+test('the panel calls no route the realm model removed', () => {
+  // A retired route answers 404, which a screen would show as a generic read
+  // failure; the guard is here so the call never ships in the first place.
+  const retired = [
+    '/v1/domain/books', '/v1/domain/peers', '/v1/domain/node-egress-grants', '/v1/domain/node-security',
+    '/v1/domain/xray-profiles', '/v1/domain/forwarding', '/v1/domain/paths/compile',
+  ];
+  const root = new URL('../', import.meta.url);
+  const sources = (readdirSync(root, { recursive: true }) as string[])
+    .map((name) => name.replaceAll('\\', '/'))
+    .filter((name) => /\.tsx?$/.test(name) && !name.endsWith('.test.ts') && !name.startsWith('i18n/'));
+  assert.ok(sources.includes('api/control.ts'));
+  for (const name of sources) {
+    const text = readFileSync(new URL(name, root), 'utf8');
+    for (const route of retired) assert.equal(text.includes(route), false, `${name} calls ${route}`);
   }
 });

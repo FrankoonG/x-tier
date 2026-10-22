@@ -5,8 +5,8 @@ import {
   PageHeader, Screen, SearchInput, SelectionActions, Switch, Tag,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
-import type { InboundConfig, InboundProtocolsResponse, InboundsResponse, PeersResponse, XrayProfilesResponse } from '../api/types';
-import { getInboundProtocols, getInbounds, getPeers, getXrayProfiles, mutations } from '../api/control';
+import type { InboundConfig, InboundProtocolsResponse, InboundsResponse } from '../api/types';
+import { getInboundProtocols, getInbounds, mutations } from '../api/control';
 import { getCertificates, type CertificateInventory } from '../api/certificates';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
@@ -32,8 +32,6 @@ export function Inbounds() {
   const { t, stateWord } = useT();
   const read = useDomainRead<InboundsResponse>('inbounds', getInbounds, [revision, epoch]);
   const catalog = useDomainRead<InboundProtocolsResponse>('inbound-protocols', getInboundProtocols);
-  const peers = useDomainRead<PeersResponse>('peers', getPeers, [revision, epoch]);
-  const profiles = useDomainRead<XrayProfilesResponse>('xray-profiles', getXrayProfiles, [revision, epoch]);
   const certificates = useDomainRead<CertificateInventory>('certificates', getCertificates, [epoch]);
   const mutation = useMutationDialog();
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -114,13 +112,6 @@ export function Inbounds() {
       if (input.certificateId && (certificates.failure || !certificates.data?.certificates.some((cert) => cert.id === input.certificateId && cert.has_private_key))) {
         throw new Error(t('inbounds.err.certificateUnavailable'));
       }
-      if (editing.draft.exitPeer && (peers.failure || profiles.failure
-        || !isVersionedReadCurrent(revisionRead, revision, peers) || !isVersionedReadCurrent(revisionRead, revision, profiles))) {
-        throw new Error(t('inbounds.err.refreshExits'));
-      }
-      if (legacyInbound(editing.existing) && editing.existing?.purpose !== 'node' && !input.exitPeer) {
-        throw new Error(t('inbounds.err.legacyExit'));
-      }
       mutation.open({
         operation: editing.existing ? mutations.inboundUpdate(input) : mutations.inboundCreate(input),
         expectedRevision: editing.revision,
@@ -150,8 +141,7 @@ export function Inbounds() {
         {row.managed_users && <Badge size="xs" variant="accent">{t('nav.users')}</Badge>}
       </span>
       {row.purpose !== 'node' && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>
-        {row.route_intent_id ? t('inbounds.exit.route', { id: row.route_intent_id })
-          : row.exit_peer ? t('inbounds.exit.peer', { name: row.exit_peer }) : t('inbounds.exit.direct')}
+        {row.route_intent_id ? t('inbounds.exit.route', { id: row.route_intent_id }) : t('inbounds.exit.direct')}
       </span>}
     </div> },
     { key: 'runtime', header: t('inbounds.col.runtime'), width: 135, cell: (row) => {
@@ -234,10 +224,8 @@ export function Inbounds() {
             }}>{t('inbounds.reload')}</Button>
           </InlineMessage>}
           {certificates.failure && <InlineMessage variant="warning">{t('inbounds.certsUnavailable')} <Button type="button" size="xs" variant="ghost" onClick={() => void certificates.reload()}>{t('inbounds.retry')}</Button></InlineMessage>}
-          {(peers.failure || profiles.failure) && <InlineMessage variant="warning">{t('inbounds.exitsUnavailable')} <Button type="button" size="xs" variant="ghost" onClick={() => { void peers.reload(); void profiles.reload(); }}>{t('inbounds.retry')}</Button></InlineMessage>}
           <InboundEditor existing={editing.existing} draft={editing.draft} onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }}
-            protocols={catalog.data?.protocols ?? []} certificates={certificates.data?.certificates ?? null}
-            peers={peers.data?.peers ?? null} profiles={profiles.data ? Object.values(profiles.data.xray_profiles ?? {}) : null} />
+            protocols={catalog.data?.protocols ?? []} certificates={certificates.data?.certificates ?? null} />
           {formError && <InlineMessage variant="danger">{formError}</InlineMessage>}
         </form>}
       </Drawer>

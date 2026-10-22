@@ -5,7 +5,7 @@ import {
 } from '@stratum/ui';
 import type { SelectOption } from '@stratum/ui';
 import type { CertificateInfo } from '../../api/certificates';
-import type { InboundConfig, InboundProtocol, PeerConfig, XrayProfile } from '../../api/types';
+import type { InboundConfig, InboundProtocol } from '../../api/types';
 import {
   blankAccount, isSS2022, legacyInbound, managedProtocols, newInboundDraft, selectInboundProtocol, structuredProtocols,
   structuredSettings, structuredStream, type BlockMode, type InboundDraft,
@@ -18,8 +18,6 @@ interface Props {
   onChange: (draft: InboundDraft) => void;
   protocols: InboundProtocol[];
   certificates: CertificateInfo[] | null;
-  peers: PeerConfig[] | null;
-  profiles: XrayProfile[] | null;
 }
 
 const blockLabels: readonly { value: string; label: MessageKey }[] = [
@@ -28,7 +26,7 @@ const blockLabels: readonly { value: string; label: MessageKey }[] = [
   { value: 'sniffing', label: 'inbounds.block.sniffing' },
 ];
 
-export function InboundEditor({ existing, draft, onChange, protocols, certificates, peers, profiles }: Props) {
+export function InboundEditor({ existing, draft, onChange, protocols, certificates }: Props) {
   const { t } = useT();
   const set = <K extends keyof InboundDraft>(key: K, value: InboundDraft[K]) => onChange({ ...draft, [key]: value });
   const descriptor = protocols.find((item) => item.name === draft.protocol);
@@ -61,16 +59,6 @@ export function InboundEditor({ existing, draft, onChange, protocols, certificat
   ];
   if (draft.certificateID && !certificateOptions.some((item) => item.value === draft.certificateID)) {
     certificateOptions.push({ value: draft.certificateID, label: t('inbounds.ed.unavailable', { id: draft.certificateID }), disabled: true });
-  }
-  const exitOptions: SelectOption[] = [
-    { value: '@direct', label: t('inbounds.exit.direct'), description: t('inbounds.ed.directHelp') },
-    ...(peers ?? []).filter((peer) => peer.enabled && peer.direction !== 'inbound'
-      && profiles?.some((profile) => profile.id === peer.xray_profile_id && profile.kind === 'vless')).map((peer) => ({
-      value: peer.name, label: peer.display_name || peer.name, description: peer.node_id,
-    })),
-  ];
-  if (draft.exitPeer && !exitOptions.some((item) => item.value === draft.exitPeer)) {
-    exitOptions.push({ value: draft.exitPeer, label: t('inbounds.ed.currentExit', { name: draft.exitPeer }), disabled: true });
   }
 
   const updateAccount = (index: number, key: 'username' | 'secret' | 'email', value: string) => {
@@ -117,11 +105,6 @@ export function InboundEditor({ existing, draft, onChange, protocols, certificat
     {descriptor?.listen_required !== false && <Field label={t('inbounds.col.listen')} required>
       <AddressInput value={draft.listen} onChange={(value) => set('listen', value)} accept={['hostport']} placeholder="127.0.0.1:1080" fullWidth />
     </Field>}
-    {!isNode && <Field label={t('inbounds.ed.exit')} description={draft.exitPeer ? t('inbounds.ed.exitTcpOnly') : undefined}>
-      <Combobox value={draft.exitPeer || '@direct'} onChange={(value) => set('exitPeer', value === '@direct' ? '' : value ?? '')}
-        options={legacy ? exitOptions.filter((option) => option.value !== '@direct') : exitOptions} fullWidth
-        aria-label={t('inbounds.ed.exitLabel')} placeholder={t('inbounds.ed.selectExit')} />
-    </Field>}
     {canManage && <Field label={t('inbounds.ed.userAccounts')} orientation="horizontal"
       description={managed ? t('inbounds.ed.managedOn') : t('inbounds.ed.managedOff')}>
       <Switch checked={managed} aria-label={t('inbounds.ed.managedLabel')} onCheckedChange={(value) => onChange({
@@ -143,7 +126,7 @@ export function InboundEditor({ existing, draft, onChange, protocols, certificat
       </Field>}
       {draft.security === 'none' && <InlineMessage variant="warning">{t('inbounds.ed.plaintextWarning')}</InlineMessage>}
     </> : legacy ? <InlineMessage variant="info">
-      {t('inbounds.ed.legacyNote', { profile: existing?.xray_profile_id || t('inbounds.notSet') })}
+      {t('inbounds.ed.legacyNote')}
     </InlineMessage> : <>
       {existing && <InlineMessage variant="info">{t('inbounds.ed.writeOnly')}</InlineMessage>}
       {descriptor?.note && <InlineMessage variant="info">{descriptor.note}</InlineMessage>}
