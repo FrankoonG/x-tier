@@ -181,6 +181,7 @@ export const IconSearch = icon('IconSearch', () => (
   </>
 ));
 export const IconFilter = icon('IconFilter', () => p('M2.5 3.5h11L9.3 8.4v4.4L6.7 14V8.4z'));
+export const IconColumns = icon('IconColumns', () => <><rect x="2.5" y="3" width="11" height="10" rx="1" />{p('M6.2 3v10M9.8 3v10')}</>);
 export const IconMore = icon('IconMore', () => (
   <>
     <circle cx="3.4" cy="8" r="1.1" style={{ fill: 'currentColor' }} stroke="none" />

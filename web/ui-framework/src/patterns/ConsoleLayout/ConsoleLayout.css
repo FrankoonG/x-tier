@@ -5,6 +5,10 @@
     --_edge: var(--_rail);
 
     position: relative;
+    /* Its own stacking context: the panel toggle and the phone overlay rank
+     * only against the layout's columns, so a Drawer, Dialog, Menu or Toast —
+     * portalled to the body — always covers them. */
+    isolation: isolate;
     display: grid;
     grid-template-columns: var(--_rail) minmax(0, 1fr);
     block-size: 100dvh;
@@ -69,7 +73,7 @@
     position: absolute;
     inset-block-start: 50%;
     inset-inline-start: var(--_edge);
-    z-index: calc(var(--stratum-z-drawer) + 1);
+    z-index: 3;
     display: grid;
     place-items: center;
     inline-size: 1.25rem;
@@ -137,7 +141,7 @@
     position: absolute;
     inset-block: 0;
     inset-inline-start: var(--_rail);
-    z-index: var(--stratum-z-drawer);
+    z-index: 2;
     inline-size: min(var(--_panel), 100vw - var(--_rail));
     box-shadow: var(--stratum-shadow-xl);
   }
@@ -167,6 +171,23 @@
    * them; the hover fill reaches past it into the gutter instead. */
   .stratum-console-section .stratum-button[data-variant='ghost']:not([data-icon-only]) {
     margin-inline: calc(-1 * var(--_px));
+  }
+  /* The same alignment for a navigation list in the panel (Settings'
+   * sections): its items' icons and labels start where the text does. */
+  .stratum-console-section .stratum-sidebar {
+    block-size: auto;
+    background: transparent;
+  }
+  .stratum-console-section .stratum-sidebar__scroll {
+    padding-inline: 0;
+    overflow: visible;
+  }
+  .stratum-console-section .stratum-sidebar__item {
+    width: calc(100% + 2 * var(--stratum-space-4));
+    margin-inline: calc(-1 * var(--stratum-space-4));
+  }
+  .stratum-console-section .stratum-sidebar__section-title {
+    padding-inline: 0;
   }
   .stratum-console-section__title {
     margin: 0;

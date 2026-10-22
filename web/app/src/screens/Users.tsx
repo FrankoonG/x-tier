@@ -5,6 +5,7 @@ import {
   SegmentedControl, Switch, Table, Tag, Timestamp, Tooltip, ConsolePanelSection, FacetList, Stat, StatGroup, IconFilter, IconUsers,
 } from '@stratum/ui';
 import type { TableColumn } from '@stratum/ui';
+import { DataTable, type DataTableColumn } from '@stratum/ui/data-table';
 import { getUserRuntime, getUsers, userMutations, type PublicUser, type UserRuntimeResponse, type UserSession, type UsersResponse } from '../api/users';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
@@ -14,7 +15,7 @@ import { MutationDialog, useMutationDialog } from '../components/MutationDialog'
 import { UserDetail, UserStatus, type DetailTab } from './users/UserDetail';
 import { useNavigate, useScreenView } from '../shell/view';
 import { ConsolePanel } from '../shell/panelSlot';
-import '../shell/detail.css';
+import { useTablePrefs } from '../state/useTablePrefs';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
 
@@ -51,6 +52,7 @@ export function Users() {
   const [statusFacets, setStatusFacets] = useState<Set<'enabled' | 'disabled' | 'expired'>>(new Set());
   const [inboundFacets, setInboundFacets] = useState<Set<string>>(new Set());
   const [onlineOnly, setOnlineOnly] = useState(false);
+  const accountPrefs = useTablePrefs('users');
   // A view from a link (#/users/enabled) starts the status facet there.
   useEffect(() => {
     if (view === 'enabled' || view === 'disabled' || view === 'expired') setStatusFacets(new Set([view]));
@@ -162,18 +164,18 @@ export function Users() {
     }
   };
 
-  const columns: TableColumn<PublicUser>[] = [
-    { key: 'user', header: t('users.col.user'), cell: (user) => <div style={{ display: 'grid', gap: 2 }}>
+  const columns: DataTableColumn<PublicUser>[] = [
+    { key: 'user', header: t('users.col.user'), width: 220, sortable: true, value: (user) => user.username, hideable: false, cell: (user) => <div style={{ display: 'grid', gap: 2 }}>
       <Row gap="var(--stratum-space-4)" wrap={false}>
         <strong>{user.username}</strong>
         {user.username !== user.id && <Code variant="plain">{user.id}</Code>}
       </Row>
       {user.comment && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>{user.comment}</span>}
     </div> },
-    { key: 'inbounds', header: t('users.col.inbounds'), cell: (user) => user.inbound_ids.length
+    { key: 'inbounds', header: t('users.col.inbounds'), width: 200, cell: (user) => user.inbound_ids.length
       ? <Row gap="var(--stratum-space-3)">{user.inbound_ids.map((id) => <Tag key={id} size="sm">{read.data?.managed_inbounds.find((item) => item.id === id)?.name || id}</Tag>)}</Row>
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('users.none')}</span> },
-    { key: 'traffic', header: t('users.col.traffic'), width: 210, cell: (user) => {
+    { key: 'traffic', header: t('users.col.traffic'), width: 210, sortable: true, value: (user) => usage.get(user.id)?.charged_bytes ?? null, cell: (user) => {
       const reading = usage.get(user.id);
       if (!runtimeAvailable) return <Badge size="sm" variant="unknown">{t('users.notObserved')}</Badge>;
       const charged = reading?.charged_bytes ?? 0;
@@ -192,19 +194,19 @@ export function Users() {
           <Rate bytesPerSecond={user.download_bytes_per_second ?? null} direction="in" size="sm" />
         </div>
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('users.unlimited')}</span> },
-    { key: 'expires', header: t('users.col.expires'), width: 150, cell: (user) => user.expires_at
+    { key: 'expires', header: t('users.col.expires'), width: 160, sortable: true, value: (user) => user.expires_at ?? null, cell: (user) => user.expires_at
       ? <span style={{ color: isExpired(user) ? 'var(--stratum-danger-text)' : undefined }}>
           <Timestamp value={user.expires_at * 1000} precision="minute" size="sm" />
         </span>
       : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('users.never')}</span> },
-    { key: 'sessions', header: t('users.col.sessions'), width: 100, align: 'end', cell: (user) => {
+    { key: 'sessions', header: t('users.col.sessions'), width: 100, align: 'end', sortable: true, value: (user) => usage.get(user.id)?.active_sessions ?? null, cell: (user) => {
       if (!runtimeAvailable) return <span style={{ color: 'var(--stratum-text-muted)' }}>—</span>;
       const active = usage.get(user.id)?.active_sessions ?? 0;
       return <span>{active}{user.max_sessions ? <span style={{ color: 'var(--stratum-text-muted)' }}> / {user.max_sessions}</span> : null}</span>;
     } },
-    { key: 'enabled', header: t('users.col.enabled'), width: 90, cell: (user) => <Switch checked={user.enabled} aria-label={t('users.enableNamed', { name: label(user) })}
+    { key: 'enabled', header: t('users.col.enabled'), width: 90, hideable: false, cell: (user) => <Switch checked={user.enabled} aria-label={t('users.enableNamed', { name: label(user) })}
       disabled={!current} onCheckedChange={(enabled) => reviewState(user, enabled)} /> },
-    { key: 'actions', header: '', headerLabel: t('users.col.actions'), width: 58, align: 'end', cell: (user) => (
+    { key: 'actions', header: '', headerLabel: t('users.col.actions'), width: 58, align: 'end', hideable: false, cell: (user) => (
       <Menu trigger={<Button iconOnly icon={<IconMore />} size="sm" variant="ghost" aria-label={t('users.actionsFor', { name: label(user) })} />}>
         <MenuItem disabled={!current} onSelect={() => { select(user.id); setTab('settings'); openEditor(user); }}>{t('users.edit')}</MenuItem>
         <MenuItem disabled={!user.enabled || !user.inbound_ids.length} onSelect={() => { select(user.id); setTab('share'); }}>{t('users.shareLink')}</MenuItem>
@@ -263,11 +265,13 @@ export function Users() {
       {runtime.failure && !daemonError && <div style={{ padding: 'var(--stratum-space-4) var(--stratum-space-6) 0' }}>
         <InlineMessage variant="warning">{t('users.usageNotObserved', { reason: runtime.failure.title })}</InlineMessage>
       </div>}
-      <CardBody padding="none" scroll scrollOrientation="both">
-        <Table data={visible} columns={listColumns} rowKey={(user) => user.id} density="default" stickyHeader zebra
+      <CardBody padding="none">
+        <DataTable data={visible} columns={listColumns} rowKey={(user) => user.id} zebra
+          {...accountPrefs} optionsMenu densityOptions pagination pageSizeOptions={[10, 20, 50, 100]}
+          resetPageKey={`${query}|${[...statusFacets].join()}|${[...inboundFacets].join()}|${onlineOnly}|${activeFilter}`}
           onRowClick={(user) => select(user.id === selected ? null : user.id)}
-          rowClassName={(user) => (user.id === selected ? 'xtier-row-selected' : undefined)}
-          loading={read.pristine && read.loading} captionHidden caption={t('users.caption')}
+          activeRowKey={selected && selected !== 'new' ? selected : null}
+          loading={read.pristine && read.loading} aria-label={t('users.caption')}
           emptyState={<EmptyState headingLevel={3}
             title={t(users === null ? 'users.empty.notRead' : users.length ? 'users.empty.noMatch' : 'users.empty.none')}
             description={t(users === null ? 'users.empty.unknown' : users.length ? 'users.empty.tryOther'

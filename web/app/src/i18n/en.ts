@@ -3497,6 +3497,12 @@ export const en = {
   'stratum.consoleLayout.content': 'Main content',
   'console.itemCount': '{count} configured',
   'console.settingsOverviewHelp': 'Every configuration area at a glance.',
+  'stratum.dataTable.options': 'Table options',
+  'stratum.dataTable.density': 'Density',
+  'stratum.dataTable.densityCompact': 'Compact',
+  'stratum.dataTable.densityDefault': 'Default',
+  'stratum.dataTable.densityComfortable': 'Comfortable',
+  'stratum.dataTable.range': '{first}–{last} of {total}',
 } as const;
 
 export type MessageKey = keyof typeof en;

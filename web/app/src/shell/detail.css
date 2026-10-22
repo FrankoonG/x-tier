@@ -1,7 +1,0 @@
-/* The row whose details are open in the Drawer. */
-.xtier-row-selected > td {
-  background: var(--stratum-selected-bg) !important;
-}
-.xtier-row-selected > td:first-child {
-  box-shadow: inset 3px 0 0 var(--stratum-accent);
-}

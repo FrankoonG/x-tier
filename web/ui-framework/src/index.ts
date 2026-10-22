@@ -37,7 +37,7 @@ export { useScrollLock } from './hooks/useScrollLock';
 /* Icons */
 /* ------------------------------------------------------------------------ */
 
-export { ICON_ATTRS, IconAlert, IconArrowBoth, IconArrowLeft, IconArrowRight, IconBook, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconClock, IconClose, IconCopy, IconDaemon, IconDiagnostics, IconEdit, IconExternal, IconEye, IconFilter, IconGlobe, IconIdentity, IconInbound, IconInfo, IconLink, IconLock, IconMenu, IconMinus, IconMoon, IconMore, IconOverview, IconPath, IconPeers, IconPlay, IconPlug, IconPlus, IconRefresh, IconRelay, IconSearch, IconSettings, IconShield, IconSignOut, IconSun, IconSystem, IconTerminal, IconTopology, IconTrash, IconTunnel, IconForward, IconSignal, IconUnlock, IconUsers } from './icons/Icon';
+export { ICON_ATTRS, IconAlert, IconArrowBoth, IconArrowLeft, IconArrowRight, IconBook, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconClock, IconClose, IconColumns, IconCopy, IconDaemon, IconDiagnostics, IconEdit, IconExternal, IconEye, IconFilter, IconGlobe, IconIdentity, IconInbound, IconInfo, IconLink, IconLock, IconMenu, IconMinus, IconMoon, IconMore, IconOverview, IconPath, IconPeers, IconPlay, IconPlug, IconPlus, IconRefresh, IconRelay, IconSearch, IconSettings, IconShield, IconSignOut, IconSun, IconSystem, IconTerminal, IconTopology, IconTrash, IconTunnel, IconForward, IconSignal, IconUnlock, IconUsers } from './icons/Icon';
 export type { IconProps } from './icons/Icon';
 
 /* ------------------------------------------------------------------------ */

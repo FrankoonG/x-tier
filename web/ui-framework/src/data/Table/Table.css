@@ -160,16 +160,18 @@
     --_row-bg: var(--stratum-surface-hover);
   }
 
-  .stratum-table__row[data-selected] {
+  /* `data-current` marks the row whose details are open elsewhere; it reads
+   * as selected without being part of a selection. */
+  .stratum-table__row:is([data-selected], [data-current]) {
     --_row-bg: var(--stratum-selected-bg);
   }
-  .stratum-table[data-interactive] .stratum-table__body .stratum-table__row[data-selected]:hover {
+  .stratum-table[data-interactive] .stratum-table__body .stratum-table__row:is([data-selected], [data-current]):hover {
     --_row-bg: var(--stratum-selected-bg-hover);
   }
 
   /* Selection is not carried by colour alone: the row checkbox is the primary
    * signal and this rail is the second, for scanning a long selection. */
-  .stratum-table__row[data-selected] .stratum-table__cell:first-child {
+  .stratum-table__row:is([data-selected], [data-current]) .stratum-table__cell:first-child {
     box-shadow: inset 2px 0 0 0 var(--stratum-selected-border);
   }
 

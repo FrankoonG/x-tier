@@ -15,6 +15,12 @@ import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
 import { useEventCallback } from '../../hooks/useEventCallback';
 import { SearchInput } from '../../components/SearchInput/SearchInput';
+import { Button } from '../../components/Button/Button';
+import { Pagination } from '../../components/Pagination/Pagination';
+import {
+  Menu, MenuCheckboxItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator,
+} from '../../components/Menu/Menu';
+import { IconColumns } from '../../icons/Icon';
 import { isInteractiveDescendant } from '../selection';
 import { closestRow, rowIndexOf, useRowNavigation } from '../rowNavigation';
 import {
@@ -164,8 +170,34 @@ export interface DataTableProps<T> extends Omit<HTMLAttributes<HTMLDivElement>, 
    * available on a very long list. */
   dynamicRowHeight?: boolean;
 
+  /* -- Paging ------------------------------------------------------------
+   * Pages slice the rows after sorting and the filter, so both still act on
+   * every row. Paging and `virtualize` are alternatives; paging wins. */
+  pagination?: boolean;
+  page?: number;
+  defaultPage?: number;
+  onPageChange?: (page: number) => void;
+  pageSize?: number;
+  defaultPageSize?: number;
+  onPageSizeChange?: (pageSize: number) => void;
+  pageSizeOptions?: number[];
+  /** Any change of this value returns to the first page (a new search, a facet). */
+  resetPageKey?: unknown;
+
+  /* -- Table options ------------------------------------------------------
+   * One menu at the end of the toolbar: which columns show (the last one
+   * cannot be hidden) and, with `densityOptions`, the row density. */
+  optionsMenu?: boolean;
+  /** The row whose details are open elsewhere (a Drawer): marked current. */
+  activeRowKey?: string | null;
+  densityOptions?: boolean;
+  /** Extra controls at the start of the toolbar. */
+  toolbar?: ReactNode;
+
   /* -- Presentation ------------------------------------------------------- */
   density?: TableDensity;
+  defaultDensity?: TableDensity;
+  onDensityChange?: (density: TableDensity) => void;
   /**
    * Default `'fixed'`: column widths are authoritative, which is what sizing,
    * resizing and pinned columns all need. The trailing column absorbs any
@@ -551,7 +583,22 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
     estimateRowHeight,
     overscan = 8,
     dynamicRowHeight = true,
-    density = 'default',
+    density: densityProp,
+    defaultDensity = 'default',
+    onDensityChange,
+    pagination = false,
+    page: pageProp,
+    defaultPage = 1,
+    onPageChange,
+    pageSize: pageSizeProp,
+    defaultPageSize = 20,
+    onPageSizeChange,
+    pageSizeOptions = [10, 20, 50, 100],
+    resetPageKey,
+    optionsMenu = false,
+    activeRowKey = null,
+    densityOptions = false,
+    toolbar,
     layout = 'fixed',
     stickyHeader = true,
     zebra = false,
@@ -629,6 +676,25 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
     onChange: onExpandedChange,
   });
 
+  const [density, setDensity] = useControllableState<TableDensity>({
+    value: densityProp,
+    defaultValue: defaultDensity,
+    onChange: onDensityChange,
+  });
+  const [page, setPage] = useControllableState<number>({ value: pageProp, defaultValue: defaultPage, onChange: onPageChange });
+  const [pageSize, setPageSize] = useControllableState<number>({
+    value: pageSizeProp,
+    defaultValue: defaultPageSize,
+    onChange: onPageSizeChange,
+  });
+  // A narrower list starts again from its first page.
+  const lastResetKey = useRef(resetPageKey);
+  useEffect(() => {
+    if (Object.is(lastResetKey.current, resetPageKey)) return;
+    lastResetKey.current = resetPageKey;
+    setPage(1);
+  }, [resetPageKey, setPage]);
+
   /* -- Engine wiring ------------------------------------------------------ */
   const columnByKey = useMemo(() => {
     const map = new Map<string, DataTableColumn<T>>();
@@ -681,6 +747,7 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
   const handleSortingChange = useEventCallback((updater: unknown) => {
     const next = applyUpdater<Array<{ id: string; desc: boolean }>>(updater, engineSorting);
     setSortRules(next.map((rule) => ({ key: rule.id, desc: rule.desc })));
+    if (pagination) setPage(1);
   });
   const handleVisibilityChange = useEventCallback((updater: unknown) => {
     setVisibility(applyUpdater<Record<string, boolean>>(updater, visibility));
@@ -690,6 +757,7 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
   });
   const handleFilterChange = useEventCallback((updater: unknown) => {
     setFilterValue(applyUpdater<string>(updater, filterValue));
+    if (pagination) setPage(1);
   });
   const handleExpandedChange = useEventCallback((updater: unknown) => {
     const next = applyUpdater<Record<string, boolean> | true>(updater, engineExpanded);
@@ -736,7 +804,14 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
     columnResizeMode: 'onChange',
   }) as EngineTable<T>;
 
-  const rows = table.getRowModel().rows;
+  const allRows = table.getRowModel().rows;
+  const pageCount = pagination ? Math.max(1, Math.ceil(allRows.length / pageSize)) : 1;
+  const currentPage = Math.min(Math.max(1, Math.trunc(page) || 1), pageCount);
+  const firstIndex = (currentPage - 1) * pageSize;
+  const rows = useMemo(
+    () => (pagination ? allRows.slice(firstIndex, firstIndex + pageSize) : allRows),
+    [allRows, pagination, firstIndex, pageSize],
+  );
 
   /* -- Display list -------------------------------------------------------
    * Detail panels are flattened in alongside their parents so that ONE virtual
@@ -882,7 +957,7 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
   const showEmpty = !loading && display.length === 0;
   const rowHeight = estimateRowHeight ?? DENSITY_ROW_HEIGHT[density];
   const canVirtualize =
-    virtualize && virtualEngine !== undefined && !loading && scrollElement !== null;
+    !pagination && virtualize && virtualEngine !== undefined && !loading && scrollElement !== null;
 
   const viewportStyle: TableCSSVars = {
     '--stratum-table-select-w': `${SELECT_COLUMN_WIDTH}px`,
@@ -926,6 +1001,8 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
         data-row-id={engineRow.id}
         data-depth={engineRow.depth || undefined}
         data-selected={isSelected || undefined}
+        data-current={(activeRowKey !== null && engineRow.id === activeRowKey) || undefined}
+        aria-current={activeRowKey !== null && engineRow.id === activeRowKey ? 'true' : undefined}
         aria-selected={hasSelection ? isSelected : undefined}
         /* NO `aria-expanded` here. It is only permitted on a row inside a
          * `treegrid`, and this is a `grid` — rows expand into a detail panel
@@ -1173,8 +1250,9 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
       className={clsx('stratum-data-table', className)}
       style={viewportStyle}
     >
-      {(filterable || columnToggles) && (
+      {(filterable || columnToggles || optionsMenu || toolbar) && (
         <div className="stratum-data-table__toolbar">
+          {toolbar && <div className="stratum-data-table__tools">{toolbar}</div>}
           {/* The framework's own search field rather than a bare
               `<input type="search">`. The raw element leaked two pieces of
               browser chrome into the toolbar: WebKit's `searchfield`
@@ -1228,6 +1306,44 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
               })}
             </div>
           )}
+
+          {optionsMenu && (
+            <Menu
+              placement="bottom-end"
+              label={strings.options}
+              trigger={<Button className="stratum-data-table__options" size="sm" variant="ghost" iconOnly icon={<IconColumns />} aria-label={strings.options} />}
+            >
+              <MenuLabel>{labelColumns}</MenuLabel>
+                {table.getAllLeafColumns().map((column) => {
+                  if (!column.getCanHide()) return null;
+                  const definition = columnByKey.get(column.id);
+                  const isVisible = column.getIsVisible();
+                  return (
+                    <MenuCheckboxItem
+                      key={column.id}
+                      checked={isVisible}
+                      closeOnSelect={false}
+                      // The last column left showing stays: a table of no columns is no table.
+                      disabled={isVisible && visibleColumns.length <= 1}
+                      onCheckedChange={() => column.toggleVisibility()}
+                    >
+                      {definition?.headerLabel ?? textOf(definition?.header) ?? column.id}
+                    </MenuCheckboxItem>
+                  );
+                })}
+              {densityOptions && (
+                <>
+                  <MenuSeparator />
+                  <MenuLabel>{strings.density}</MenuLabel>
+                    <MenuRadioGroup value={density} onValueChange={(value) => setDensity(value as TableDensity)} label={strings.density}>
+                      <MenuRadioItem value="compact" closeOnSelect={false}>{strings.densityCompact}</MenuRadioItem>
+                      <MenuRadioItem value="default" closeOnSelect={false}>{strings.densityDefault}</MenuRadioItem>
+                      <MenuRadioItem value="comfortable" closeOnSelect={false}>{strings.densityComfortable}</MenuRadioItem>
+                    </MenuRadioGroup>
+                </>
+              )}
+            </Menu>
+          )}
         </div>
       )}
 
@@ -1250,6 +1366,22 @@ function DataTableInner<T>(props: DataTableInnerProps<T>) {
       >
         {tableElement}
       </div>
+
+      {pagination && !loading && allRows.length > 0 && (
+        <div className="stratum-data-table__footer">
+          <Pagination
+            size="sm"
+            pageCount={pageCount}
+            page={currentPage}
+            onPageChange={setPage}
+            pageSize={pageSize}
+            pageSizeOptions={pageSizeOptions}
+            onPageSizeChange={(next) => { setPageSize(next); setPage(1); }}
+            totalItems={allRows.length}
+            renderSummary={(info) => strings.range(info.firstItem ?? 0, info.lastItem ?? 0, allRows.length)}
+          />
+        </div>
+      )}
     </div>
   );
 }

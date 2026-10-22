@@ -48,6 +48,12 @@ export interface DataStrings {
     sortAscending: string;
     sortDescending: string;
     sortNone: string;
+    options: string;
+    density: string;
+    densityCompact: string;
+    densityDefault: string;
+    densityComfortable: string;
+    range: (first: number, last: number, total: number) => string;
   };
   diffViewer: {
     label: string;
@@ -256,6 +262,12 @@ export const dataStrings: DataStrings = {
     sortAscending: 'ascending',
     sortDescending: 'descending',
     sortNone: 'none',
+    options: 'Table options',
+    density: 'Density',
+    densityCompact: 'Compact',
+    densityDefault: 'Default',
+    densityComfortable: 'Comfortable',
+    range: (first, last, total) => `${first}–${last} of ${total}`,
   },
   diffViewer: {
     label: 'Difference',

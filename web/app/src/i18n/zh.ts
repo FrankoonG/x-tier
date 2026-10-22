@@ -3497,4 +3497,10 @@ export const zh: Dictionary = {
   'stratum.consoleLayout.content': '主要内容',
   'console.itemCount': '已配置 {count} 项',
   'console.settingsOverviewHelp': '所有配置分区一览。',
+  'stratum.dataTable.options': '表格选项',
+  'stratum.dataTable.density': '密度',
+  'stratum.dataTable.densityCompact': '紧凑',
+  'stratum.dataTable.densityDefault': '默认',
+  'stratum.dataTable.densityComfortable': '宽松',
+  'stratum.dataTable.range': '第 {first}–{last} 项，共 {total} 项',
 };

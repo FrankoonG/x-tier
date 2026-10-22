@@ -1,7 +1,7 @@
 /* Placement only: every control here is a framework component. */
 .xtier-panel-slot { display: grid; min-inline-size: 0; }
 .xtier-panel-slot:empty { display: none; }
-.xtier-panel-nav { block-size: auto; background: transparent; }
+
 .xtier-panel-footnote { font-size: var(--stratum-text-2xs); color: var(--stratum-text-subtle); }
 .xtier-bar-path { min-inline-size: 0; }
 .xtier-bar-actions { display: flex; align-items: center; gap: var(--stratum-space-2); }

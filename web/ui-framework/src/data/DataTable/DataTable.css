@@ -41,7 +41,9 @@
     align-items: center;
     gap: var(--stratum-space-6);
     flex-wrap: wrap;
-    padding: var(--stratum-space-4);
+    /* Inline padding matches the table's edge gutter, so the tools line up
+     * with the first and last columns. */
+    padding: var(--stratum-space-4) var(--stratum-space-8);
     border-block-end: 1px solid var(--stratum-border);
   }
 
@@ -173,5 +175,25 @@
       border-color: Highlight;
       forced-color-adjust: none;
     }
+  }
+}
+
+@layer stratum.components {
+  /* Extra tools sit first; the options menu is pushed to the end. */
+  .stratum-data-table__tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--stratum-space-4);
+    min-inline-size: 0;
+  }
+  .stratum-data-table__options {
+    margin-inline-start: auto;
+  }
+  .stratum-data-table__footer {
+    display: flex;
+    justify-content: flex-end;
+    padding: var(--stratum-space-4) var(--stratum-space-8);
+    border-block-start: 1px solid var(--stratum-divider);
   }
 }
