@@ -283,6 +283,60 @@ func TestServeRulesFollowThePrincipal(t *testing.T) {
 	}
 }
 
+// 11 §10.6: an account of an epoch this node no longer holds as current is
+// stale, even while the inbound's table still lists it as a realm or grant
+// account (between a rotation and the reconcile that re-classes it). It
+// neither pulls the view nor vouches for records.
+func TestOldEpochAccountsNeitherPullNorVouch(t *testing.T) {
+	x := exampleTree(t)
+	at := func(p realm.Principal, epoch, granteeEpoch realm.Epoch) realm.Principal {
+		p.Epoch, p.GranteeEpoch = epoch, granteeEpoch
+		return p
+	}
+	refused := func(p realm.Principal) bool {
+		_, summaryErr := x.p1.dir.Summary(x.p1.env(), p)
+		_, fetchErr := x.p1.dir.Fetch(x.p1.env(), p, nil)
+		return errors.Is(summaryErr, ErrForbidden) && errors.Is(fetchErr, ErrForbidden)
+	}
+	// C rotated on p1: the grant derived at C's epoch 1 is stale.
+	x.p1.keys.held[x.C] = 2
+	if !refused(at(grantPrincipal(x.P, x.C), 1, 1)) {
+		t.Error("grant of the grantee's old epoch was served")
+	}
+	if refused(at(grantPrincipal(x.P, x.C), 1, 2)) {
+		t.Error("current grant account refused")
+	}
+	// P rotated on p1: P's accounts of epoch 1, and of an epoch p1 does not
+	// hold yet, are stale.
+	x.p1.keys.held[x.P] = 2
+	for _, p := range []realm.Principal{at(realmPrincipal(x.P), 1, 0), at(realmPrincipal(x.P), 3, 0), at(grantPrincipal(x.P, x.C), 1, 2)} {
+		if !refused(p) {
+			t.Errorf("old-epoch principal %+v was served", p)
+		}
+	}
+	if refused(at(realmPrincipal(x.P), 2, 0)) {
+		t.Error("current realm account refused")
+	}
+
+	// c1 does not hold K(P): records of P are taken only from a source
+	// holding C's current key.
+	mallory := newNode(t, "mallory", x.P)
+	card, err := mallory.dir.Sign(mallory.env(), mallory.signer, x.P, mallory.profile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.c1.keys.held[x.C] = 2
+	for _, source := range []Source{FromServedPeer(realmPrincipal(x.C)), FromDialedPeer(realmPrincipal(x.C)), FromDialedPeer(grantPrincipal(x.P, x.C))} {
+		result := x.c1.ingest(t, source, bundleOf(card))
+		if result.Applied != 0 || len(result.Skipped) != 1 || result.Skipped[0].Reason != SkipAuthority {
+			t.Fatalf("old-epoch source vouched for a record: %+v", result)
+		}
+	}
+	if result := x.c1.ingest(t, FromServedPeer(at(realmPrincipal(x.C), 2, 0)), bundleOf(card)); result.Applied != 1 {
+		t.Fatalf("current source did not vouch: %+v", result)
+	}
+}
+
 // 12 §5.3: pushing up to an ancestor carries only what it can verify;
 // pushing to the own realm or down carries the whole view.
 func TestPushSetsFollowTheDirection(t *testing.T) {

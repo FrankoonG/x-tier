@@ -223,7 +223,7 @@ func (d *Directory) authorizer(env Env, source Source) addressbook.Authorizer {
 				return addressbook.AuthorizedKey{}, addressbook.ErrBinding
 			}
 			key.Binding = binding
-		} else if h.RealmID != d.self && h.Kind != addressbook.ForwardGrant && source.vouchesFor(d.self) {
+		} else if h.RealmID != d.self && h.Kind != addressbook.ForwardGrant && source.vouchesFor(d.self, d.heldEpoch(env)) {
 			key.SourceAttested = true
 		} else {
 			return addressbook.AuthorizedKey{}, addressbook.ErrAuthority
@@ -258,6 +258,15 @@ func (d *Directory) authorizer(env Env, source Source) addressbook.Authorizer {
 		key.PublicKey = public
 		return key, nil
 	})
+}
+
+// heldEpoch returns the epoch at which this node holds its own realm's key,
+// or 0 when it holds none.
+func (d *Directory) heldEpoch(env Env) realm.Epoch {
+	if key, ok := env.Keys.DirectoryKey(d.self); ok && key.Realm() == d.self {
+		return key.Epoch()
+	}
+	return 0
 }
 
 // admitNewStream enforces the 12 §6.2 limits on new streams: at most

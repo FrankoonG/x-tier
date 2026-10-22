@@ -32,18 +32,31 @@ type audience struct {
 // grant account of a recognised descendant pulls the view as well (it
 // merges it into its own), every other principal and every principal of
 // another tree gets nothing.
+//
+// The account must be of the epochs this node holds now. An account of an
+// older epoch is stale whatever class the inbound's table still gives it
+// (between a rotation and the reconcile that re-classes it): it may only
+// catch up (11 §10.6), never pull the view.
 func (d Directory) servedAudience(a *analysis, p realm.Principal) (audience, error) {
 	switch p.Class {
 	case realm.ClassRealm:
-		if p.Realm == d.self && p.Tree == realm.TreeOf(p.Realm) {
+		if p.Realm == d.self && p.Tree == realm.TreeOf(p.Realm) && a.heldAt(d.self, p.Epoch) {
 			return audience{holder: d.self}, nil
 		}
 	case realm.ClassGrant:
-		if p.Realm == d.self && p.Tree == realm.TreeOf(p.Realm) && p.Grantee != d.self && a.fullControl(d.self, p.Grantee) {
+		if p.Realm == d.self && p.Tree == realm.TreeOf(p.Realm) && p.Grantee != d.self && a.heldAt(d.self, p.Epoch) &&
+			a.heldAt(p.Grantee, p.GranteeEpoch) && a.fullControl(d.self, p.Grantee) {
 			return audience{holder: p.Grantee}, nil
 		}
 	}
 	return audience{}, ErrForbidden
+}
+
+// heldAt reports whether this node holds id's key and its current epoch is
+// epoch.
+func (a *analysis) heldAt(id realm.RealmID, epoch realm.Epoch) bool {
+	f, ok := a.facts[id]
+	return ok && f.held && epoch >= realm.FirstEpoch && f.epoch == epoch
 }
 
 // dialedAudience applies 12 §5.3 to a peer this node dialled, authenticating
