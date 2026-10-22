@@ -189,12 +189,13 @@ export function UserStatus({ user, usage, runtimeAvailable }: { user: PublicUser
   const { t } = useT();
   const expired = isExpired(user);
   return (
-    <Row gap="var(--stratum-space-3)">
+    // Inline only: the Drawer renders its description as a paragraph.
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--stratum-space-3)' }}>
       <Badge size="xs" variant={!user.enabled ? 'neutral' : expired ? 'warning' : 'success'}>
         {t(!user.enabled ? 'console.users.disabled' : expired ? 'console.users.expired' : 'console.users.enabled')}
       </Badge>
       {user.username !== user.id && <Code variant="plain">{user.id}</Code>}
       {runtimeAvailable && usage && usage.active_sessions > 0 && <Badge size="xs" variant="accent">{t('users.detail.online', { count: usage.active_sessions })}</Badge>}
-    </Row>
+    </span>
   );
 }
