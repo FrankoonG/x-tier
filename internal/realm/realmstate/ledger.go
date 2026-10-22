@@ -1,0 +1,293 @@
+package realmstate
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"time"
+
+	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realmkey"
+)
+
+// ErrCorruptState reports a persisted ledger the store refuses to load.
+var ErrCorruptState = errors.New("realmstate: realm state is corrupt")
+
+// Status is this node's standing in a realm.
+type Status string
+
+const (
+	// StatusCurrent: the node holds the realm's current key.
+	StatusCurrent Status = "current"
+	// StatusBehind: the node missed a rotation, or its state was restored
+	// from a backup, and must catch up before acting for the realm.
+	StatusBehind Status = "behind"
+	// StatusKicked: a rotation removed this node. Keys are dropped once the
+	// fork window closes; the events stay until the record is removed.
+	StatusKicked Status = "kicked"
+	// StatusLeft: this node left through a rotation another member wrote.
+	StatusLeft Status = "left"
+)
+
+// Role says why this node holds a realm's key.
+type Role string
+
+const (
+	// RoleMember: this node is a member of the realm.
+	RoleMember Role = "member"
+	// RoleAncestor: this node holds the key as a member of an ancestor
+	// realm that recognises it (M3).
+	RoleAncestor Role = "ancestor"
+)
+
+// EventKind names a locally derived realm event (12 §2.1: events are not
+// records; they are derived here and kept with the directory object).
+type EventKind string
+
+const (
+	EventCreated       EventKind = "created"
+	EventJoined        EventKind = "joined"
+	EventMemberJoined  EventKind = "member_joined"
+	EventKicked        EventKind = "kicked"
+	EventLeft          EventKind = "left"
+	EventReset         EventKind = "reset"
+	EventRotated       EventKind = "rotated"
+	EventResolved      EventKind = "resolved"
+	EventRemovedSelf   EventKind = "removed_self"
+	EventRestored      EventKind = "restored"
+	EventBehind        EventKind = "behind"
+	EventCaughtUp      EventKind = "caught_up"
+	EventLeaveSent     EventKind = "leave_requested"
+	EventSecurity      EventKind = "security"
+	EventRemovalUndone EventKind = "removal_undone"
+)
+
+// MaxEvents is the number of events kept per realm (12 §6.2).
+const MaxEvents = 64
+
+// Event is one entry of a realm's event list. Code is set for security
+// events; it names the failed check, never secret material.
+type Event struct {
+	At        time.Time         `json:"at"`
+	Kind      EventKind         `json:"kind"`
+	Actor     identity.NodeID   `json:"actor,omitempty"`
+	Nodes     []identity.NodeID `json:"nodes,omitempty"`
+	Cause     Cause             `json:"cause,omitempty"`
+	FromEpoch realm.Epoch       `json:"from_epoch,omitempty"`
+	ToEpoch   realm.Epoch       `json:"to_epoch,omitempty"`
+	Code      string            `json:"code,omitempty"`
+}
+
+// member is one roster entry: the node, the recipient key it published in its
+// member_profile (11 §5.2) and the epoch of that profile.
+type member struct {
+	Node      identity.NodeID `json:"node"`
+	Recipient []byte          `json:"recipient"`
+	Epoch     realm.Epoch     `json:"epoch"`
+}
+
+func (m member) recipientKey() (realmkey.RecipientPublicKey, bool) {
+	var key realmkey.RecipientPublicKey
+	if len(m.Recipient) != len(key) {
+		return key, false
+	}
+	copy(key[:], m.Recipient)
+	return key, true
+}
+
+// level holds every verified record that left one epoch (one fork set), the
+// digest of the adopted one and when the first of them arrived, which opens
+// the fork window (11 §10.5 rule 1).
+type level struct {
+	From       realm.Epoch      `json:"from"`
+	Records    []RotationRecord `json:"records"`
+	Chosen     string           `json:"chosen,omitempty"`
+	AcceptedAt time.Time        `json:"accepted_at"`
+}
+
+// entry is the non-secret state of one realm this node holds a key for, or
+// was removed from. The keys themselves are in the keyring.
+type entry struct {
+	ID          realm.RealmID     `json:"id"`
+	Tree        realm.TreeID      `json:"tree"`
+	Role        Role              `json:"role"`
+	Name        string            `json:"name"`
+	Parent      realm.RealmID     `json:"parent,omitempty"`
+	LastLayer   bool              `json:"last_layer,omitempty"`
+	Status      Status            `json:"status"`
+	Epoch       realm.Epoch       `json:"epoch"`
+	Fingerprint string            `json:"fingerprint"`
+	Members     []member          `json:"members"`
+	PrevMembers []member          `json:"prev_members"`
+	Levels      []level           `json:"levels"`
+	Leaving     bool              `json:"leaving,omitempty"`
+	RemovedBy   []identity.NodeID `json:"removed_by,omitempty"`
+	RemovedAt   time.Time         `json:"removed_at,omitempty"`
+	KeysDropped bool              `json:"keys_dropped,omitempty"`
+	Events      []Event           `json:"events"`
+}
+
+func (e *entry) active() bool { return e.Status == StatusCurrent || e.Status == StatusBehind }
+
+func (e *entry) level(from realm.Epoch) *level {
+	for index := range e.Levels {
+		if e.Levels[index].From == from {
+			return &e.Levels[index]
+		}
+	}
+	return nil
+}
+
+func (e *entry) addLevel(from realm.Epoch, at time.Time) *level {
+	e.Levels = append(e.Levels, level{From: from, Records: []RotationRecord{}, AcceptedAt: at})
+	slices.SortFunc(e.Levels, func(a, b level) int { return cmp.Compare(a.From, b.From) })
+	return e.level(from)
+}
+
+func (e *entry) event(event Event) {
+	e.Events = append(e.Events, event)
+	if len(e.Events) > MaxEvents {
+		e.Events = slices.Clone(e.Events[len(e.Events)-MaxEvents:])
+	}
+}
+
+func (e *entry) memberIndex(node identity.NodeID) int {
+	return slices.IndexFunc(e.Members, func(m member) bool { return m.Node == node })
+}
+
+// tip returns the digest of the adopted record that led into epoch, if this
+// node saw it.
+func (e *entry) tip(epoch realm.Epoch) string {
+	if previous := e.level(epoch - 1); previous != nil {
+		return previous.Chosen
+	}
+	return ""
+}
+
+func (l *level) record(digest string) (RotationRecord, bool) {
+	for _, record := range l.Records {
+		if recordDigest(record) == digest {
+			return record, true
+		}
+	}
+	return RotationRecord{}, false
+}
+
+func recordDigest(record RotationRecord) string {
+	digest, _ := record.Digest()
+	return digest
+}
+
+const ledgerVersion = 1
+
+type ledgerDocument struct {
+	Version int             `json:"version"`
+	Node    identity.NodeID `json:"node"`
+	Realms  []*entry        `json:"realms"`
+}
+
+// directoryDocument is the RealmDirectory object: this ledger next to the
+// directory engine state, which belongs to internal/realmdir and is carried
+// here verbatim so both change under one fence (14 §10).
+type directoryDocument struct {
+	Version   int             `json:"version"`
+	Ledger    ledgerDocument  `json:"ledger"`
+	Directory json.RawMessage `json:"directory,omitempty"`
+}
+
+func encodeDirectory(node identity.NodeID, realms map[realm.RealmID]*entry, directory json.RawMessage) ([]byte, error) {
+	document := directoryDocument{Version: ledgerVersion, Ledger: ledgerDocument{Version: ledgerVersion, Node: node, Realms: []*entry{}}, Directory: directory}
+	for _, value := range realms {
+		document.Ledger.Realms = append(document.Ledger.Realms, value)
+	}
+	slices.SortFunc(document.Ledger.Realms, func(a, b *entry) int { return cmp.Compare(a.ID, b.ID) })
+	return json.Marshal(document)
+}
+
+func decodeDirectory(raw []byte, node identity.NodeID) (map[realm.RealmID]*entry, json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var document directoryDocument
+	if err := decoder.Decode(&document); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, nil, fmt.Errorf("%w: encoding", ErrCorruptState)
+	}
+	if document.Version != ledgerVersion || document.Ledger.Version != ledgerVersion || document.Ledger.Node != node {
+		return nil, nil, fmt.Errorf("%w: version or node", ErrCorruptState)
+	}
+	realms := map[realm.RealmID]*entry{}
+	for _, value := range document.Ledger.Realms {
+		if value == nil || validateEntry(value) != nil {
+			return nil, nil, fmt.Errorf("%w: realm entry", ErrCorruptState)
+		}
+		if _, duplicate := realms[value.ID]; duplicate {
+			return nil, nil, fmt.Errorf("%w: duplicate realm", ErrCorruptState)
+		}
+		realms[value.ID] = value
+	}
+	return realms, document.Directory, nil
+}
+
+func validateEntry(e *entry) error {
+	switch {
+	case !e.ID.Valid(), e.Tree == "", e.Epoch < realm.FirstEpoch:
+		return ErrCorruptState
+	case e.Role != RoleMember && e.Role != RoleAncestor:
+		return ErrCorruptState
+	case e.Status != StatusCurrent && e.Status != StatusBehind && e.Status != StatusKicked && e.Status != StatusLeft:
+		return ErrCorruptState
+	case e.Parent != "" && !e.Parent.Valid():
+		return ErrCorruptState
+	case len(e.Members) > realm.MaxRealmMembers, len(e.PrevMembers) > realm.MaxRealmMembers, len(e.Events) > MaxEvents:
+		return ErrCorruptState
+	}
+	if e.Members == nil || e.PrevMembers == nil || e.Levels == nil || e.Events == nil {
+		return ErrCorruptState
+	}
+	for _, list := range [][]member{e.Members, e.PrevMembers} {
+		for index, m := range list {
+			if _, err := identity.ParseNodeID(string(m.Node)); err != nil {
+				return ErrCorruptState
+			}
+			if _, ok := m.recipientKey(); !ok {
+				return ErrCorruptState
+			}
+			if slices.IndexFunc(list[:index], func(other member) bool { return other.Node == m.Node }) >= 0 {
+				return ErrCorruptState
+			}
+		}
+	}
+	for index, l := range e.Levels {
+		if index > 0 && e.Levels[index-1].From >= l.From {
+			return ErrCorruptState
+		}
+		for _, record := range l.Records {
+			if record.Validate() != nil || record.Header.Realm != e.ID || record.Header.FromEpoch != l.From {
+				return ErrCorruptState
+			}
+		}
+		if l.Chosen != "" {
+			if _, ok := l.record(l.Chosen); !ok {
+				return ErrCorruptState
+			}
+		}
+	}
+	return nil
+}
+
+func cloneEntry(e *entry) *entry {
+	copied := *e
+	copied.Members = slices.Clone(e.Members)
+	copied.PrevMembers = slices.Clone(e.PrevMembers)
+	copied.Levels = slices.Clone(e.Levels)
+	for index := range copied.Levels {
+		copied.Levels[index].Records = slices.Clone(e.Levels[index].Records)
+	}
+	copied.RemovedBy = slices.Clone(e.RemovedBy)
+	copied.Events = slices.Clone(e.Events)
+	return &copied
+}
