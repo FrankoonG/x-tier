@@ -1,6 +1,10 @@
 package realm
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+	"strconv"
+)
 
 // ErrInvalidPrincipal reports a principal that breaks the invariants listed
 // on Principal.Validate.
@@ -59,7 +63,42 @@ type Principal struct {
 //   - stale: as realm or grant (Grantee and GranteeEpoch both set, or both
 //     empty), with no Tier.
 //   - user: Class only; every realm field empty.
-func (p Principal) Validate() error { return errors.ErrUnsupported }
+func (p Principal) Validate() error {
+	invalid := func(reason string) error { return fmt.Errorf("%w: %s", ErrInvalidPrincipal, reason) }
+	if p.Class == ClassUser {
+		if p != (Principal{Class: ClassUser}) {
+			return invalid("user principal carries realm fields")
+		}
+		return nil
+	}
+	switch p.Class {
+	case ClassRealm, ClassGrant, ClassStale:
+	default:
+		return invalid("unknown class")
+	}
+	if !p.Realm.Valid() || p.Tree != TreeOf(p.Realm) || p.Epoch < FirstEpoch {
+		return invalid("realm, tree or epoch")
+	}
+	hasGrantee := p.Grantee != "" || p.GranteeEpoch != 0
+	if hasGrantee && (!p.Grantee.Valid() || p.Grantee == p.Realm || p.GranteeEpoch < FirstEpoch) {
+		return invalid("grantee")
+	}
+	switch p.Class {
+	case ClassRealm:
+		if hasGrantee || p.Tier != TierFullControl {
+			return invalid("realm account")
+		}
+	case ClassGrant:
+		if !hasGrantee || p.Tier != TierDirectForward {
+			return invalid("grant account")
+		}
+	case ClassStale:
+		if p.Tier != "" {
+			return invalid("stale account carries a tier")
+		}
+	}
+	return nil
+}
 
 // CatchupScope returns what this principal may fetch through the catchup
 // call (11 §10.6, 12 §10.2): the realm whose rotation chain is served and
@@ -70,7 +109,13 @@ func (p Principal) Validate() error { return errors.ErrUnsupported }
 // about the granting realm's roster. ok is false for ClassUser and for any
 // principal that fails Validate.
 func (p Principal) CatchupScope() (chain RealmID, from Epoch, ok bool) {
-	return "", 0, false
+	if p.Class == ClassUser || p.Validate() != nil {
+		return "", 0, false
+	}
+	if p.Grantee != "" {
+		return p.Grantee, p.GranteeEpoch, true
+	}
+	return p.Realm, p.Epoch, true
 }
 
 // Handle returns the irreversible, fixed-format account handle placed in the
@@ -86,4 +131,17 @@ func (p Principal) CatchupScope() (chain RealmID, from Epoch, ok bool) {
 // authorisation must look the handle up in the current NodePrincipals table
 // and must never parse a handle back into a Principal. User principals have
 // no handle here; they keep the existing user handle form.
-func (p Principal) Handle() (string, error) { return "", errors.ErrUnsupported }
+func (p Principal) Handle() (string, error) {
+	if p.Class == ClassUser {
+		return "", fmt.Errorf("%w: user principals have no realm handle", ErrInvalidPrincipal)
+	}
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	handle := "r:" + p.Realm.Body() + ":m:" + strconv.FormatUint(uint64(p.Epoch), 10)
+	if p.Grantee != "" {
+		handle = "r:" + p.Realm.Body() + ":f:" + strconv.FormatUint(uint64(p.Epoch), 10) +
+			":" + p.Grantee.Body() + ":" + strconv.FormatUint(uint64(p.GranteeEpoch), 10)
+	}
+	return handle, nil
+}

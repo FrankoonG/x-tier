@@ -32,10 +32,6 @@ type TreeRealm struct {
 	Members []identity.NodeID `json:"members"`
 }
 
-// RealmOf returns the realm whose roster lists node. It reports false when the
-// node is unknown or, fail-closed, listed in more than one realm.
-func (t TreeSnapshot) RealmOf(node identity.NodeID) (RealmID, bool) { return "", false }
-
 // Decision is the evaluator's verdict for one (self, target) pair: the tier,
 // whether both sides share a realm, the first-hop realm for via_forward, and
 // the reason chain the panel shows (16 §1.4).
@@ -147,5 +143,87 @@ type Reason struct {
 // duplicate realm or node, unknown self or target fails closed to
 // TierInvisible with ReasonInvalidTree or ReasonNotInView.
 func Evaluate(self, target RealmID, tree TreeSnapshot) Decision {
+	index, err := tree.index()
+	if err != nil {
+		return invalidDecision()
+	}
+	return index.evaluate(self, target)
+}
+
+// Evaluator answers Evaluate for many pairs of one snapshot, validating the
+// snapshot once. It is the same rule, not a second one: Evaluate delegates to
+// it. An Evaluator built from an invalid snapshot fails closed on every call.
+type Evaluator struct {
+	index *treeIndex
+}
+
+// NewEvaluator validates tree once. The snapshot must not be modified while
+// the Evaluator is in use. A malformed snapshot yields ErrInvalidTree and an
+// Evaluator that answers every pair with the invalid-tree decision.
+func NewEvaluator(tree TreeSnapshot) (*Evaluator, error) {
+	index, err := tree.index()
+	return &Evaluator{index: index}, err
+}
+
+// Evaluate is Evaluate(self, target, tree) for the snapshot e was built from.
+func (e *Evaluator) Evaluate(self, target RealmID) Decision {
+	if e == nil || e.index == nil {
+		return invalidDecision()
+	}
+	return e.index.evaluate(self, target)
+}
+
+func (index *treeIndex) evaluate(self, target RealmID) Decision {
+	if _, known := index.realms[self]; !known {
+		return invalidDecision()
+	}
+	if _, known := index.realms[target]; !known {
+		return Decision{Tier: TierInvisible, Reasons: []Reason{{Code: ReasonNotInView, Realm: target}}}
+	}
+	// Rule 1: same realm.
+	if self == target {
+		return Decision{Tier: TierFullControl, SameRealm: true, Reasons: []Reason{{Code: ReasonSameRealm, Realm: target}}}
+	}
+	// Rules 3 and 4: target is an ancestor of self.
+	if between, ancestor := index.between(self, target); ancestor {
+		var marks []RealmID
+		for _, realm := range between {
+			if index.marked(realm) {
+				marks = append(marks, realm)
+			}
+		}
+		if len(marks) == 0 {
+			return Decision{Tier: TierDirectForward, Reasons: []Reason{{Code: ReasonRecognisingAncestor, Realm: target}}}
+		}
+		reasons := make([]Reason, 0, len(marks))
+		for _, mark := range marks {
+			reasons = append(reasons, Reason{Code: ReasonLastLayerBetween, Realm: mark})
+		}
+		return Decision{Tier: TierViaForward, FirstHopRealm: marks[0], Reasons: reasons}
+	}
+	// Rule 2, and rule 5 for a descendant behind a last layer.
+	var reasons []Reason
+	if between, descendant := index.between(target, self); descendant {
+		cut := RealmID("")
+		for _, realm := range between {
+			if index.marked(realm) {
+				cut = realm // walking upwards, so the last hit is nearest self
+			}
+		}
+		if cut == "" {
+			return Decision{Tier: TierFullControl, Reasons: []Reason{{Code: ReasonRecognisedDescendant, Realm: target}}}
+		}
+		reasons = append(reasons, Reason{Code: ReasonUnrecognisedDescendant, Realm: cut})
+	} else {
+		reasons = append(reasons, Reason{Code: ReasonNoLineage, Realm: target})
+	}
+	// Rule 5: no rights; listed only when the view formula reaches target.
+	if index.visible(self, target) {
+		return Decision{Tier: TierVisible, Reasons: reasons}
+	}
+	return Decision{Tier: TierInvisible, Reasons: append(reasons, Reason{Code: ReasonNotInView, Realm: target})}
+}
+
+func invalidDecision() Decision {
 	return Decision{Tier: TierInvisible, Reasons: []Reason{{Code: ReasonInvalidTree}}}
 }
