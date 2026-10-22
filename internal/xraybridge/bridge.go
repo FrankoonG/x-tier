@@ -58,8 +58,7 @@ var (
 type RouteKind uint8
 
 const (
-	RouteCarrier RouteKind = iota + 1
-	RouteUserEgress
+	RouteUserEgress RouteKind = iota + 1
 	RouteNativeDirect
 	RouteNativePeer
 	// RouteNode marks a node or both inbound (12 §10.1). The authenticated
@@ -226,7 +225,6 @@ func New(config Config) (*Handler, error) {
 	}
 
 	routes := make(map[string]RouteKind, len(config.Routes))
-	needsCarrier := false
 	needsUserEgress := false
 	needsNode := false
 	for tag, kind := range config.Routes {
@@ -234,8 +232,6 @@ func New(config Config) (*Handler, error) {
 			return nil, errors.New("xraybridge: inbound route tag is required")
 		}
 		switch kind {
-		case RouteCarrier:
-			needsCarrier = true
 		case RouteUserEgress:
 			needsUserEgress = true
 		case RouteNode:
@@ -244,9 +240,6 @@ func New(config Config) (*Handler, error) {
 			return nil, fmt.Errorf("%w for inbound %q: %d", ErrInvalidRouteKind, tag, kind)
 		}
 		routes[tag] = kind
-	}
-	if needsCarrier && config.Carrier == nil {
-		return nil, errors.New("xraybridge: carrier callback is required")
 	}
 	if needsUserEgress && config.UserEgress == nil {
 		return nil, errors.New("xraybridge: user egress callback is required")
@@ -409,10 +402,6 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 		err = h.dispatchPackets(dispatchCtx, dispatch, link, request)
 	} else {
 		switch route {
-		case RouteCarrier:
-			err = h.carrier.Handoff(dispatchCtx, CarrierRequest{
-				InboundTag: request.InboundTag, AuthenticatedUser: request.Username, Source: source,
-			}, linkConn)
 		case RouteNode:
 			if service == ServiceCarrier {
 				err = h.carrier.Handoff(dispatchCtx, CarrierRequest{
@@ -543,7 +532,7 @@ func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserReques
 	// principal on a both inbound keeps the packet egress, a node
 	// principal is TCP-only (12 §10.3).
 	if target.Network == xnet.Network_UDP && route != RouteNode {
-		if route == RouteCarrier || h.packetEgress == nil {
+		if h.packetEgress == nil {
 			return 0, UserRequest{}, netip.Addr{}, ErrUnsupportedUDP
 		}
 	}

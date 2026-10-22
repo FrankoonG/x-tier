@@ -64,19 +64,10 @@ func (t *errorTracker) snapshot() []error {
 }
 
 func TestHandlerContract(t *testing.T) {
-	handler, err := New(Config{
-		Tag: "xtier-bridge",
-		Routes: map[string]RouteKind{
-			"carrier-in": RouteCarrier,
-			"user-in":    RouteUserEgress,
-		},
-		Carrier: carrierFunc(func(context.Context, CarrierRequest, net.Conn) error { return nil }),
-		UserEgress: userEgressFunc(func(context.Context, UserRequest) (net.Conn, error) {
-			left, right := net.Pipe()
-			_ = right.Close()
-			return left, nil
-		}),
-	})
+	config := carrierConfig(carrierFunc(func(context.Context, CarrierRequest, net.Conn) error { return nil }))
+	config.Tag = "xtier-bridge"
+	config.Routes["user-in"] = RouteUserEgress
+	handler, err := New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,11 +100,14 @@ func TestHandlerContract(t *testing.T) {
 func TestCarrierHandoffWrapsLinkBidirectionally(t *testing.T) {
 	callbackDone := make(chan struct{})
 	handler := mustStartHandler(t, Config{
-		Tag:    "bridge",
-		Routes: map[string]RouteKind{"carrier-in": RouteCarrier},
+		Tag:              "bridge",
+		Routes:           map[string]RouteKind{"carrier-in": RouteNode},
+		ResolvePrincipal: testPrincipals,
+		Realm:            refuseRealm,
+		UserEgress:       refuseUserEgress,
 		Carrier: carrierFunc(func(_ context.Context, request CarrierRequest, conn net.Conn) error {
 			defer close(callbackDone)
-			if request.InboundTag != "carrier-in" || request.AuthenticatedUser != "node-a" {
+			if request.InboundTag != "carrier-in" || request.AuthenticatedUser != nodeHandle {
 				t.Fatalf("carrier request = %+v", request)
 			}
 			payload := make([]byte, len("from-xray"))
@@ -130,7 +124,7 @@ func TestCarrierHandoffWrapsLinkBidirectionally(t *testing.T) {
 
 	link, client := newLinkPair()
 	tracker := new(errorTracker)
-	ctx := requestContext(context.Background(), "carrier-in", "node-a", tcpTarget("carrier.internal", 443), tracker)
+	ctx := requestContext(context.Background(), "carrier-in", nodeHandle, carrierDestination(), tracker)
 	dispatchDone := make(chan struct{})
 	go func() {
 		handler.Dispatch(ctx, link)
@@ -286,21 +280,16 @@ func TestDirectionalLinkConnReportsUnsupportedHalfCloseFallback(t *testing.T) {
 
 func TestDispatchRejectsInvalidRequestsFailClosed(t *testing.T) {
 	var callbacks atomic.Int64
-	handler := mustStartHandler(t, Config{
-		Tag: "bridge",
-		Routes: map[string]RouteKind{
-			"carrier-in": RouteCarrier,
-			"user-in":    RouteUserEgress,
-		},
-		Carrier: carrierFunc(func(context.Context, CarrierRequest, net.Conn) error {
-			callbacks.Add(1)
-			return nil
-		}),
-		UserEgress: userEgressFunc(func(context.Context, UserRequest) (net.Conn, error) {
-			callbacks.Add(1)
-			return nil, nil
-		}),
+	config := carrierConfig(carrierFunc(func(context.Context, CarrierRequest, net.Conn) error {
+		callbacks.Add(1)
+		return nil
+	}))
+	config.Routes["user-in"] = RouteUserEgress
+	config.UserEgress = userEgressFunc(func(context.Context, UserRequest) (net.Conn, error) {
+		callbacks.Add(1)
+		return nil, nil
 	})
+	handler := mustStartHandler(t, config)
 
 	tests := []struct {
 		name string
@@ -370,37 +359,29 @@ func TestDispatchRejectsInvalidRequestsFailClosed(t *testing.T) {
 }
 
 func TestDispatchRejectsInvalidLink(t *testing.T) {
-	handler := mustStartHandler(t, Config{
-		Tag:    "bridge",
-		Routes: map[string]RouteKind{"carrier-in": RouteCarrier},
-		Carrier: carrierFunc(func(context.Context, CarrierRequest, net.Conn) error {
-			t.Fatal("carrier callback invoked for invalid link")
-			return nil
-		}),
-	})
+	handler := mustStartHandler(t, carrierConfig(carrierFunc(func(context.Context, CarrierRequest, net.Conn) error {
+		t.Fatal("carrier callback invoked for invalid link")
+		return nil
+	})))
 	tracker := new(errorTracker)
-	ctx := requestContext(context.Background(), "carrier-in", "node", tcpTarget("example.test", 80), tracker)
+	ctx := requestContext(context.Background(), "carrier-in", nodeHandle, carrierDestination(), tracker)
 	handler.Dispatch(ctx, nil)
 	assertTrackedError(t, tracker, ErrInvalidLink)
 }
 
 func TestContextCancellationTerminatesActiveCarrier(t *testing.T) {
 	started := make(chan struct{})
-	handler := mustStartHandler(t, Config{
-		Tag:    "bridge",
-		Routes: map[string]RouteKind{"carrier-in": RouteCarrier},
-		Carrier: carrierFunc(func(_ context.Context, _ CarrierRequest, conn net.Conn) error {
-			close(started)
-			buffer := make([]byte, 1)
-			_, err := conn.Read(buffer)
-			return err
-		}),
-	})
+	handler := mustStartHandler(t, carrierConfig(carrierFunc(func(_ context.Context, _ CarrierRequest, conn net.Conn) error {
+		close(started)
+		buffer := make([]byte, 1)
+		_, err := conn.Read(buffer)
+		return err
+	})))
 
 	parent, cancel := context.WithCancel(context.Background())
 	link, client := newLinkPair()
 	tracker := new(errorTracker)
-	ctx := requestContext(parent, "carrier-in", "node", tcpTarget("example.test", 80), tracker)
+	ctx := requestContext(parent, "carrier-in", nodeHandle, carrierDestination(), tracker)
 	dispatchDone := make(chan struct{})
 	go func() {
 		handler.Dispatch(ctx, link)
@@ -421,26 +402,22 @@ func TestCloseIsConcurrentWaitsForCallbacksAndBlocksDispatch(t *testing.T) {
 	unblocked := make(chan struct{}, activeCount)
 	releaseCallbacks := make(chan struct{})
 	var callbackCount atomic.Int64
-	handler := mustStartHandler(t, Config{
-		Tag:    "bridge",
-		Routes: map[string]RouteKind{"carrier-in": RouteCarrier},
-		Carrier: carrierFunc(func(_ context.Context, _ CarrierRequest, conn net.Conn) error {
-			callbackCount.Add(1)
-			started <- struct{}{}
-			buffer := make([]byte, 1)
-			_, err := conn.Read(buffer)
-			unblocked <- struct{}{}
-			<-releaseCallbacks
-			return err
-		}),
-	})
+	handler := mustStartHandler(t, carrierConfig(carrierFunc(func(_ context.Context, _ CarrierRequest, conn net.Conn) error {
+		callbackCount.Add(1)
+		started <- struct{}{}
+		buffer := make([]byte, 1)
+		_, err := conn.Read(buffer)
+		unblocked <- struct{}{}
+		<-releaseCallbacks
+		return err
+	})))
 
 	dispatchDone := make(chan struct{}, activeCount)
 	clients := make([]net.Conn, 0, activeCount)
 	for index := 0; index < activeCount; index++ {
 		link, client := newLinkPair()
 		clients = append(clients, client)
-		ctx := requestContext(context.Background(), "carrier-in", "node", tcpTarget("example.test", 80), new(errorTracker))
+		ctx := requestContext(context.Background(), "carrier-in", nodeHandle, carrierDestination(), new(errorTracker))
 		go func() {
 			handler.Dispatch(ctx, link)
 			dispatchDone <- struct{}{}
@@ -488,7 +465,7 @@ func TestCloseIsConcurrentWaitsForCallbacksAndBlocksDispatch(t *testing.T) {
 
 	link, client := newLinkPair()
 	tracker := new(errorTracker)
-	ctx := requestContext(context.Background(), "carrier-in", "node", tcpTarget("example.test", 80), tracker)
+	ctx := requestContext(context.Background(), "carrier-in", nodeHandle, carrierDestination(), tracker)
 	handler.Dispatch(ctx, link)
 	assertTrackedError(t, tracker, ErrClosed)
 	assertConnectionClosed(t, client)
@@ -530,24 +507,44 @@ func TestCloseWinsDialReturnRaceAndClosesLateConnection(t *testing.T) {
 }
 
 func TestDispatchBeforeStartFailsClosed(t *testing.T) {
-	handler, err := New(Config{
-		Tag:    "bridge",
-		Routes: map[string]RouteKind{"carrier-in": RouteCarrier},
-		Carrier: carrierFunc(func(context.Context, CarrierRequest, net.Conn) error {
-			t.Fatal("callback invoked before Start")
-			return nil
-		}),
-	})
+	handler, err := New(carrierConfig(carrierFunc(func(context.Context, CarrierRequest, net.Conn) error {
+		t.Fatal("callback invoked before Start")
+		return nil
+	})))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = handler.Close() })
 	link, client := newLinkPair()
 	tracker := new(errorTracker)
-	ctx := requestContext(context.Background(), "carrier-in", "node", tcpTarget("example.test", 80), tracker)
+	ctx := requestContext(context.Background(), "carrier-in", nodeHandle, carrierDestination(), tracker)
 	handler.Dispatch(ctx, link)
 	assertTrackedError(t, tracker, ErrNotRunning)
 	assertConnectionClosed(t, client)
+}
+
+// carrierConfig is a node route whose node principal reaches carrier.
+func carrierConfig(carrier Carrier) Config {
+	return Config{
+		Tag:              "bridge",
+		Routes:           map[string]RouteKind{"carrier-in": RouteNode},
+		ResolvePrincipal: testPrincipals,
+		Carrier:          carrier,
+		Realm:            refuseRealm,
+		UserEgress:       refuseUserEgress,
+	}
+}
+
+var refuseRealm = realmFunc(func(context.Context, RealmRequest, net.Conn) error {
+	return errors.New("unexpected realm service")
+})
+
+var refuseUserEgress = userEgressFunc(func(context.Context, UserRequest) (net.Conn, error) {
+	return nil, errors.New("unexpected user egress")
+})
+
+func carrierDestination() xnet.Destination {
+	return tcpTarget("carrier.xtier.invalid", ReservedTargetPort)
 }
 
 func mustStartHandler(t *testing.T, config Config) *Handler {
