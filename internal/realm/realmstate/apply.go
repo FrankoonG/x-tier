@@ -207,6 +207,15 @@ func (s *Store) settleLocked(value *entry, from realm.Epoch, view View, catchup 
 		if !decided.needResolve {
 			break
 		}
+		if catchup {
+			// Members online during the fork resolve it inside the window,
+			// and their resolve is in the chain. A fork no member resolved
+			// may have been injected after the window by a removed node, which
+			// members rejected; resolving it here would split this node off.
+			// Stay behind and try other sources instead.
+			value.event(Event{At: now, Kind: EventSecurity, Code: "catchup_unresolved", FromEpoch: from, ToEpoch: from + 1})
+			break
+		}
 		resolve, err := s.writeRecordLocked(value, from, CauseResolve, decided.removed, decided.cut, nil, current.Records[0].Header.Prev, view)
 		if err != nil {
 			// Not eligible to resolve (or no key): wait for another holder.
@@ -372,6 +381,7 @@ func (s *Store) Catchup(id realm.RealmID, sources map[identity.NodeID][]Rotation
 		return Applied{Realm: id, Epoch: value.Epoch, Status: value.Status}, ErrCatchupSources
 	}
 	result := Applied{Realm: id}
+	saved := cloneEntry(value)
 	for value.holdsKeys() {
 		from := value.Epoch
 		var batch []RotationRecord
@@ -405,6 +415,15 @@ func (s *Store) Catchup(id realm.RealmID, sources map[identity.NodeID][]Rotation
 			break
 		}
 	}
+	if stalled := value.level(value.Epoch); value.active() && stalled != nil && stalled.Chosen == "" {
+		// Nothing here settled: forget what this attempt added, so records
+		// from one bad source do not stick to the next attempt.
+		value.Levels = slices.DeleteFunc(value.Levels, func(l level) bool { return l.From == value.Epoch })
+		if before := saved.level(value.Epoch); before != nil {
+			value.Levels = append(value.Levels, *before)
+			slices.SortFunc(value.Levels, func(a, b level) int { return cmp.Compare(a.From, b.From) })
+		}
+	}
 	if value.active() {
 		gap := false
 		for _, record := range pool {
@@ -412,9 +431,14 @@ func (s *Store) Catchup(id realm.RealmID, sources map[identity.NodeID][]Rotation
 				gap = true
 			}
 		}
-		if !gap && value.Status == StatusBehind {
+		switch {
+		case !gap && value.Status == StatusBehind:
 			value.Status = StatusCurrent
 			value.event(Event{At: s.now(), Kind: EventCaughtUp, ToEpoch: value.Epoch})
+		case gap && value.Status == StatusCurrent:
+			// The chain goes further than this node could follow.
+			value.Status = StatusBehind
+			value.event(Event{At: s.now(), Kind: EventBehind, FromEpoch: value.Epoch})
 		}
 	}
 	if err := s.commitLocked(true, true, false); err != nil {

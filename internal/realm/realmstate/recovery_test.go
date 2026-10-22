@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/statestore"
@@ -201,4 +202,39 @@ func TestCorruptLedgerRefusesToOpen(t *testing.T) {
 	if _, err := open(c2.node("a").state, other.identity, newFakeBackend(other.public), other.clock.Now); !errors.Is(err, ErrCorruptState) {
 		t.Fatalf("foreign ledger = %v", err)
 	}
+}
+
+// A kicked node can inject a fork after the window: members reject it as
+// late, but a node catching up ignores the window. It must not resolve such
+// a fork itself (that would split it from the members); it stays behind
+// until a chain without the injected record arrives.
+func TestCatchupNeverResolvesAForkTheMembersRejected(t *testing.T) {
+	c := newCluster(t, "a", "b", "c", "d")
+	id := c.create("a", "b", "c", "d")
+	kick, _ := c.node("a").store.Kick(id, []identity.NodeID{c.node("b").id()}, View{})
+	c.deliver([]RotationRecord{kick}, "c")
+	c.clock.advance(ForkWindow + time.Minute)
+	forged, err := c.node("b").store.Kick(id, []identity.NodeID{c.node("a").id()}, View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.node("c").store.ApplyRotation(forged, View{}); !errors.Is(err, ErrLateFork) {
+		t.Fatalf("member accepted a late fork: %v", err)
+	}
+	d := c.node("d").store
+	applied, err := d.Catchup(id, map[identity.NodeID][]RotationRecord{
+		c.node("b").id(): {forged},
+		c.node("c").id(): c.node("c").store.Chain(id, 1),
+	}, View{})
+	if err != nil || len(applied.Publish) != 0 || applied.Status != StatusBehind || applied.Epoch != 1 {
+		t.Fatalf("catch-up with an injected fork = %+v, %v", applied, err)
+	}
+	applied, err = d.Catchup(id, map[identity.NodeID][]RotationRecord{
+		c.node("a").id(): c.node("a").store.Chain(id, 1),
+		c.node("c").id(): c.node("c").store.Chain(id, 1),
+	}, View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.expectAgreement(id, 2, []string{"a", "c", "d"}, "a", "c", "d")
 }
