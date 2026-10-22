@@ -28,17 +28,15 @@ const DirectRouteAssurance = "xray_bearer"
 // this legacy bearer transport. Networks select user TCP/UDP sessions; both use
 // the same ordered TCP carrier, including SourceIP's physical socket binding.
 type DirectRouteBinding struct {
-	ID                 string   `json:"id"`
-	Revision           int64    `json:"revision"`
-	DescriptorDigest   string   `json:"descriptor_digest"`
-	TerminalNodeID     string   `json:"terminal_node_id"`
-	Locator            string   `json:"locator"`
-	SourceIP           string   `json:"source_ip,omitempty"`
-	Networks           []string `json:"networks"`
-	OutboundTag        string   `json:"outbound_tag"`
-	Assurance          string   `json:"assurance"`
-	NodeSecurityID     string   `json:"node_security_id,omitempty"`
-	NodeSecurityDigest string   `json:"node_security_digest,omitempty"`
+	ID               string   `json:"id"`
+	Revision         int64    `json:"revision"`
+	DescriptorDigest string   `json:"descriptor_digest"`
+	TerminalNodeID   string   `json:"terminal_node_id"`
+	Locator          string   `json:"locator"`
+	SourceIP         string   `json:"source_ip,omitempty"`
+	Networks         []string `json:"networks"`
+	OutboundTag      string   `json:"outbound_tag"`
+	Assurance        string   `json:"assurance"`
 	// SecurityDigest is an internal lifetime comparison, never a public proof.
 	// Locator/source/config revision do not change authorization of old pins.
 	SecurityDigest string      `json:"-"`
@@ -110,9 +108,6 @@ func compileDirectRoute(cfg configstore.Config, id string, certificates Certific
 	binding := DirectRouteBinding{ID: intent.ID, Revision: cfg.Revision, TerminalNodeID: intent.TerminalNodeID, Locator: intent.Locator, SourceIP: intent.SourceIP, Networks: append([]string(nil), intent.Networks...), OutboundTag: outbound.Tag, Assurance: DirectRouteAssurance}
 	binding.SecurityDigest, err = directRouteSecurityDigest(outbound, intent.TerminalNodeID)
 	if err != nil {
-		return nil, DirectRouteBinding{}, err
-	}
-	if err := bindRouteNodeSecurity(cfg, peer, &binding); err != nil {
 		return nil, DirectRouteBinding{}, err
 	}
 	// Include the carrier's canonical configuration digest so a profile/TLS or

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"maps"
 	"slices"
 
@@ -22,7 +21,7 @@ func compileRouteIntent(cfg configstore.Config, id string, certificates Certific
 		out, binding, err := compileDirectRoute(cfg, id, certificates)
 		return []*core.OutboundHandlerConfig{out}, binding, err
 	}
-	compiled := DirectRouteBinding{ID: id, Revision: cfg.Revision, TerminalNodeID: intent.TerminalNodeID, Networks: slices.Clone(intent.Networks), Assurance: "node_session_required", Strategy: string(intent.Strategy), PeakTargets: slices.Clone(intent.PeakTargets)}
+	compiled := DirectRouteBinding{ID: id, Revision: cfg.Revision, TerminalNodeID: intent.TerminalNodeID, Networks: slices.Clone(intent.Networks), Assurance: DirectRouteAssurance, Strategy: string(intent.Strategy), PeakTargets: slices.Clone(intent.PeakTargets)}
 	outputs := []*core.OutboundHandlerConfig{}
 	security := []string{}
 	for _, path := range intent.Paths {
@@ -35,9 +34,6 @@ func compileRouteIntent(cfg configstore.Config, id string, certificates Certific
 		out, binding, err := compileDirectRoute(synthetic, laneID, certificates)
 		if err != nil {
 			return nil, DirectRouteBinding{}, err
-		}
-		if binding.NodeSecurityID == "" {
-			return nil, DirectRouteBinding{}, errors.New("xrayconfig: route path requires node security")
 		}
 		path.Hops = slices.Clone(path.Hops)
 		lane := RouteLane{ID: path.ID, OutboundTag: out.Tag, EntryNodeID: first.NodeID, Path: path}

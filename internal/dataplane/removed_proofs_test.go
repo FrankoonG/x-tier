@@ -4,18 +4,19 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"strings"
 	"testing"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
-// A book-scoped egress grant was honoured only for a NodeSession-proven
-// book. That proof is removed, so the grant must authorize nothing: a carrier
-// the Xray bearer authenticated may not use it, and no DNS lookup happens.
-func TestBookScopedEgressGrantAuthorizesNothingWithoutTheRemovedProof(t *testing.T) {
-	cfg := terminalConfig(reserveAddress(t))
+// Per-source egress grants are removed and no node carrier is authenticated
+// before realm principals exist, so egress requested over an inbound carrier
+// is denied before any DNS lookup.
+func TestRemoteEgressIsDeniedWithoutNodePrincipals(t *testing.T) {
+	cfg := configstore.DefaultConfig()
+	cfg.Revision = 1
 	plane, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -26,33 +27,27 @@ func TestBookScopedEgressGrantAuthorizesNothingWithoutTheRemovedProof(t *testing
 		lookups++
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
 	}
-	request := validEgressRequest(t, cfg, "origin.example", 443)
-	if _, allowed := plane.egressPolicyFor(plane.activeEgressAuthorization(), request.Claim.Origin); !allowed {
-		t.Fatal("control: the unscoped grant does not authorize the bearer carrier")
+	request := rendradapter.EgressRequest{
+		Claim: rendradapter.FlowClaim{
+			Origin: rendradapter.OriginClaim{
+				Assurance:         rendradapter.OriginAssuranceXrayBearer,
+				ClaimedPeerNodeID: "node-0000000000000000000000000000000a",
+				InboundTag:        xrayconfig.NodeVLESSTag,
+				PrincipalHandle:   "xp.000000000000000000000000",
+			},
+			FlowID:         [16]byte{1},
+			PeerInstanceID: rendradapter.PeerInstanceID{1},
+		},
+		Destination: rendradapter.Destination{Host: "origin.example", Port: 443},
 	}
-
-	// The same grant scoped to a book, published as the active snapshot.
-	scoped := cfg
-	scoped.NodeEgressGrants = map[string]configstore.NodeEgressGrant{}
-	for key, grant := range cfg.NodeEgressGrants {
-		grant.BookID = strings.Repeat("a", 64)
-		scoped.NodeEgressGrants[key] = grant
-	}
-	authorization, err := compileEgressAuthorization(scoped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes := *plane.routes.Load()
-	routes.egressAuthorization = authorization
-	plane.routes.Store(&routes)
 	if _, allowed := plane.egressPolicyFor(plane.activeEgressAuthorization(), request.Claim.Origin); allowed {
-		t.Fatal("a book-scoped grant authorized a bearer carrier")
+		t.Fatal("remote egress was authorized without a node principal")
 	}
 	if conn, err := plane.dialEgress(context.Background(), request); err == nil || conn != nil {
-		t.Fatalf("book-scoped egress = %v, %v", conn, err)
+		t.Fatalf("remote egress = %v, %v", conn, err)
 	}
 	if lookups != 0 {
-		t.Fatalf("book-scoped egress reached DNS %d times", lookups)
+		t.Fatalf("denied egress reached DNS %d times", lookups)
 	}
 }
 

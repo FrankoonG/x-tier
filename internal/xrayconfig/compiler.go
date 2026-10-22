@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/carrierauth"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/geoassets"
 	"github.com/FrankoonG/x-tier/internal/routingpolicy"
@@ -63,10 +62,10 @@ type InboundRoute struct {
 }
 
 type Compiled struct {
-	AuthDigest        string
-	AuthDeadline      time.Time
-	VPNConfig         *configstore.Config
-	NodeSecurity      *NodeSecurityPlan
+	VPNConfig *configstore.Config
+	// SourceDigest is the content digest of the compiled configuration; it
+	// pins a VPN device to the policy generation it was attached under.
+	SourceDigest      [32]byte
 	Inbounds          []*core.InboundHandlerConfig
 	Outbound          xrayrt.GenerationConfig
 	Routes            map[string]InboundRoute
@@ -93,9 +92,6 @@ func Compile(cfg configstore.Config) (Compiled, error) {
 }
 
 func CompileWithCertificates(cfg configstore.Config, certificates CertificateSource) (Compiled, error) {
-	return compileWithAuthentication(cfg, certificates, nil)
-}
-func compileWithAuthentication(cfg configstore.Config, certificates CertificateSource, credentials *carrierauth.CompilationCredentials) (Compiled, error) {
 	if err := configstore.Validate(cfg); err != nil {
 		return Compiled{}, err
 	}
@@ -103,11 +99,7 @@ func compileWithAuthentication(cfg configstore.Config, certificates CertificateS
 		return Compiled{}, err
 	}
 	original := cfg
-	working, authentication, err := prepareCarrierCompilation(cfg, credentials)
-	if err != nil {
-		return Compiled{}, err
-	}
-	cfg = working
+	var err error
 	result := Compiled{
 		Routes:            make(map[string]InboundRoute),
 		PeerTags:          make(map[string]string),
@@ -130,6 +122,10 @@ func compileWithAuthentication(cfg configstore.Config, certificates CertificateS
 		profile, ok := cfg.XrayProfiles[peer.XrayProfileID]
 		if !ok {
 			return Compiled{}, fmt.Errorf("xrayconfig: peer %q profile is missing", peer.Name)
+		}
+		if profile.VLESS != nil && profile.VLESS.CredentialMode == "pairwise" {
+			// Pairwise credentials came from the removed book layer.
+			continue
 		}
 		outbound, tag, err := compileVLESSOutbound(peer, profile, certificates)
 		if err != nil {
@@ -267,11 +263,9 @@ func compileWithAuthentication(cfg configstore.Config, certificates CertificateS
 				result.Routes[tag] = chosen
 			}
 		case "node":
-			credentials, err := authentication.inboundCredentials(inbound)
-			if err != nil {
-				return Compiled{}, err
-			}
-			compiled, carrierPeers, err := compileVLESSInbound(inbound, credentials, certificates)
+			// Node accounts are derived from realm keys (M2). Until then a
+			// node inbound carries no account and no listener is opened.
+			compiled, carrierPeers, err := compileVLESSInbound(inbound, nil, certificates)
 			if err != nil {
 				return Compiled{}, err
 			}
@@ -287,7 +281,6 @@ func compileWithAuthentication(cfg configstore.Config, certificates CertificateS
 			return Compiled{}, fmt.Errorf("xrayconfig: inbound %q has unsupported purpose %q", inbound.Kind, inbound.Purpose)
 		}
 	}
-	authentication.finalizeOutbounds(&result, outbounds)
 	generation, err := xrayrt.NewGenerationConfig(outbounds)
 	if err != nil {
 		return Compiled{}, err
@@ -306,14 +299,11 @@ func compileWithAuthentication(cfg configstore.Config, certificates CertificateS
 		return Compiled{}, errors.New("xrayconfig: invalid VPN snapshot")
 	}
 	result.VPNConfig = &detachedVPN
-	result.NodeSecurity, err = compileNodeSecurity(original, &result)
+	result.SourceDigest, err = configstore.ContentDigest(original)
 	if err != nil {
-		if result.Policy != nil {
-			_ = result.Policy.Close(context.Background())
-		}
+		_ = policy.Close(context.Background())
 		return Compiled{}, err
 	}
-	authentication.finalizePlan(result.NodeSecurity)
 	return result, nil
 }
 
@@ -400,15 +390,6 @@ func CompileProfile(profile configstore.XrayProfile) error {
 }
 
 func CompileProfileWithCertificates(profile configstore.XrayProfile, certificates CertificateSource) error {
-	if profile.Kind == "vless" && profile.VLESS != nil && profile.VLESS.CredentialMode == "pairwise" {
-		if profile.VLESS.UUID != "" {
-			return errors.New("xrayconfig: pairwise transport profile contains static credentials")
-		}
-		copy := *profile.VLESS
-		copy.CredentialMode = ""
-		copy.UUID = pairwiseCompilationPlaceholder("validation-only")
-		profile.VLESS = &copy
-	}
 	if err := ValidateProfile(profile); err != nil {
 		return err
 	}

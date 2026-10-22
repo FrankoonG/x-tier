@@ -177,7 +177,7 @@ func StartWithCertificates(ctx context.Context, cfg configstore.Config, certific
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	compiled, err := compileAuthenticated(ctx, cfg, certificates)
+	compiled, err := xrayconfig.CompileWithCertificates(cfg, certificates)
 	if err != nil {
 		return nil, fmt.Errorf("dataplane: compile revision %d: %w", cfg.Revision, err)
 	}
@@ -612,7 +612,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config) error {
 	var candidateEgressAuthorization *egressAuthorizationSnapshot
 	authorizationRevocation := false
 	if candidateRequired {
-		compiled, err = compileAuthenticated(ctx, cfg, p.certificates)
+		compiled, err = xrayconfig.CompileWithCertificates(cfg, p.certificates)
 		if err != nil {
 			return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compile: %w", err))
 		}
@@ -1253,12 +1253,6 @@ func (p *Plane) egressPolicyForNetwork(authorization *egressAuthorizationSnapsho
 		return egresspolicy.Policy{}, false
 	}
 	policy, allowed := policies[claim.ClaimedPeerNodeID]
-	key, _ := configstore.NodeEgressGrantKey(claim.ClaimedPeerNodeID, network)
-	// A book-scoped grant required a NodeSession-proven book; that proof no
-	// longer exists, so such a grant authorizes nothing (it fails closed).
-	if authorization.bookScopes[key] != "" {
-		return egresspolicy.Policy{}, false
-	}
 	return policy, allowed
 }
 
@@ -1544,7 +1538,7 @@ func (p *Plane) observeRuntime() {
 	p.status.Listeners = listenerStatuses(p.listeners, p.requiredListeners, managedTags, routes)
 	p.status.EgressAuthorizationRevision = authorizationRevision
 	p.status.EgressAuthorizationDigest = authorization.digest
-	p.status.EgressAuthorizationSources = authorization.sourceCount
+	p.status.EgressAuthorizationSources = len(authorization.policies) + len(authorization.udpPolicies)
 	if retirementErr != nil && p.status.State == "running" {
 		p.status.State = "degraded"
 		p.status.LastErrorCode = "runtime.rendr_retirement_failed"
@@ -1742,11 +1736,9 @@ func routesFrom(
 	for accountHandle, peerNodeID := range compiled.CarrierPeers {
 		routes.carrierPeers[accountHandle] = peerNodeID
 	}
-	if compiled.NodeSecurity != nil {
-		// The configuration content digest that pins a VPN device to the
-		// policy generation it was attached under.
-		routes.sourceDigest = compiled.NodeSecurity.SourceDigest
-	}
+	// The configuration content digest that pins a VPN device to the policy
+	// generation it was attached under.
+	routes.sourceDigest = compiled.SourceDigest
 	return routes
 }
 
