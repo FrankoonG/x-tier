@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, EmptyState, IconMore, IconPlus,
+  Badge, Button, ByteSize, Card, CardBody, CardHeader, Code, Drawer, EmptyState, FormActions, IconMore, IconPlus,
   IconRefresh, InlineMessage, Menu, MenuItem, MenuSeparator, Meter, PageHeader, Rate, Row, Screen, SearchInput,
   SegmentedControl, Switch, Table, Tag, Timestamp, Tooltip,
 } from '@stratum/ui';
@@ -11,12 +11,11 @@ import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
-import { UserDetail, type DetailTab } from './users/UserDetail';
+import { UserDetail, UserStatus, type DetailTab } from './users/UserDetail';
 import { useNavigate, useScreenView } from '../shell/view';
 import { ConsolePanel, PanelFacets, PanelGroup, PanelLinks } from '../shell/panelSlot';
 import { PanelStats } from '../shell/panel';
 import '../shell/detail.css';
-import { Flyout } from '../shell/Flyout';
 import { buildUserInput, isExpired, newUserDraft, quotaShare, type UserDraft } from './users/userDraft';
 import { useT, type MessageKey } from '../i18n';
 
@@ -338,7 +337,14 @@ export function Users() {
       {read.failure && <FailureNotice failure={read.failure} actions={<Button variant="default" size="sm" onClick={() => void read.reload()}>{t('users.tryAgain')}</Button>} />}
 
       {showAccounts && accounts}
-      <Flyout open={detailOpen && !!read.data} onClose={closeDetail} label={selectedUser ? selectedUser.username || selectedUser.id : t('users.add')}>
+      <Drawer open={detailOpen && !!read.data && mutation.spec === null} onOpenChange={(open) => { if (!open) closeDetail(); }} side="right" size="lg"
+        title={selectedUser ? selectedUser.username || selectedUser.id : t('users.add')}
+        description={selectedUser ? <UserStatus user={selectedUser} usage={usage.get(selectedUser.id)} runtimeAvailable={runtimeAvailable} /> : undefined}
+        footer={editing && (tab === 'settings' || selected === 'new') ? <div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
+          {formError && <InlineMessage variant="danger" role="alert">{formError}</InlineMessage>}
+          <FormActions><Button type="button" variant="subtle" onClick={selected === 'new' ? closeDetail : () => changeTab('overview')}>{t('users.cancel')}</Button>
+          <Button type="submit" form="user-detail-editor" variant="primary" disabled={!editorCurrent}>{t('users.review')}</Button></FormActions>
+        </div> : undefined}>
         {read.data && (
             <UserDetail user={selectedUser} catalog={read.data} usage={selectedUser ? usage.get(selectedUser.id) : undefined}
               runtimeAvailable={runtimeAvailable} sessions={sessions} current={current} tab={tab} onTab={changeTab}
@@ -351,7 +357,7 @@ export function Users() {
               onKick={(session) => { if (selectedUser) reviewKick(selectedUser, session); }}
               onRemove={() => { if (selectedUser) reviewRemove(selectedUser); }} />
         )}
-      </Flyout>
+      </Drawer>
 
       {showSessions && <Card variant="outlined" padding="none">
         <CardHeader title={t('users.sessions')} headingLevel={2} padding="sm"

@@ -6,7 +6,7 @@
  * figures and actions there (<ConsolePanel>), and Settings adds its section
  * list. The panel can be collapsed; the content takes the room. */
 import { useState, type ReactNode } from 'react';
-import { Tooltip } from '@stratum/ui';
+import { Tooltip, useMediaQuery } from '@stratum/ui';
 import { PanelSlotContext } from './panelSlot';
 import './console.css';
 
@@ -70,10 +70,22 @@ export function ConsoleShell({
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; }
   });
-  const toggle = () => setCollapsed((current) => {
-    try { localStorage.setItem(COLLAPSE_KEY, current ? '0' : '1'); } catch { /* storage unavailable */ }
-    return !current;
-  });
+  // Phones: the panel is an overlay beside the rail, closed until asked for,
+  // and closes again once the operator moves to another page.
+  const narrow = useMediaQuery('(max-width: 767px)');
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const open = narrow ? overlayOpen : !collapsed;
+  const toggle = () => {
+    if (narrow) { setOverlayOpen((current) => !current); return; }
+    setCollapsed((current) => {
+      try { localStorage.setItem(COLLAPSE_KEY, current ? '0' : '1'); } catch { /* storage unavailable */ }
+      return !current;
+    });
+  };
+  const go = (target: string, targetView: string | null) => {
+    onNavigate(target, targetView);
+    if (narrow) setOverlayOpen(false);
+  };
 
   const railButton = (item: RailPage) => {
     const active = item === page;
@@ -82,7 +94,7 @@ export function ConsoleShell({
         <Tooltip placement="right" trigger={
           <button type="button" className="xtier-console__group" aria-label={item.title}
             aria-current={active ? 'true' : undefined} data-active={active || undefined}
-            onClick={() => onNavigate(item.screens[0]!, item.view ?? null)}>
+            onClick={() => go(item.screens[0]!, item.view ?? null)}>
             {item.icon}
           </button>
         }>
@@ -99,9 +111,9 @@ export function ConsoleShell({
   })).filter((section) => section.entries.length);
 
   return (
-    <div className="xtier-console" data-panel={!collapsed || undefined}>
+    <div className="xtier-console" data-panel={(open && !narrow) || undefined} data-narrow={narrow || undefined}>
       <nav className="xtier-console__rail" aria-label={railLabel}>
-        <button type="button" className="xtier-console__brand" onClick={() => onNavigate(pages[0]!.screens[0]!, null)}>{brand}</button>
+        <button type="button" className="xtier-console__brand" onClick={() => go(pages[0]!.screens[0]!, null)}>{brand}</button>
         <ul className="xtier-console__groups">{pages.filter((item) => !item.foot).map(railButton)}</ul>
         <div className="xtier-console__rail-foot">
           <ul className="xtier-console__groups">{pages.filter((item) => item.foot).map(railButton)}</ul>
@@ -109,8 +121,10 @@ export function ConsoleShell({
         </div>
       </nav>
 
-      {!collapsed && (
-        <aside className="xtier-console__panel" aria-label={page.title}>
+      {/* Always mounted, so a page's <ConsolePanel> has somewhere to render;
+        * hidden while collapsed. */}
+      {(
+        <aside className="xtier-console__panel" aria-label={page.title} data-open={open || undefined}>
           <div className="xtier-console__panel-head">
             <h2 className="xtier-console__panel-title">{page.title}</h2>
             <button type="button" className="xtier-console__collapse" aria-label={collapseLabel} onClick={toggle}>⇤</button>
@@ -130,7 +144,7 @@ export function ConsoleShell({
                       return (
                         <li key={entry.key}>
                           <button type="button" className="xtier-console__page" aria-current={active ? 'page' : undefined}
-                            data-active={active || undefined} onClick={() => onNavigate(entry.screen, entry.view)}>
+                            data-active={active || undefined} onClick={() => go(entry.screen, entry.view)}>
                             {entry.icon && <span className="xtier-console__page-icon" aria-hidden="true">{entry.icon}</span>}
                             <span className="xtier-console__page-label">{entry.label}</span>
                             {entry.tone && <span className="xtier-console__tone" data-tone={entry.tone} aria-hidden="true" />}
@@ -152,13 +166,13 @@ export function ConsoleShell({
       <div className="xtier-console__main">
         <header className="xtier-console__bar">
           <div className="xtier-console__bar-start">
-            {collapsed && <button type="button" className="xtier-console__collapse" aria-label={expandLabel} onClick={toggle}>⇥</button>}
+            {!open && <button type="button" className="xtier-console__collapse" aria-label={expandLabel} onClick={toggle}>⇥</button>}
             {barStart}
           </div>
           <div className="xtier-console__bar-end">{barEnd}</div>
         </header>
         <main className="xtier-console__content" aria-label={contentLabel}>
-          <PanelSlotContext.Provider value={collapsed ? null : slot}>{children}</PanelSlotContext.Provider>
+          <PanelSlotContext.Provider value={slot}>{children}</PanelSlotContext.Provider>
         </main>
       </div>
     </div>

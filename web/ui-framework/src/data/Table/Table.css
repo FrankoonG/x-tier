@@ -47,14 +47,28 @@
   .stratum-table[data-density='compact'] {
     --_pad-block: var(--stratum-space-1);
     --_pad-inline: var(--stratum-space-4);
+    --_edge: var(--stratum-space-8);
   }
   .stratum-table[data-density='default'] {
     --_pad-block: var(--stratum-space-3);
     --_pad-inline: var(--stratum-space-6);
+    --_edge: var(--stratum-space-10);
   }
   .stratum-table[data-density='comfortable'] {
     --_pad-block: var(--stratum-space-5);
     --_pad-inline: var(--stratum-space-6);
+    --_edge: var(--stratum-space-12);
+  }
+
+  /* The gutter between the outer columns and the table's edge is wider than
+   * the gap between two columns. With the column padding there, the first
+   * and last values ran up against the card's border and read as cut off. A
+   * selection column keeps its own zero padding: its label is the hit area. */
+  .stratum-table :is(.stratum-table__cell, .stratum-table__header-cell):first-child:not(.stratum-table__select-cell, .stratum-table__empty) {
+    padding-inline-start: var(--_edge);
+  }
+  .stratum-table :is(.stratum-table__cell, .stratum-table__header-cell):last-child:not(.stratum-table__select-cell, .stratum-table__empty) {
+    padding-inline-end: var(--_edge);
   }
 
   .stratum-table[data-layout='fixed'] {
@@ -84,7 +98,7 @@
    * it visibly hangs off the left of everything beneath it. */
   .stratum-table__caption {
     caption-side: top;
-    padding-inline: var(--_pad-inline);
+    padding-inline: var(--_edge, var(--_pad-inline));
     padding-block-end: var(--stratum-space-4);
     color: var(--stratum-text-secondary);
     background-color: var(--_body-bg);

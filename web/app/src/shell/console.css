@@ -5,14 +5,14 @@
   --_panel: 16.5rem;
 
   display: grid;
-  grid-template-columns: var(--_rail) 1fr;
+  grid-template-columns: var(--_rail) minmax(0, 1fr);
   block-size: 100dvh;
   overflow: hidden;
   background: var(--stratum-bg);
   color: var(--stratum-text);
 }
 .xtier-console[data-panel] {
-  grid-template-columns: var(--_rail) var(--_panel) 1fr;
+  grid-template-columns: var(--_rail) var(--_panel) minmax(0, 1fr);
 }
 
 /* -- Rail ----------------------------------------------------------------- */
@@ -167,7 +167,8 @@
 /* -- Main ----------------------------------------------------------------- */
 .xtier-console__main {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-inline-size: 0;
   min-block-size: 0;
 }
@@ -421,3 +422,21 @@ button.xtier-pstats__item:hover { border-color: var(--stratum-border-strong); }
 .xtier-pfacts > div { display: flex; justify-content: space-between; gap: var(--stratum-space-6); }
 .xtier-pfacts dt { color: var(--stratum-text-muted); }
 .xtier-pfacts dd { margin: 0; text-align: end; }
+
+/* -- Collapsed and phone panel ------------------------------------------- */
+.xtier-console__panel:not([data-open]) { display: none; }
+.xtier-console[data-narrow] { grid-template-columns: var(--_rail) minmax(0, 1fr); }
+.xtier-console[data-narrow] .xtier-console__panel {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: var(--_rail);
+  z-index: var(--stratum-z-drawer, 400);
+  inline-size: min(18rem, calc(100vw - var(--_rail)));
+  box-shadow: var(--stratum-shadow-xl);
+}
+.xtier-console[data-narrow] .xtier-console__bar { padding-inline: var(--stratum-space-6); }
+
+.xtier-console__bar-start strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-inline-size: 0; }
+/* Phones: the bar keeps its controls on one line and gives up the read time first. */
+.xtier-console[data-narrow] .xtier-console__bar { gap: var(--stratum-space-4); }
+.xtier-console[data-narrow] .xtier-console__bar-end { gap: var(--stratum-space-3); overflow: hidden; }

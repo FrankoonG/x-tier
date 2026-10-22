@@ -20,7 +20,6 @@
  * ======================================================================== */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  AppShell,
   Badge,
   Button,
   IconDaemon,
@@ -31,7 +30,6 @@ import {
   IconIdentity,
   IconInbound,
   IconLock,
-  IconMenu,
   IconMoon,
   IconOverview,
   IconPath,
@@ -52,7 +50,6 @@ import {
   Mark,
   Row,
   Separator,
-  Sidebar,
   StatusDot,
   Timestamp,
   Tooltip,
@@ -60,7 +57,6 @@ import {
   useMediaQuery,
   useTheme,
 } from '@stratum/ui';
-import type { SidebarSection } from '@stratum/ui';
 import { ControlProvider, useControl } from './state/store';
 import { Overview } from './screens/Overview';
 import { Peers } from './screens/Peers';
@@ -334,44 +330,9 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const { refresh, local, daemon, daemonError } = useControl();
   const { t, stateWord } = useT();
 
-  /*
-   * The sidebar has TWO modes and one button, and conflating them broke
-   * navigation outright below 768px.
-   *
-   * `AppShell` takes the sidebar out of the grid under `mobileBreakpoint`,
-   * positions it off-canvas and marks it `inert` unless `sidebarOpen` is set —
-   * while neutralising `sidebarCollapsed` entirely (`collapsed && !overlayOpen`).
-   * So a menu button wired only to `collapsed` toggles the one prop that has no
-   * effect there, and the panel has no reachable navigation at all in a window
-   * docked beside a terminal.
-   *
-   * Wide: the button collapses to icon width. Narrow: it opens the drawer.
-   * The overlay, scrim, Escape handler and focus restore are all already built.
-   */
-  const isNarrow = useMediaQuery('(max-width: 767px)');
-  const [collapsed, setCollapsed] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  // Console (rail + context panel) or the classic sidebar; kept while both are
-  // compared. Phones always get the classic drawer.
-  const [layout, setLayout] = useState<'console' | 'classic'>(() => {
-    try { return localStorage.getItem('xtier.layout') === 'classic' ? 'classic' : 'console'; } catch { return 'console'; }
-  });
   const railPages = useRailPages();
-  const switchLayout = () => setLayout((current) => {
-    const next = current === 'console' ? 'classic' : 'console';
-    try { localStorage.setItem('xtier.layout', next); } catch { /* storage unavailable */ }
-    return next;
-  });
+  const isNarrow = useMediaQuery('(max-width: 767px)');
 
-  const navToggle = isNarrow
-    ? {
-        label: drawerOpen ? t('shell.nav.close') : t('shell.nav.open'),
-        onClick: () => setDrawerOpen((o) => !o),
-      }
-    : {
-        label: collapsed ? t('shell.nav.expand') : t('shell.nav.collapse'),
-        onClick: () => setCollapsed((c) => !c),
-      };
 
   /*
    * Which way the screen should enter.
@@ -407,63 +368,9 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   // empty array — so an absent count and a zero count are different facts.
   const enabledListeners = local ? (local.inbounds ?? []).filter((i) => i.enabled).length : null;
 
-  const nav = (key: ScreenKey, count?: number | null) => ({
-    key,
-    label: SCREEN_TITLE_KEYS[key] ? t(SCREEN_TITLE_KEYS[key]!) : SCREENS[key].title,
-    icon: SCREENS[key].icon,
-    ...(count != null
-      ? {
-          badge: (
-            <Badge size="xs" variant="neutral">
-              {count}
-            </Badge>
-          ),
-        }
-      : null),
-  });
-
-  /*
-   * Grouped by the operator's task (A-014). Whether a reading needs the running
-   * daemon is shown on each screen, where it applies, rather than by the nav.
-   */
-  const sections: SidebarSection[] = [
-    { key: 'top', items: [nav('overview')] },
-    { key: 'access', title: t('nav.group.access'), items: [nav('users'), nav('inbounds', enabledListeners), nav('certificates')] },
-    { key: 'routing', title: t('nav.group.routing'), items: [nav('rules'), nav('routes'), nav('dns')] },
-    { key: 'mesh', title: t('nav.group.mesh'), items: [nav('addressBook'), nav('peers', peerCount), nav('profiles'), nav('nodeSecurity')] },
-    { key: 'network', title: t('nav.group.network'), items: [nav('vpn'), nav('forwarding'), nav('connectivity')] },
-    { key: 'system', title: t('nav.group.system'), items: [nav('identity'), nav('settings'), nav('runtime'), nav('flows'), nav('diagnostics'), nav('paths')] },
-  ];
-
-  // The overlay is always full width, so the compact brand belongs to the
-  // collapsed DESKTOP rail only.
-  const compact = collapsed && !isNarrow;
-
-  const brand: ReactNode = (
-    <Row gap="var(--stratum-space-6)" wrap={false}>
-      <Mark size={22} />
-      {!compact && (
-        <span
-          style={{
-            fontWeight: 'var(--stratum-weight-semibold)',
-            letterSpacing: '-0.01em',
-          }}
-        >
-          X-Tier
-        </span>
-      )}
-    </Row>
-  );
 
 
-  const layoutToggle = (
-    <Tooltip placement="right" trigger={
-      <Button size="sm" variant="ghost" iconOnly icon={<IconMenu />}
-        aria-label={layout === 'console' ? t('shell.layout.toClassic') : t('shell.layout.toConsole')} onClick={switchLayout} />
-    }>
-      {layout === 'console' ? t('shell.layout.toClassic') : t('shell.layout.toConsole')}
-    </Tooltip>
-  );
+
   // A view narrows a screen to one area; keyed on the screen only, so moving
   // between views of one screen keeps its state and reads.
   const screenBody = (
@@ -476,8 +383,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
     </div>
   );
 
-  if (layout === 'console' && !isNarrow) {
-    return (
+  return (
       <ConsoleShell
         brand={<Mark size={22} />}
         pages={railPages}
@@ -488,7 +394,6 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
         contentLabel="Panel content"
         railFooter={
           <>
-            {layoutToggle}
             <StatusDot
               status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
               label={t('shell.daemonLabel', { state: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread') })}
@@ -501,7 +406,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
         barStart={<strong style={{ fontSize: 'var(--stratum-text-sm)' }}>{local?.display_name || t('shell.thisNode')}</strong>}
         barEnd={
           <>
-            <ControlIndicator />
+            <ControlIndicator compact={isNarrow} />
             <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
             <LanguageSwitcher compact />
             <ThemeControl />
@@ -511,104 +416,6 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
       >
         {screenBody}
       </ConsoleShell>
-    );
-  }
-
-  return (
-    <AppShell
-      contentLabel="Panel content"
-      sidebarCollapsed={collapsed}
-      sidebarOpen={drawerOpen}
-      onSidebarOpenChange={setDrawerOpen}
-      sidebar={
-        <Sidebar
-          label="Panel sections"
-          activeKey={screen}
-          collapsed={compact}
-          onSelect={(k) => {
-            navigate(k as ScreenKey);
-            // The drawer is modal on narrow screens; leaving it open after a
-            // selection hides the screen it just revealed.
-            setDrawerOpen(false);
-          }}
-          sections={sections}
-          header={brand}
-          footer={
-            compact ? (
-              /* The same three-way model the topbar indicator uses, not
-                * `daemon ? ok : unknown`. That collapsed two independent axes:
-                * a daemon that ANSWERED "stopped" got the green dot, because
-                * having a reply was being read as being healthy. Reachability
-                * and run state are separate readings and the compact footer
-                * does not get to merge them just because it is small.
-                *
-                * The label is the accessible name here — `labelVisible` is off,
-                * so the dot is `role="img"` and this string is the only thing
-                * a screen reader gets. "daemon" alone named the subject and
-                * withheld the reading. */
-              <StatusDot
-                status={daemonError ? 'unknown' : daemon?.state === 'running' ? 'ok' : 'inactive'}
-                label={t('shell.daemonLabel', { state: daemonError ? t('shell.notObserved') : daemon ? stateWord(daemon.state) : t('shell.unread') })}
-                size="sm"
-              />
-            ) : (
-              <span
-                style={{ fontSize: 'var(--stratum-text-2xs)', color: 'var(--stratum-text-subtle)' }}
-              >
-                {daemon ? t('shell.apiVersion', { version: daemon.api_version }) : t('shell.apiVersionUnread')}
-              </span>
-            )
-          }
-        />
-      }
-      topbar={
-        <Topbar
-          start={
-            <Row gap="var(--stratum-space-6)" wrap={false}>
-              <Button
-                size="xs"
-                variant="ghost"
-                iconOnly
-                icon={<IconMenu />}
-                aria-label={navToggle.label}
-                onClick={navToggle.onClick}
-              />
-              <strong
-                style={{
-                  fontSize: 'var(--stratum-text-sm)',
-                  maxWidth: isNarrow ? '30vw' : undefined,
-                  overflow: isNarrow ? 'hidden' : undefined,
-                  textOverflow: isNarrow ? 'ellipsis' : undefined,
-                  whiteSpace: isNarrow ? 'nowrap' : undefined,
-                }}
-              >
-                {local?.display_name || t('shell.thisNode')}
-              </strong>
-            </Row>
-          }
-          end={
-            <Row gap="var(--stratum-space-6)" wrap={false}>
-              <ControlIndicator compact={isNarrow} />
-              <Separator orientation="vertical" decorative style={{ blockSize: 'var(--stratum-space-8)' }} />
-              <LanguageSwitcher compact={isNarrow} />
-              {!isNarrow && layoutToggle}
-              <ThemeControl />
-              <SignOutControl onSignOut={onSignOut} />
-            </Row>
-          }
-        />
-      }
-    >
-      {/* Keyed on the screen: React replaces the element rather than updating
-        * it, and `@starting-style` only applies to something entering. */}
-      <div
-        key={`${screen}/${sub ?? ''}`}
-        className="xtier-screen"
-        style={{ '--_dy': direction } as React.CSSProperties}
-      >
-        {(sub && SUB_RENDER[`${screen}/${sub}`]?.(route, navigate)) ?? SCREENS[screen].render()}
-      </div>
-    </AppShell>
   );
 }
 

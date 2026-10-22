@@ -1,6 +1,7 @@
-/* The docked properties panel for one user, in the manner of a console's
- * client detail: identity and state at the top, the common actions under it,
- * and tabs for the overview, live sessions, settings and the share link. */
+/* One user's properties, shown in the page's Drawer: the common actions,
+ * then tabs for the overview, live sessions, settings and the share link.
+ * The Drawer carries the name, the state badges, close, and the form's
+ * review buttons; UserStatus renders the badges for it. */
 import type { FormEvent, ReactNode } from 'react';
 import {
   Avatar, Badge, Button, ByteSize, Code, EmptyState, FormActions, IconClose, IconMore, InlineMessage, Menu, MenuItem,
@@ -66,34 +67,11 @@ export function UserDetail(props: Props) {
         </InlineMessage>
       )}
       <UserEditor existing={user} draft={props.draft} catalog={catalog} onChange={props.onDraftChange} />
-      {props.formError && <InlineMessage variant="danger" role="alert">{props.formError}</InlineMessage>}
-      <FormActions>
-        {!user && <Button type="button" variant="subtle" onClick={onClose}>{t('users.cancel')}</Button>}
-        <Button type="submit" variant="primary" disabled={!props.editorCurrent}>{t('users.review')}</Button>
-      </FormActions>
     </form>
   );
 
   return (
-    <aside className="xtier-detail" aria-label={name}>
-      <header className="xtier-detail__head">
-        <Avatar name={name} size="lg" />
-        <div className="xtier-detail__title">
-          <strong>{name}</strong>
-          {user && user.username !== user.id && <Code variant="plain">{user.id}</Code>}
-          {user && (
-            <Row gap="var(--stratum-space-3)">
-              <Badge size="xs" variant={!user.enabled ? 'neutral' : expired ? 'warning' : 'success'}>
-                {t(!user.enabled ? 'console.users.disabled' : expired ? 'console.users.expired' : 'console.users.enabled')}
-              </Badge>
-              {runtimeAvailable && usage && usage.active_sessions > 0 && (
-                <Badge size="xs" variant="accent">{t('users.detail.online', { count: usage.active_sessions })}</Badge>
-              )}
-            </Row>
-          )}
-        </div>
-        <Button size="sm" variant="ghost" iconOnly icon={<IconClose />} aria-label={t('users.detail.close')} onClick={onClose} />
-      </header>
+    <div className="xtier-detail">
 
       {user && (
         <div className="xtier-detail__actions">
@@ -203,6 +181,20 @@ export function UserDetail(props: Props) {
           </div>
         </Tabs>
       )}
-    </aside>
+    </div>
+  );
+}
+
+export function UserStatus({ user, usage, runtimeAvailable }: { user: PublicUser; usage: UserUsage | undefined; runtimeAvailable: boolean }) {
+  const { t } = useT();
+  const expired = isExpired(user);
+  return (
+    <Row gap="var(--stratum-space-3)">
+      <Badge size="xs" variant={!user.enabled ? 'neutral' : expired ? 'warning' : 'success'}>
+        {t(!user.enabled ? 'console.users.disabled' : expired ? 'console.users.expired' : 'console.users.enabled')}
+      </Badge>
+      {user.username !== user.id && <Code variant="plain">{user.id}</Code>}
+      {runtimeAvailable && usage && usage.active_sessions > 0 && <Badge size="xs" variant="accent">{t('users.detail.online', { count: usage.active_sessions })}</Badge>}
+    </Row>
   );
 }
