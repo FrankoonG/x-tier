@@ -25,7 +25,7 @@ func RecipientKEMSeed(seed NodeSeed) ([]byte, error) {
 	if seed.value == nil {
 		return nil, ErrInvalidNodeSeed
 	}
-	ikm, err := hkdf.Key(sha256.New, seed.value[:], nil, RecipientKEMDomainLabel, RecipientKEMSize)
+	ikm, err := hkdf.Key(sha256.New, seed.value.b[:], nil, RecipientKEMDomainLabel, RecipientKEMSize)
 	if err != nil {
 		return nil, fmt.Errorf("derive recipient key seed: %w", err)
 	}

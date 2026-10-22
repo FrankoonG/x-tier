@@ -15,8 +15,8 @@ func TestIdentityObjectNeverFormatsItsSigningKey(t *testing.T) {
 	for _, value := range []any{root, *root, struct{ Root *Identity }{root}} {
 		for _, format := range []string{"%v", "%+v", "%#v", "%x"} {
 			printed := fmt.Sprintf(format, value)
-			if strings.Contains(printed, "privateKey") || strings.Contains(printed, hex.EncodeToString(*root.privateKey)) ||
-				strings.Contains(printed, fmt.Sprint([]byte(*root.privateKey))) {
+			if strings.Contains(printed, "privateKey") || strings.Contains(printed, hex.EncodeToString(*root.privateKey.key)) ||
+				strings.Contains(printed, fmt.Sprint([]byte(*root.privateKey.key))) {
 				t.Fatal("formatting an identity object disclosed its signing-key fields")
 			}
 		}
@@ -34,9 +34,10 @@ func TestIdentityObjectNeverFormatsItsSigningKey(t *testing.T) {
 var redactionVerbs = []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%o", "%O", "%b", "%c", "%U", "%e", "%t"}
 
 // bypassVerbs reach the value without Format: %p is handled before any
-// method, and an unexported field is printed without consulting its methods.
-// Neither may show the bytes; neither can show the marker.
-var bypassVerbs = []string{"%p", "%v", "%+v", "%#v", "%d", "%x"}
+// method, and an unexported field is printed without consulting its methods,
+// with verbs that do not fit a pointer printing what it points to. None may
+// show the bytes; none can show the marker.
+var bypassVerbs = []string{"%p", "%v", "%+v", "%#v", "%d", "%x", "%s", "%q", "%t", "%c", "%e", "%U"}
 
 func TestSecretsRedactUnderEveryVerb(t *testing.T) {
 	// 0x5a is "Z" in ASCII, 90 in decimal, 5a in hex, 132 in octal and
@@ -49,7 +50,7 @@ func TestSecretsRedactUnderEveryVerb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	privateHex := hex.EncodeToString(*root.privateKey)
+	privateHex := hex.EncodeToString(*root.privateKey.key)
 	for name, value := range map[string]any{
 		"NodeSeed": seed, "*NodeSeed": &seed, "Identity": *root, "*Identity": root,
 		"nested": struct {

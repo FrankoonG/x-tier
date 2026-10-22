@@ -129,7 +129,7 @@ func MarshalSeedEnvelope(seed NodeSeed) ([]byte, error) {
 		Type:      SeedEnvelopeType,
 		KDF:       SeedEnvelopeKDF,
 		Algorithm: SeedEnvelopeAlgorithm,
-		Seed:      base64.RawURLEncoding.EncodeToString(seed.value[:]),
+		Seed:      base64.RawURLEncoding.EncodeToString(seed.value.b[:]),
 	}
 	data, err := json.Marshal(envelope)
 	if err != nil {
