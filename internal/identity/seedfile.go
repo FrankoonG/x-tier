@@ -115,6 +115,9 @@ func LoadSeed(path string) (NodeSeed, error) {
 // MarshalSeedEnvelope encodes a NodeSeed in the only private-storage format
 // accepted by X-Tier. The returned bytes remain secret material.
 func MarshalSeedEnvelope(seed NodeSeed) ([]byte, error) {
+	if seed.value == nil {
+		return nil, ErrInvalidNodeSeed
+	}
 	envelope := struct {
 		Version   int    `json:"version"`
 		Type      string `json:"type"`
@@ -126,7 +129,7 @@ func MarshalSeedEnvelope(seed NodeSeed) ([]byte, error) {
 		Type:      SeedEnvelopeType,
 		KDF:       SeedEnvelopeKDF,
 		Algorithm: SeedEnvelopeAlgorithm,
-		Seed:      base64.RawURLEncoding.EncodeToString(seed.value[:]),
+		Seed:      base64.RawURLEncoding.EncodeToString(seed.value.b[:]),
 	}
 	data, err := json.Marshal(envelope)
 	if err != nil {
