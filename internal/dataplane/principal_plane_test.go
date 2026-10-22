@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/xraybridge"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
+	"github.com/FrankoonG/x-tier/internal/xrayrt"
 )
 
 var testSource = netip.MustParseAddr("192.0.2.10")
@@ -24,6 +26,15 @@ var testSource = netip.MustParseAddr("192.0.2.10")
 // for a fake that accepts carriers. A replacement runtime from the factory
 // accepts carriers too.
 func startPrincipalPlane(t *testing.T, tables map[int64]map[string]realm.Principal) (*Plane, *fakeRendrRuntime, configstore.Config) {
+	t.Helper()
+	plane, runtime, cfg := startUnclosedPrincipalPlane(t, tables)
+	t.Cleanup(func() { closePlane(t, plane) })
+	return plane, runtime, cfg
+}
+
+// startUnclosedPrincipalPlane is startPrincipalPlane for a test that owns
+// the plane's shutdown.
+func startUnclosedPrincipalPlane(t *testing.T, tables map[int64]map[string]realm.Principal) (*Plane, *fakeRendrRuntime, configstore.Config) {
 	t.Helper()
 	usePrincipalTables(t, tables)
 	cfg := terminalConfig(reserveAddress(t))
@@ -39,7 +50,6 @@ func startPrincipalPlane(t *testing.T, tables map[int64]map[string]realm.Princip
 	plane.rendr = runtime
 	plane.rendrFactory = func(context.Context) (rendrRuntime, error) { return newCarrierFakeRuntime(), nil }
 	plane.lifecycleMu.Unlock()
-	t.Cleanup(func() { closePlane(t, plane) })
 	return plane, runtime, cfg
 }
 
@@ -536,5 +546,268 @@ func TestRendrSelfHealRevokesOldRuntimeCarriersAndReleasesAccounting(t *testing.
 	case <-failed.closeStarted:
 	case <-time.After(time.Second):
 		t.Fatal("old rendr runtime retirement did not start")
+	}
+}
+
+// demotingTables is one member account at revision 1, demoted to stale at
+// revision 2: applying revision 2 takes authority from it.
+func demotingTables(t *testing.T) map[int64]map[string]realm.Principal {
+	member := memberPrincipal(1)
+	return map[int64]map[string]realm.Principal{
+		1: principalTable(t, xrayconfig.NodeVLESSTag, member),
+		2: principalTable(t, xrayconfig.NodeVLESSTag, staleOf(member)),
+	}
+}
+
+func assertFailStoppedRoutes(t *testing.T, plane *Plane, code string) {
+	t.Helper()
+	routes := plane.routes.Load()
+	if routes == nil || len(routes.users) != 0 || len(routes.nodePrincipals) != 0 {
+		t.Fatalf("routes after fail-stop = %+v, want empty", routes)
+	}
+	status := plane.Status()
+	if !status.FailStopped || status.LastErrorCode != code {
+		t.Fatalf("status after fail-stop = %+v, want %s", status, code)
+	}
+	if tags := plane.xray.ManagedInboundTags(); len(tags) != 0 {
+		t.Fatalf("managed inbounds after fail-stop = %v, want none", tags)
+	}
+}
+
+func TestRendrRecoveryRevocationTimeoutFailStopsAuthorizationUpdate(t *testing.T) {
+	plane, _, cfg := startPrincipalPlane(t, demotingTables(t))
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	failed := newFakeRendrRuntime("failed")
+	failed.closeRelease = release
+	replacement := newFakeRendrRuntime("running")
+	factoryCalls := 0
+	plane.lifecycleMu.Lock()
+	plane.rendr = failed
+	plane.rendrFactory = func(context.Context) (rendrRuntime, error) {
+		factoryCalls++
+		if factoryCalls == 1 {
+			return replacement, nil
+		}
+		return newFakeRendrRuntime("running"), nil
+	}
+	plane.lifecycleMu.Unlock()
+
+	applyCtx, cancelApply := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	cfg.Revision = 2
+	err := plane.Apply(applyCtx, cfg)
+	cancelApply()
+	if !errors.Is(err, ErrRendrRevocationIncomplete) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Apply error=%v, want failed-runtime revocation timeout", err)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("rendr factory calls=%d, want recovery only", factoryCalls)
+	}
+	select {
+	case <-failed.closeStarted:
+	default:
+		t.Fatal("failed runtime revocation did not start")
+	}
+	if calls := failed.forceCallCount(); calls == 0 {
+		t.Fatal("failed runtime revocation timeout did not force close")
+	}
+	select {
+	case <-replacement.closeStarted:
+	default:
+		t.Fatal("replacement runtime was not fail-stopped")
+	}
+	assertFailStoppedRoutes(t, plane, "runtime.fail_stop_incomplete")
+}
+
+func TestRendrRecoveryFactoryFailureFailStopsAuthorizationUpdate(t *testing.T) {
+	plane, _, cfg := startPrincipalPlane(t, demotingTables(t))
+	failed := newFakeRendrRuntime("failed")
+	plane.lifecycleMu.Lock()
+	plane.rendr = failed
+	plane.rendrFactory = func(context.Context) (rendrRuntime, error) {
+		return nil, errors.New("injected recovery factory failure")
+	}
+	plane.lifecycleMu.Unlock()
+
+	err := applyRevision(plane, cfg, 2)
+	if !errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) || !strings.Contains(err.Error(), "recovery factory failure") {
+		t.Fatalf("Apply error=%v, want fail-stopped recovery factory failure", err)
+	}
+	select {
+	case <-failed.closeStarted:
+	default:
+		t.Fatal("failed runtime was not revoked after recovery factory failure")
+	}
+	assertFailStoppedRoutes(t, plane, "runtime.authorization_update_fail_stopped")
+}
+
+func TestFailStopRevokesCarriersAndSameRevisionRecovers(t *testing.T) {
+	member := memberPrincipal(1)
+	plane, runtime, cfg := startPrincipalPlane(t, map[int64]map[string]realm.Principal{
+		1: principalTable(t, xrayconfig.NodeVLESSTag, member),
+	})
+	carrier := holdCarrier(t, plane, runtime, mustHandle(t, member), testSource)
+	if err := plane.FailStop(context.Background(), "config.read_failed_fail_closed"); err != nil {
+		t.Fatal(err)
+	}
+	if code := plane.Status().LastErrorCode; code != "config.read_failed_fail_closed" {
+		t.Fatalf("fail-stop error code=%q", code)
+	}
+	if !carrier.closed(time.Second) {
+		t.Fatal("fail-stop did not revoke the active carrier")
+	}
+	plane.carrierMu.Lock()
+	active, principals := len(plane.carriers.active), len(plane.carriers.principals)
+	plane.carrierMu.Unlock()
+	if active != 0 || principals != 0 {
+		t.Fatalf("carrier accounting after fail-stop: active=%d principals=%d", active, principals)
+	}
+	if err := refusedCarrier(plane, mustHandle(t, member), testSource); !errors.Is(err, xraybridge.ErrUnknownPrincipal) {
+		t.Fatalf("new carrier after fail-stop error=%v", err)
+	}
+	if err := plane.Apply(context.Background(), cfg); err != nil {
+		t.Fatalf("same-revision recovery: %v", err)
+	}
+	status := plane.Status()
+	if status.State != "running" || status.LastError != "" || status.FailStopped {
+		t.Fatalf("recovered status=%+v", status)
+	}
+	recovered, ok := plane.currentRendr().(*fakeRendrRuntime)
+	if !ok || recovered == runtime {
+		t.Fatal("same-revision recovery reused the revoked runtime")
+	}
+	holdCarrier(t, plane, recovered, mustHandle(t, member), testSource)
+}
+
+// The recovery factory is the only remaining source of new runtimes; a
+// factory that ignores cancellation is still tracked by Close, and its late
+// runtime is retired.
+func TestPlaneCloseTracksRecoveryFactoryThatIgnoresCancellation(t *testing.T) {
+	plane, current, cfg := startPrincipalPlane(t, demotingTables(t))
+	factoryRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	unblockFactory := func() { releaseOnce.Do(func() { close(factoryRelease) }) }
+	t.Cleanup(unblockFactory)
+	late := newFakeRendrRuntime("running")
+	factoryEntered := make(chan struct{})
+	var enterOnce sync.Once
+	current.mu.Lock()
+	current.state = "failed"
+	current.mu.Unlock()
+	plane.lifecycleMu.Lock()
+	plane.rendrFactory = func(context.Context) (rendrRuntime, error) {
+		enterOnce.Do(func() { close(factoryEntered) })
+		<-factoryRelease
+		return late, nil
+	}
+	plane.lifecycleMu.Unlock()
+	applyDone := make(chan error, 1)
+	go func() { applyDone <- applyRevision(plane, cfg, 2) }()
+	select {
+	case <-factoryEntered:
+	case <-time.After(time.Second):
+		t.Fatal("recovery did not enter the blocked factory")
+	}
+
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	err := plane.CloseContext(closeCtx)
+	cancelClose()
+	if !errors.Is(err, xrayrt.ErrShutdownIncomplete) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CloseContext error=%v, want incomplete blocked factory evidence", err)
+	}
+	select {
+	case <-late.closeStarted:
+		t.Fatal("late runtime existed before the blocked factory was released")
+	default:
+	}
+	unblockFactory()
+	select {
+	case <-late.closeStarted:
+	case <-time.After(time.Second):
+		t.Fatal("late runtime was not retired after factory release")
+	}
+	select {
+	case <-applyDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Apply did not return after plane cancellation")
+	}
+	finalCtx, cancelFinal := context.WithTimeout(context.Background(), 5*time.Second)
+	err = plane.CloseContext(finalCtx)
+	cancelFinal()
+	if err != nil {
+		t.Fatalf("CloseContext after factory release: %v", err)
+	}
+}
+
+func TestPlaneForceCloseCanRetryLateRecoveryFactoryRetirement(t *testing.T) {
+	plane, current, cfg := startUnclosedPrincipalPlane(t, demotingTables(t))
+	factoryRelease := make(chan struct{})
+	lateRelease := make(chan struct{})
+	var factoryReleaseOnce, lateReleaseOnce sync.Once
+	unblockFactory := func() { factoryReleaseOnce.Do(func() { close(factoryRelease) }) }
+	unblockLate := func() { lateReleaseOnce.Do(func() { close(lateRelease) }) }
+	t.Cleanup(func() {
+		unblockFactory()
+		unblockLate()
+		_ = plane.ForceClose()
+	})
+	late := newFakeRendrRuntime("running")
+	late.closeRelease = lateRelease
+	factoryEntered := make(chan struct{})
+	var enterOnce sync.Once
+	current.mu.Lock()
+	current.state = "failed"
+	current.mu.Unlock()
+	plane.lifecycleMu.Lock()
+	plane.rendrFactory = func(context.Context) (rendrRuntime, error) {
+		enterOnce.Do(func() { close(factoryEntered) })
+		<-factoryRelease
+		return late, nil
+	}
+	plane.lifecycleMu.Unlock()
+	applyDone := make(chan error, 1)
+	go func() { applyDone <- applyRevision(plane, cfg, 2) }()
+	select {
+	case <-factoryEntered:
+	case <-time.After(time.Second):
+		t.Fatal("recovery did not enter the blocked factory")
+	}
+
+	if err := plane.ForceClose(); !errors.Is(err, xrayrt.ErrShutdownIncomplete) {
+		t.Fatalf("first ForceClose error=%v, want incomplete factory evidence", err)
+	}
+	plane.closeMu.Lock()
+	closed := plane.closed
+	plane.closeMu.Unlock()
+	if closed {
+		t.Fatal("incomplete ForceClose permanently closed the Plane")
+	}
+	unblockFactory()
+	select {
+	case <-late.closeStarted:
+	case <-time.After(time.Second):
+		t.Fatal("late factory runtime was not retired")
+	}
+	select {
+	case <-applyDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Apply did not return after plane cancellation")
+	}
+	if calls := late.forceCallCount(); calls != 0 {
+		t.Fatalf("late runtime force calls before retry=%d, want 0", calls)
+	}
+	if err := plane.ForceClose(); !errors.Is(err, xrayrt.ErrShutdownIncomplete) {
+		t.Fatalf("second ForceClose error=%v, want blocked retirement evidence", err)
+	}
+	if calls := late.forceCallCount(); calls == 0 {
+		t.Fatal("ForceClose retry did not capture late factory retirement")
+	}
+	unblockLate()
+	finalCtx, cancelFinal := context.WithTimeout(context.Background(), time.Second)
+	err := plane.CloseContext(finalCtx)
+	cancelFinal()
+	if errors.Is(err, xrayrt.ErrShutdownIncomplete) {
+		t.Fatalf("final CloseContext remained incomplete after release: %v", err)
 	}
 }
