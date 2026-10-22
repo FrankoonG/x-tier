@@ -27,6 +27,7 @@ import {
   FloatingTree,
   autoUpdate,
   flip,
+  hide,
   offset,
   safePolygon,
   shift,
@@ -49,6 +50,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { usePresence } from '../../hooks/usePresence';
+import { useCloseWhenAnchorHidden } from '../_shared/useCloseWhenAnchorHidden';
 import './Menu.css';
 
 /* ---------------------------------------------------------------------------
@@ -97,18 +99,27 @@ export interface MenuContextValue {
 }
 
 /**
- * Shared by `Menu` and `ContextMenu` so both can host the same item set.
- * The default `getItemProps` is a pass-through rather than `() => ({})` so a
- * root trigger's own props survive when there is no parent menu.
+ * The context value outside any menu. Its identity is what tells a `Menu` that
+ * it is a root rather than a submenu — see `MenuSurface`.
  */
-export const MenuContext = createContext<MenuContextValue>({
+const NO_PARENT_MENU: MenuContextValue = {
   activeIndex: null,
   setActiveIndex: () => undefined,
   getItemProps: (userProps) => (userProps ?? {}) as Record<string, unknown>,
   setHasFocusInside: () => undefined,
   isOpen: false,
   closeAll: () => undefined,
-});
+};
+
+/**
+ * Shared by `Menu` and `ContextMenu` so both can host the same item set.
+ * The default `getItemProps` is a pass-through rather than `() => ({})` so a
+ * root trigger's own props survive when there is no parent menu.
+ */
+export const MenuContext = createContext<MenuContextValue>(NO_PARENT_MENU);
+
+/** Marks every menu surface, so a press can be recognised as landing in one. */
+const MENU_SURFACE_SELECTOR = '[data-stratum="menu"]';
 
 interface MenuRadioGroupContextValue {
   value: string | undefined;
@@ -144,14 +155,6 @@ function CheckIcon() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-    </svg>
-  );
-}
-
-function DotIcon() {
-  return (
-    <svg viewBox="0 0 16 16" focusable="false" aria-hidden="true">
-      <circle cx="8" cy="8" r="3.25" fill="currentColor" />
     </svg>
   );
 }
@@ -277,7 +280,13 @@ const MenuSurface = forwardRef<HTMLDivElement, MenuProps>(function MenuSurface(
   const tree = useFloatingTree();
   const nodeId = useFloatingNodeId();
   const parentId = useFloatingParentNodeId();
-  const isNested = parentId != null;
+  // A submenu is a menu inside another MENU, not inside any floating element.
+  // Keying this on the Floating UI parent made every menu rendered inside a
+  // Dialog, Drawer, Popover or Tooltip a "submenu": its trigger was thrown away
+  // and replaced by a hover row with no label, opening to the side. The menu
+  // still joins the surrounding overlay's tree through `parentId`, which is
+  // what lets that overlay treat presses and focus inside it as its own.
+  const isNested = parent !== NO_PARENT_MENU;
 
   // Registers the submenu row in the parent's list so arrow navigation reaches
   // it. At the root there is no enclosing FloatingList and this is inert.
@@ -298,10 +307,27 @@ const MenuSurface = forwardRef<HTMLDivElement, MenuProps>(function MenuSurface(
     }
   }
 
-  const { refs, floatingStyles, context } = useFloating<HTMLElement>({
+  const { refs, floatingStyles, context, middlewareData, isPositioned } = useFloating<HTMLElement>({
     nodeId,
     open: isOpen,
-    onOpenChange: setIsOpen,
+    onOpenChange(next, event, reason) {
+      setIsOpen(next);
+      if (next || !tree) return;
+      // Escape and outside presses are resolved one layer at a time (see the
+      // note on `useDismiss` below), so a menu that closes for either reason
+      // takes the rest of its menu stack with it here — but nothing beyond
+      // the stack. Escape from a submenu closes the whole menu, because a
+      // submenu hands focus back through its parent row and closing only it
+      // would strand focus; a press on a parent menu's own row closes only the
+      // submenu, because that row is about to be activated.
+      if (reason === 'escape-key') {
+        tree.events.emit(EVENT_CLOSE_ALL);
+      } else if (reason === 'outside-press') {
+        const target = event?.target;
+        const inAMenu = target instanceof Element && target.closest(MENU_SURFACE_SELECTOR) != null;
+        if (!inAMenu) tree.events.emit(EVENT_CLOSE_ALL);
+      }
+    },
     placement: isNested ? 'right-start' : (placement ?? 'bottom-start'),
     strategy: 'fixed',
     // Position with top/left, not a transform. Floating UI's default writes
@@ -328,8 +354,12 @@ const MenuSurface = forwardRef<HTMLDivElement, MenuProps>(function MenuSurface(
           elements.floating.style.setProperty('--_available-height', `${availableHeight}px`);
         },
       }),
+      // Last, so it judges the final position. See useCloseWhenAnchorHidden.
+      hide(),
     ],
   });
+
+  useCloseWhenAnchorHidden(isOpen, isPositioned, middlewareData, () => setIsOpen(false));
 
   // `safePolygon` keeps a submenu open while the pointer travels diagonally
   // toward it — the difference between a usable nested menu and one that
@@ -347,11 +377,17 @@ const MenuSurface = forwardRef<HTMLDivElement, MenuProps>(function MenuSurface(
     enabled: !disabled,
   });
   const role = useRole(context, { role: 'menu' });
-  // `bubbles` closes the whole stack on Escape and on outside press. Closing
-  // only the innermost submenu would strand focus, because a submenu returns
-  // focus through its parent row rather than owning the restore itself;
-  // ArrowLeft is the APG path for "close just this level".
-  const dismiss = useDismiss(context, { bubbles: true });
+  // Escape and outside presses do NOT bubble through the Floating UI tree.
+  //
+  // They used to, so that one Escape closed a whole submenu stack. But the tree
+  // does not end at the root menu: a menu inside a Dialog, Drawer or Popover is
+  // a child node of that overlay, and a bubbling Escape (or a press on the
+  // scrim) went on to close the overlay too — one keystroke threw away the
+  // dialog and whatever had been typed into it. Non-bubbling, each layer
+  // consumes its own dismissal; the menu stack is then collapsed explicitly in
+  // `onOpenChange` above, which reaches every menu in the stack and nothing
+  // else. ArrowLeft remains the APG path for "close just this level".
+  const dismiss = useDismiss(context, { bubbles: { escapeKey: false, outsidePress: false } });
   const listNavigation = useListNavigation(context, {
     listRef: elementsRef,
     activeIndex,
@@ -428,9 +464,17 @@ const MenuSurface = forwardRef<HTMLDivElement, MenuProps>(function MenuSurface(
 
   const isActiveRow = isNested && parent.activeIndex === item.index && item.index !== -1;
 
+  const triggerProps = !isNested && trigger ? (trigger.props as HTMLProps<HTMLElement>) : null;
   const referenceProps = getReferenceProps(
     parent.getItemProps({
-      ...(!isNested && trigger ? (trigger.props as HTMLProps<HTMLElement>) : {}),
+      ...triggerProps,
+      // `useRole` gives the reference `role="menuitem"` whenever it has a
+      // Floating UI parent — right for a submenu row, wrong for a root
+      // trigger that merely sits inside a Dialog or Popover, which would then
+      // be announced as a stray menu item. User props win the merge, so
+      // naming the key here (with the trigger's own role, usually undefined)
+      // keeps the button a button.
+      ...(triggerProps ? { role: triggerProps.role } : null),
       onFocus(event: ReactFocusEvent<HTMLElement>) {
         if (!isNested && trigger) {
           (trigger.props as HTMLProps<HTMLElement>).onFocus?.(event);
@@ -837,7 +881,11 @@ export const MenuRadioItem = forwardRef<HTMLButtonElement, MenuRadioItemProps>(
         role="menuitemradio"
         data-stratum="menu-radio-item"
         data-active={isActive || undefined}
-        data-indicator=""
+        // No `data-indicator`: the choice is marked by the bar Menu.css draws
+        // on the row's leading edge, which takes no width. A dot in the
+        // indicator column made a plain list of choices reserve that column on
+        // every row, indenting all the labels for a mark smaller than the gap
+        // it needed.
         aria-checked={checked}
         aria-disabled={disabled || undefined}
         tabIndex={isActive ? 0 : -1}
@@ -861,9 +909,9 @@ export const MenuRadioItem = forwardRef<HTMLButtonElement, MenuRadioItemProps>(
           },
         })}
       >
-        <span className="stratum-menu__indicator" aria-hidden="true">
-          {checked && <DotIcon />}
-        </span>
+        {/* Kept, empty, so the label still lines up when other rows in the
+          * same menu do bring the indicator column in. */}
+        <span className="stratum-menu__indicator" aria-hidden="true" />
         <span className="stratum-menu__item-label">{children}</span>
       </button>
     );

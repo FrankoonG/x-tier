@@ -483,6 +483,26 @@
     }
   }
 
+  /* A loader inside a closing surface — a spinner on a dialog's submit button,
+   * a loading drawer dismissed mid-load — kept looping while the surface
+   * faded, which reads as something that has not noticed it is going. It is
+   * cancelled on the way out and settles into its static pose, the finished
+   * logo. (`usePresence` no longer waits on loops either, since an infinite
+   * animation never reports finished.) The ancestor is pinned to a framework
+   * surface (`data-stratum`) so a consumer's own `data-state` cannot stop a
+   * loader that is staying put. */
+  [data-stratum][data-state='exiting']
+    .stratum-mark[data-loading]:not([data-loading='progress'])
+    :is(
+      .stratum-mark__figure,
+      .stratum-mark__nodes,
+      .stratum-mark__edges,
+      .stratum-mark__wedge,
+      .stratum-mark__route
+    ) {
+    animation: none;
+  }
+
   /* ===========================================================================
    * REDUCED MOTION
    *

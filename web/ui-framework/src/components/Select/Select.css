@@ -66,11 +66,36 @@
     color: var(--stratum-text-muted);
   }
 
-  .stratum-select__value {
+  /* The value and, unseen, every other choice share one grid cell, so the cell
+   * is as wide as the widest choice and the control keeps its width whatever
+   * is picked. `minmax(0, …)` lets it still shrink below that in a tight
+   * container, where the value ellipsizes as before. */
+  .stratum-select__face {
+    display: grid;
+    grid-template-columns: minmax(0, max-content);
     flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .stratum-select__value,
+  .stratum-select__sizer {
+    /* A one-em line box is shorter than its glyphs, and `overflow: hidden`
+     * clips at the padding box — so on this `leading-none` control the
+     * descenders of g, p and y were cut off. The clip is pushed out by a
+     * quarter em and the room handed back with a negative margin, so the
+     * text is whole and nothing moves. */
+    --_glyph-room: 0.25em;
+
+    grid-area: 1 / 1;
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    padding-block: var(--_glyph-room);
+    margin-block: calc(-1 * var(--_glyph-room));
+  }
+
+  .stratum-select__sizer {
+    visibility: hidden;
   }
 
   .stratum-select__icon {

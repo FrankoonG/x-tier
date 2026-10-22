@@ -40,6 +40,16 @@
     transition: var(--stratum-transition-popover-enter);
   }
 
+  /* The surface itself takes focus when the menu is opened with a pointer, so
+   * that Escape and the arrow keys work at once without pointing at any item.
+   * It has no highlight of its own to show: a ring around the whole menu
+   * implied the menu was the thing being operated, and it appeared on every
+   * mouse open. Items carry their own highlight once the keys move. */
+  .stratum-menu:focus,
+  .stratum-menu:focus-visible {
+    outline: none;
+  }
+
   /* The popup grows out of the edge it is anchored to. */
   .stratum-menu[data-side='bottom'] { transform-origin: top center; }
   .stratum-menu[data-side='top']    { transform-origin: bottom center; }
@@ -153,9 +163,28 @@
     block-size: 100%;
   }
   .stratum-menu__item[data-danger] .stratum-menu__indicator,
-  .stratum-menu__item[role='menuitemcheckbox'][aria-checked='true'] .stratum-menu__indicator,
-  .stratum-menu__item[role='menuitemradio'][aria-checked='true'] .stratum-menu__indicator {
+  .stratum-menu__item[role='menuitemcheckbox'][aria-checked='true'] .stratum-menu__indicator {
     color: currentColor;
+  }
+
+  /* The chosen row of a radio group: a bar on its leading edge. It reads at a
+   * glance down a long list of choices and costs no width, so a plain list of
+   * choices is not indented to make room for a mark, and the indicator column
+   * stays free for the icons and ticks of the other rows. */
+  .stratum-menu__item[role='menuitemradio'] {
+    position: relative;
+  }
+  .stratum-menu__item[role='menuitemradio'][aria-checked='true']::before {
+    content: '';
+    position: absolute;
+    inset-block: var(--stratum-space-3);
+    inset-inline-start: 0;
+    inline-size: 3px;
+    border-radius: var(--stratum-radius-xs);
+    background: var(--stratum-accent);
+  }
+  .stratum-menu__item[role='menuitemradio'][aria-disabled='true']::before {
+    background: var(--stratum-text-disabled);
   }
 
   .stratum-menu__item-label {
@@ -244,6 +273,14 @@
     }
     .stratum-menu__item[aria-disabled='true'] {
       color: GrayText;
+    }
+    /* The radio bar is a background, which this mode discards. */
+    .stratum-menu__item[role='menuitemradio'][aria-checked='true']::before {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+    .stratum-menu__item[role='menuitemradio'][aria-checked='true']:is([data-active], :focus)::before {
+      background: HighlightText;
     }
     .stratum-menu__separator {
       background: CanvasText;

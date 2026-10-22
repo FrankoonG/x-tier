@@ -1,5 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+/**
+ * When an animation will report finished, in its own time space. `Infinity`
+ * for a loop, whose `finished` promise never settles.
+ */
+function endTimeOf(animation: Animation): number {
+  const end = animation.effect?.getComputedTiming().endTime;
+  return typeof end === 'number' ? end : 0;
+}
+
+/**
+ * The animations an exit can actually wait for: running or paused, and able to
+ * finish. A loop inside the subtree — the spinner in a loading button, a
+ * pulsing status dot, an indeterminate progress bar — is still running while
+ * the surface leaves, and `finished` on an infinite animation never settles.
+ * Waiting on it held every dialog with a busy button open until the backstop
+ * fired, a visible stall of over a second after Escape.
+ */
+function exitAnimations(node: HTMLElement): Animation[] {
+  return node
+    .getAnimations({ subtree: true })
+    .filter(
+      (animation) =>
+        (animation.playState === 'running' || animation.playState === 'paused') &&
+        Number.isFinite(endTimeOf(animation)),
+    );
+}
+
 export type PresenceState = 'entering' | 'entered' | 'exiting' | 'exited';
 
 export interface UsePresenceResult {
@@ -45,7 +72,11 @@ export interface UsePresenceResult {
  *
  * A generous safety timeout guards against an animation that never settles
  * (an interrupted transition, a background tab throttling rAF), because a
- * stuck element is worse than a slightly early unmount.
+ * stuck element is worse than a slightly early unmount. It is armed BEFORE the
+ * frame callback: a hidden tab may not run rAF at all, and a backstop that
+ * only starts inside one would never start.
+ *
+ * Infinite animations are never waited on — see `exitAnimations`.
  */
 export function usePresence(present: boolean, exitTimeoutMs = 1200): UsePresenceResult {
   const [isPresent, setIsPresent] = useState(present);
@@ -94,27 +125,28 @@ export function usePresence(present: boolean, exitTimeoutMs = 1200): UsePresence
     const token = ++exitToken.current;
     setState('exiting');
 
-    let timer: ReturnType<typeof setTimeout>;
     let cancelled = false;
+    const finish = () => {
+      if (cancelled || token !== exitToken.current) return;
+      setIsPresent(false);
+      setState('exited');
+    };
+
+    // Outside the frame callback so a throttled background tab, where rAF may
+    // never fire, still releases the element.
+    const timer = setTimeout(finish, exitTimeoutMs);
 
     // Wait a frame so `data-state="exiting"` has been committed and the exit
     // animations have been created before we enumerate them.
     const raf = requestAnimationFrame(() => {
       const node = nodeRef.current;
-      const finish = () => {
-        if (cancelled || token !== exitToken.current) return;
-        setIsPresent(false);
-        setState('exited');
-      };
 
       if (!node || typeof node.getAnimations !== 'function') {
         finish();
         return;
       }
 
-      const running = node
-        .getAnimations({ subtree: true })
-        .filter((a) => a.playState === 'running' || a.playState === 'paused');
+      const running = exitAnimations(node);
 
       if (running.length === 0) {
         finish();
@@ -124,7 +156,6 @@ export function usePresence(present: boolean, exitTimeoutMs = 1200): UsePresence
       // allSettled, not all: a cancelled animation rejects, and a cancelled
       // exit still means the element is done animating out.
       void Promise.allSettled(running.map((a) => a.finished)).then(finish);
-      timer = setTimeout(finish, exitTimeoutMs);
     });
 
     return () => {

@@ -95,6 +95,16 @@
     to   { transform: translateX(250%); }
   }
 
+  /* Stopped when the surface around it starts to leave. A sweep still running
+   * on a dialog that is fading out reads as something that has not noticed it
+   * is going, and an infinite animation never reports finished, which is why
+   * `usePresence` does not wait on loops at all. The ancestor is pinned to a
+   * framework surface so a consumer's own `data-state` cannot freeze a bar
+   * that is staying put. */
+  [data-stratum][data-state='exiting'] .stratum-progress[data-indeterminate] .stratum-progress__fill {
+    animation: none;
+  }
+
   /* Reduced motion: the loop stops dead. The bar stays clearly "busy" by
    * filling the whole track at reduced opacity — the state is still legible,
    * and `aria-busy` carries it for assistive tech either way. */

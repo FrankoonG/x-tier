@@ -19,6 +19,7 @@ import {
   arrow as arrowMiddleware,
   autoUpdate,
   flip,
+  hide,
   limitShift,
   offset as offsetMiddleware,
   safePolygon,
@@ -38,6 +39,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { usePresence } from '../../hooks/usePresence';
+import { useCloseWhenAnchorHidden } from '../_shared/useCloseWhenAnchorHidden';
 import { getTriggerRef } from '../Popover/getTriggerRef';
 import {
   ARROW_PADDING,
@@ -170,6 +172,8 @@ const TooltipImpl = forwardRef<HTMLDivElement, TooltipProps>(function TooltipImp
     if (showArrow) {
       list.push(arrowMiddleware({ element: arrowRef, padding: ARROW_PADDING }));
     }
+    // Last, so it judges the final position. See useCloseWhenAnchorHidden.
+    list.push(hide());
     return list;
   }, [showArrow, offsetProp, collisionPadding]);
 
@@ -178,6 +182,7 @@ const TooltipImpl = forwardRef<HTMLDivElement, TooltipProps>(function TooltipImp
     floatingStyles,
     context,
     middlewareData,
+    isPositioned,
     placement: resolvedPlacement,
   } = useFloating({
     nodeId,
@@ -190,6 +195,9 @@ const TooltipImpl = forwardRef<HTMLDivElement, TooltipProps>(function TooltipImp
     whileElementsMounted: autoUpdate,
     middleware,
   });
+
+  // A tip describing a control that has scrolled out of sight describes nothing.
+  useCloseWhenAnchorHidden(open, isPositioned, middlewareData, () => setOpen(false));
 
   const { delayRef, isInstantPhase, hasProvider } = useNextDelayGroup(context, {
     enabled: !disabled,
@@ -256,9 +264,30 @@ const TooltipImpl = forwardRef<HTMLDivElement, TooltipProps>(function TooltipImp
   ]);
 
   const panelStyle: CSSProperties = { ...floatingStyles, transformOrigin, ...style };
+  const floatingProps = getFloatingProps(rest as HTMLProps<HTMLElement>);
+
+  // The tip is APPENDED to the trigger's description, never swapped for it.
+  //
+  // Floating UI lets user props win the merge, so a trigger that already had
+  // an `aria-describedby` — a field pointing at its hint, a button pointing at
+  // a status line — kept only its own and the tooltip was never announced; one
+  // without simply had it replaced on open. Both ids are composed here instead.
+  // The tip's id is added only while the tip is in the document, because an
+  // IDREF to a missing element describes nothing.
+  const triggerProps: Record<string, unknown> = isValidElement(trigger) ? triggerElement.props : {};
+  const ownDescription = triggerProps['aria-describedby'];
+  const tipId = typeof floatingProps.id === 'string' ? floatingProps.id : undefined;
+  const describedBy =
+    [
+      typeof ownDescription === 'string' ? ownDescription : null,
+      open && presence.isPresent ? tipId : null,
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   const referenceProps = getReferenceProps({
-    ...(isValidElement(trigger) ? triggerElement.props : {}),
+    ...triggerProps,
+    'aria-describedby': describedBy,
     ref: setTriggerRef,
   } as HTMLProps<HTMLElement>);
 
@@ -274,7 +303,7 @@ const TooltipImpl = forwardRef<HTMLDivElement, TooltipProps>(function TooltipImp
       {presence.isPresent && (
         <FloatingPortal>
           <div
-            {...getFloatingProps(rest as HTMLProps<HTMLElement>)}
+            {...floatingProps}
             ref={setPanelRef}
             data-stratum="tooltip"
             data-state={presence.state}

@@ -16,6 +16,7 @@ import {
   FloatingPortal,
   autoUpdate,
   flip,
+  hide,
   offset,
   shift,
   size,
@@ -33,6 +34,7 @@ import {
 import clsx from 'clsx';
 import { useControllableState } from '../../hooks/useControllableState';
 import { usePresence } from '../../hooks/usePresence';
+import { useCloseWhenAnchorHidden } from '../_shared/useCloseWhenAnchorHidden';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './Select.css';
 
@@ -213,7 +215,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
     setIsOpen(nextOpen);
   }
 
-  const { refs, floatingStyles, context } = useFloating<HTMLButtonElement>({
+  const { refs, floatingStyles, context, middlewareData, isPositioned } = useFloating<HTMLButtonElement>({
     open: isOpen,
     onOpenChange: handleOpenChange,
     placement,
@@ -238,8 +240,12 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
           elements.floating.style.setProperty('--_trigger-width', `${rects.reference.width}px`);
         },
       }),
+      // Last, so it judges the final position. See useCloseWhenAnchorHidden.
+      hide(),
     ],
   });
+
+  useCloseWhenAnchorHidden(isOpen, isPositioned, middlewareData, () => setIsOpen(false));
 
   const click = useClick(context, { enabled: !disabled });
   const role = useRole(context, { role: 'select' });
@@ -330,8 +336,27 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
             {selectedOption.icon}
           </span>
         )}
-        <span className="stratum-select__value">
-          {renderValue ? renderValue(selectedOption) : (selectedOption?.label ?? placeholder)}
+        <span className="stratum-select__face">
+          <span className="stratum-select__value">
+            {renderValue ? renderValue(selectedOption) : (selectedOption?.label ?? placeholder)}
+          </span>
+          {/* Every other choice, unseen, in the same grid cell, so the control
+            * is as wide as its widest choice and does not change width — and
+            * shove everything beside it in a toolbar or a form row — each time
+            * a different value is picked. `aria-hidden` keeps the copies out of
+            * the accessible name. A full-width control is sized by its
+            * container instead and needs none of this. */}
+          {!fullWidth &&
+            flat.map((option) => (
+              <span key={option.value} className="stratum-select__sizer" aria-hidden="true">
+                {renderValue ? renderValue(option) : option.label}
+              </span>
+            ))}
+          {!fullWidth && (
+            <span className="stratum-select__sizer" aria-hidden="true">
+              {renderValue ? renderValue(null) : placeholder}
+            </span>
+          )}
         </span>
         <span className="stratum-select__chevron" aria-hidden="true">
           <ChevronDownIcon />

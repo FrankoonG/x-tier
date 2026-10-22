@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -83,6 +84,21 @@ export interface ToastRecord extends ToastOptions {
   /** `false` while the exit animation runs; the store drops it afterwards. */
   open: boolean;
   createdAt: number;
+  /**
+   * When the toast's content last changed — its title, message or variant, by
+   * `update()` or by re-adding its id. The auto-dismiss timer restarts from
+   * here, so replaced text gets a full duration to be read.
+   */
+  updatedAt?: number;
+}
+
+/** Whether a patch changes what the toast says, rather than restating it. */
+function changesContent(record: ToastRecord, patch: Partial<ToastOptions>): boolean {
+  return (
+    ('title' in patch && patch.title !== record.title) ||
+    ('message' in patch && patch.message !== record.message) ||
+    ('variant' in patch && patch.variant !== record.variant)
+  );
 }
 
 export interface ToastStore {
@@ -150,11 +166,33 @@ export function createToastStore(): ToastStore {
     add(options) {
       const id = options.id ?? nextId();
       const existing = records.find((r) => r.id === id);
-      if (existing) {
+      if (existing?.open) {
         // Re-adding a known id updates in place rather than stacking a
         // duplicate. This is what makes `toast({ id: 'sync' })` on every poll
         // safe to call.
         store.update(id, options);
+        return id;
+      }
+      if (existing) {
+        // The id belongs to a toast that is on its way out. Patching that
+        // record — what this used to do — wrote the new notification into a
+        // node that was about to be removed, so it was never shown at all.
+        // Re-opening it instead reverses the exit in place: the same node
+        // comes back, now saying the new thing, with a fresh timer. Built
+        // from the new options alone, like any other add — the dismissed
+        // toast's action and callbacks have already had their turn.
+        const now = Date.now();
+        const revived: ToastRecord = {
+          variant: 'neutral',
+          dismissible: true,
+          ...options,
+          id,
+          open: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        records = records.map((r) => (r.id === id ? revived : r));
+        emit();
         return id;
       }
       const record: ToastRecord = {
@@ -172,9 +210,19 @@ export function createToastStore(): ToastStore {
     update(id, patch) {
       let changed = false;
       records = records.map((r) => {
-        if (r.id !== id) return r;
+        // A closing toast is never updated: changing text inside a live region
+        // the platform is still observing would announce a notification the
+        // user has just dismissed.
+        if (r.id !== id || !r.open) return r;
         changed = true;
-        return { ...r, ...patch, id: r.id, open: r.open, createdAt: r.createdAt };
+        return {
+          ...r,
+          ...patch,
+          id: r.id,
+          open: r.open,
+          createdAt: r.createdAt,
+          updatedAt: changesContent(r, patch) ? Date.now() : r.updatedAt,
+        };
       });
       if (changed) emit();
     },
@@ -355,8 +403,18 @@ function useDocumentHidden(): boolean {
  * Remaining time is bookkept in a ref, so pausing on hover and resuming does
  * not restart the toast's life — the classic bug in hand-rolled toasts, where
  * a user who hovers to read gets the full duration again on every mouse-out.
+ *
+ * A change of `resetKey` DOES restart it: that is the toast's content being
+ * replaced, and new text has to be readable for a full duration rather than
+ * for whatever was left of the old one — a "Saving…" toast updated to "Saved"
+ * with a fifth of a second to go otherwise flashes the result and vanishes.
  */
-function usePausableTimeout(durationMs: number | null, paused: boolean, onExpire: () => void) {
+function usePausableTimeout(
+  durationMs: number | null,
+  paused: boolean,
+  onExpire: () => void,
+  resetKey?: unknown,
+) {
   const expire = useEventCallback(onExpire);
   const remainingRef = useRef<number>(durationMs ?? Number.POSITIVE_INFINITY);
 
@@ -365,7 +423,7 @@ function usePausableTimeout(durationMs: number | null, paused: boolean, onExpire
   // side effect, which is unsafe under concurrent double-invoke.
   useEffect(() => {
     remainingRef.current = durationMs ?? Number.POSITIVE_INFINITY;
-  }, [durationMs]);
+  }, [durationMs, resetKey]);
 
   useEffect(() => {
     if (durationMs == null || !Number.isFinite(durationMs)) return;
@@ -378,7 +436,7 @@ function usePausableTimeout(durationMs: number | null, paused: boolean, onExpire
       clearTimeout(timer);
       remainingRef.current = Math.max(0, remainingRef.current - (Date.now() - startedAt));
     };
-  }, [durationMs, paused, expire]);
+  }, [durationMs, paused, expire, resetKey]);
 }
 
 /* =========================================================================
@@ -404,6 +462,11 @@ export interface ToastProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title'
    * in the provider. `null` hides the bar.
    */
   progressMs?: number | null;
+  /**
+   * Changing this restarts the countdown bar from full. The provider passes
+   * the moment the toast's content last changed, in step with its timer.
+   */
+  progressKey?: string | number;
   /** Freezes the countdown bar. Kept in step with the JS timer by the item. */
   paused?: boolean;
   /** Presence phase, published as `data-state` for the CSS transitions. */
@@ -444,6 +507,7 @@ export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(props
     labelDismiss = strings.dismiss,
     label = strings.notification,
     progressMs = null,
+    progressKey,
     paused = false,
     state = 'entered',
     swipeDirection = 'none',
@@ -457,6 +521,10 @@ export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(props
     onPointerCancel,
     ...rest
   } = props;
+  const uid = useId();
+  const titleId = `${uid}-title`;
+  const dismissId = `${uid}-dismiss`;
+  const hasTitle = title != null && title !== false;
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [swiping, setSwiping] = useState(false);
   const [flung, setFlung] = useState(false);
@@ -589,8 +657,10 @@ export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(props
       )}
 
       <div className="stratum-toast__body">
-        {title != null && title !== false && (
-          <div className="stratum-toast__title">{title}</div>
+        {hasTitle && (
+          <div id={titleId} className="stratum-toast__title">
+            {title}
+          </div>
         )}
         {children != null && children !== false && (
           <div className="stratum-toast__message">{children}</div>
@@ -614,8 +684,16 @@ export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(props
           {dismissible && (
             <button
               type="button"
+              id={dismissId}
               className="stratum-toast__dismiss stratum-focus-inset"
               aria-label={labelDismiss}
+              // The name has to say WHICH toast it closes: four stacked
+              // buttons all called "Dismiss" are indistinguishable in a screen
+              // reader's list of buttons. Pointing at the button's own label
+              // and then the title reads "Dismiss, Backup finished", built
+              // from nodes that already exist, so it stays right through
+              // `update()`.
+              aria-labelledby={hasTitle ? `${dismissId} ${titleId}` : undefined}
               onClick={() => onDismiss?.('user')}
             >
               <svg
@@ -637,7 +715,9 @@ export const Toast = forwardRef<HTMLDivElement, ToastProps>(function Toast(props
       )}
 
       {progressMs != null && Number.isFinite(progressMs) && (
-        <span className="stratum-toast__countdown" aria-hidden="true" />
+        // Keyed so a restarted timer restarts the bar: a CSS animation only
+        // starts over on a fresh element.
+        <span key={progressKey} className="stratum-toast__countdown" aria-hidden="true" />
       )}
     </div>
   );
@@ -961,6 +1041,16 @@ function ToastViewport({
     const region = regionRef.current;
     if (!region) return;
 
+    // Hover has the same blind spot. Removing the toast under a resting
+    // pointer — clicking its own dismiss button — fires no `pointerout`, so
+    // `hovered` stayed latched on with nothing under the pointer, and since
+    // the viewport itself takes no pointer events nothing would ever clear it:
+    // every toast still on screen sat there paused for good. Re-read it from
+    // the live DOM after each change. Only ever cleared here, never set:
+    // touch browsers leave `:hover` stuck on the last tapped element, and
+    // touch is deliberately not a reason to pause.
+    setHovered((wasHovered) => wasHovered && region.matches(':hover'));
+
     const active = document.activeElement;
     if (active instanceof Node && region.contains(active)) {
       focusWithinRef.current = true;
@@ -1104,7 +1194,13 @@ function ToastItem({
     store.dismiss(record.id, reason);
   });
 
-  usePausableTimeout(durationMs, paused || !record.open, () => dismiss('timeout'));
+  const contentChangedAt = record.updatedAt ?? record.createdAt;
+  usePausableTimeout(
+    durationMs,
+    paused || !record.open,
+    () => dismiss('timeout'),
+    contentChangedAt,
+  );
 
   const remove = useEventCallback(() => store.remove(record.id));
   useEffect(() => {
@@ -1129,6 +1225,7 @@ function ToastItem({
         labelDismiss={labelDismiss}
         paused={paused}
         progressMs={showProgress ? durationMs : null}
+        progressKey={contentChangedAt}
         swipeDirection={swipeDirection}
         swipeThreshold={swipeThreshold}
       >

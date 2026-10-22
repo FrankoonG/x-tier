@@ -19,6 +19,7 @@ import {
   FloatingPortal,
   autoUpdate,
   flip,
+  hide,
   offset,
   shift,
   size,
@@ -38,6 +39,7 @@ import { Spinner } from '../Spinner/Spinner';
 import { useIsomorphicLayoutEffect } from '../Popover/overlayFocus';
 import type { SelectOption, SelectSize } from '../Select/Select';
 import { usePresence } from '../../hooks/usePresence';
+import { useCloseWhenAnchorHidden } from '../_shared/useCloseWhenAnchorHidden';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './MultiSelect.css';
 
@@ -332,7 +334,7 @@ export const MultiSelect = forwardRef<HTMLInputElement, MultiSelectProps>(functi
     setPendingFocus(null);
   }, [pendingFocus]);
 
-  const { refs, floatingStyles, context } = useFloating<HTMLInputElement>({
+  const { refs, floatingStyles, context, middlewareData, isPositioned } = useFloating<HTMLInputElement>({
     open: isOpen,
     onOpenChange: setIsOpen,
     placement,
@@ -357,8 +359,12 @@ export const MultiSelect = forwardRef<HTMLInputElement, MultiSelectProps>(functi
           elements.floating.style.setProperty('--_trigger-width', `${rects.reference.width}px`);
         },
       }),
+      // Last, so it judges the final position. See useCloseWhenAnchorHidden.
+      hide(),
     ],
   });
+
+  useCloseWhenAnchorHidden(isOpen, isPositioned, middlewareData, () => setIsOpen(false));
 
   const click = useClick(context, { enabled: !disabled, keyboardHandlers: false, toggle: false });
   const role = useRole(context, { role: 'combobox' });
