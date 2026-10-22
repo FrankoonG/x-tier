@@ -3,6 +3,7 @@ package rendradapter
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -216,7 +217,11 @@ func (r *Runtime) admitStream(i *carrierIngress, pending *rendr.PendingConn) {
 		r.abandonAdopted(claim)
 		return
 	}
-	r.runAccepted(claim, func() error { return r.serveAccepted(conn, claim) })
+	session := r.trackAccepted(claim, conn)
+	r.runAccepted(claim, func() error {
+		defer r.untrackAccepted(session)
+		return r.serveAcceptedContext(session.ctx, conn, claim)
+	})
 }
 
 func (r *Runtime) admitPacket(i *carrierIngress, pending *rendr.PendingPacket) {
@@ -249,7 +254,9 @@ func (r *Runtime) admitPacket(i *carrierIngress, pending *rendr.PendingPacket) {
 		r.abandonAdopted(claim)
 		return
 	}
+	session := r.trackAccepted(claim, packet)
 	r.runAccepted(claim, func() error {
+		defer r.untrackAccepted(session)
 		err := r.servePacket(packet, claim, dialer)
 		if r.ctx.Err() != nil {
 			return nil
@@ -288,4 +295,80 @@ func (r *Runtime) runAccepted(claim OriginClaim, serve func() error) {
 			r.recordError(categoryOf(err))
 		}
 	}()
+}
+
+// acceptedSession is one confirmed passive session and the origin claim it
+// was admitted under. ctx is the session's flow context; done closes once
+// X-Tier stopped serving the session, which also closed its egress.
+type acceptedSession struct {
+	claim  OriginClaim
+	conn   io.Closer
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (r *Runtime) trackAccepted(claim OriginClaim, conn io.Closer) *acceptedSession {
+	parent := r.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	session := &acceptedSession{claim: claim, conn: conn, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	r.acceptedMu.Lock()
+	if r.accepted == nil {
+		r.accepted = make(map[*acceptedSession]struct{})
+	}
+	r.accepted[session] = struct{}{}
+	r.acceptedMu.Unlock()
+	return session
+}
+
+func (r *Runtime) untrackAccepted(session *acceptedSession) {
+	r.acceptedMu.Lock()
+	delete(r.accepted, session)
+	r.acceptedMu.Unlock()
+	session.cancel()
+	session.once.Do(func() { close(session.done) })
+}
+
+// RevokeOrigins ends every accepted session whose origin claim matches: its
+// flow context is cancelled, which stops a pending egress dial, and the
+// session is reset (a packet session is closed). Sessions admitted from
+// other carriers keep running, and no client session is touched. It
+// returns once X-Tier has stopped serving every matched session, so their
+// egress connections are closed, or with ErrRevocationIncomplete when ctx
+// ends first.
+//
+// A session confirmed after the snapshot is not ended here; its egress is
+// refused by the egress dialer, which re-checks the claim on every dial.
+func (r *Runtime) RevokeOrigins(ctx context.Context, match func(OriginClaim) bool) error {
+	if r == nil || match == nil {
+		return nil
+	}
+	if ctx == nil {
+		return errors.Join(ErrRevocationIncomplete, errors.New("rendradapter: nil revocation context"))
+	}
+	r.acceptedMu.Lock()
+	revoked := make([]*acceptedSession, 0)
+	for session := range r.accepted {
+		if match(session.claim) {
+			revoked = append(revoked, session)
+		}
+	}
+	r.acceptedMu.Unlock()
+	for _, session := range revoked {
+		session.cancel()
+		conn := session.conn
+		r.scheduleSessionTask(func() { _ = abortRendrConnection(conn, r, abortRevoked) })
+	}
+	for _, session := range revoked {
+		select {
+		case <-session.done:
+		case <-ctx.Done():
+			return errors.Join(ErrRevocationIncomplete, ctx.Err())
+		}
+	}
+	return nil
 }

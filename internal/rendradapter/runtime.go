@@ -15,11 +15,19 @@ import (
 	"time"
 
 	"github.com/FrankoonG/rendr/v2"
+
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
+
+// CarrierTarget is the request target a carrier stream names inside the Xray
+// tunnel to a node inbound (12 §10.2). The .invalid top-level domain never
+// resolves (RFC 6761), so a carrier that reaches a real egress by mistake
+// fails instead of reaching a host. It must equal xraybridge.CarrierTarget.
+const CarrierTarget = "carrier.xtier.invalid:1"
 
 const (
 	xrayStreamFactory                            = "xray-stream"
-	carrierTarget                                = "127.0.0.1:1"
+	carrierTarget                                = CarrierTarget
 	openVersion                                  = 1
 	openNetworkTCP                               = 1
 	maxTargetHost                                = 253
@@ -157,6 +165,7 @@ var (
 	ErrHalfCloseUnsupported   = errors.New("rendradapter: directional half-close is unsupported")
 	ErrSessionCapacity        = errors.New("rendradapter: active session capacity reached")
 	ErrShutdownIncomplete     = errors.New("rendradapter: runtime shutdown incomplete")
+	ErrRevocationIncomplete   = errors.New("rendradapter: origin revocation incomplete")
 	errInvalidAck             = errors.New("rendradapter: invalid egress acknowledgement")
 	errTerminalInvalidRequest = errors.New("rendradapter: terminal rejected session request")
 	errTerminalUnavailable    = errors.New("rendradapter: terminal egress unavailable")
@@ -177,16 +186,25 @@ func (e *categorizedError) Unwrap() error { return e.cause }
 type StreamDialer func(ctx context.Context, peerTag, innerTarget string) (net.Conn, error)
 
 // OriginClaim is the Xray bearer claim bound to the initial carrier path:
-// Xray authenticated the account, and that is the only proof there is.
-// ClaimedPeerNodeID is what the account maps to. It is not a cryptographic
-// NodeID; it serves display and accounting, never authorization.
+// Xray authenticated the account, and that is the only proof there is. The
+// account resolves to a realm principal (12 §9.3): which realm and tier, never
+// which node. Only realm and grant principals may carry; the terminal
+// re-checks the principal against the current principal table before every
+// egress dial, so a claim outlives neither its epoch nor its class.
 const OriginAssuranceXrayBearer = "xray_bearer"
 
 type OriginClaim struct {
-	Assurance         string
-	ClaimedPeerNodeID string
-	InboundTag        string
-	PrincipalHandle   string
+	Assurance string
+	// Principal is what the account resolved to when the carrier was
+	// admitted. It names a realm and tier, not a source node.
+	Principal realm.Principal
+	// InboundTag is the logical tag of the node inbound that admitted the
+	// carrier.
+	InboundTag string
+	// PrincipalHandle is the account handle Xray authenticated. It must be
+	// Principal.Handle(): a claim cannot pair one account with another
+	// account's principal.
+	PrincipalHandle string
 }
 
 func (c OriginClaim) Validate() error {
@@ -197,13 +215,18 @@ func (c OriginClaim) Validate() error {
 		name  string
 		value string
 	}{
-		{name: "claimed peer", value: c.ClaimedPeerNodeID},
 		{name: "inbound tag", value: c.InboundTag},
 		{name: "principal", value: c.PrincipalHandle},
 	} {
 		if field.value == "" || len(field.value) > maxClaimField || strings.TrimSpace(field.value) != field.value || strings.ContainsAny(field.value, "\x00\r\n") {
 			return fmt.Errorf("rendradapter: invalid %s claim", field.name)
 		}
+	}
+	if c.Principal.Class != realm.ClassRealm && c.Principal.Class != realm.ClassGrant {
+		return errors.New("rendradapter: origin principal may not carry")
+	}
+	if handle, err := c.Principal.Handle(); err != nil || handle != c.PrincipalHandle {
+		return errors.New("rendradapter: invalid principal claim")
 	}
 	return nil
 }
@@ -308,6 +331,12 @@ type Runtime struct {
 	ingressMu      sync.Mutex
 	ingresses      map[*carrierIngress]struct{}
 	pendingIngress int
+
+	// accepted records every confirmed passive session with the origin
+	// claim it was admitted under, so RevokeOrigins can end exactly the
+	// sessions of a principal that lost its authority.
+	acceptedMu sync.Mutex
+	accepted   map[*acceptedSession]struct{}
 
 	dialMu             sync.RWMutex
 	streamDialer       StreamDialer
@@ -1148,9 +1177,15 @@ func (s *sessionRetirement) retire(abort bool) {
 }
 
 func (r *Runtime) serveAccepted(conn acceptedStream, origin OriginClaim) (resultErr error) {
+	return r.serveAcceptedContext(r.ctx, conn, origin)
+}
+
+// serveAcceptedContext serves one accepted stream session within flowCtx,
+// which ends with the runtime or when the session's origin is revoked; the
+// egress dial and the proxy both stop with it.
+func (r *Runtime) serveAcceptedContext(flowCtx context.Context, conn acceptedStream, origin OriginClaim) (resultErr error) {
 	forget := r.observe("accepted", conn)
 	defer forget()
-	flowCtx := r.ctx
 	retirement := &sessionRetirement{owner: r, conn: conn}
 	closeCarrier := func() { retirement.retire(true) }
 	// graceful is set where X-Tier's last frame must still reach the dialer

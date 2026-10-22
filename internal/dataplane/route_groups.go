@@ -34,7 +34,7 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 			if ctx.Err() != nil {
 				return nil, net.ErrClosed
 			}
-			return first.Dial(attempt, "127.0.0.1:1")
+			return first.Dial(attempt, rendradapter.CarrierTarget)
 		}, Release: release}
 		return raw, nil
 	}
@@ -67,7 +67,7 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 			if ctx.Err() != nil {
 				return nil, net.ErrClosed
 			}
-			return pin.Dial(attempt, "127.0.0.1:1")
+			return pin.Dial(attempt, rendradapter.CarrierTarget)
 		}, Release: done, Name: lane.ID}
 		// Every lane of one group must reach the same terminal. That is not
 		// pinned here: Rendr v2 binds the session to the instance that

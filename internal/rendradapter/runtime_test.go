@@ -14,25 +14,53 @@ import (
 	"time"
 
 	"github.com/FrankoonG/rendr/v2"
+
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
+const (
+	testRealm   realm.RealmID = "realm-aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testGrantee realm.RealmID = "realm-baaaaaaaaaaaaaaaaaaaaaaaaa"
+)
+
+var testPrincipal = realm.Principal{
+	Class: realm.ClassRealm, Tree: realm.TreeOf(testRealm), Realm: testRealm,
+	Epoch: 1, Tier: realm.TierFullControl,
+}
+
 var testOriginClaim = OriginClaim{
-	Assurance:         OriginAssuranceXrayBearer,
-	ClaimedPeerNodeID: "node-a",
-	InboundTag:        "xtier-node-vless",
-	PrincipalHandle:   "xp.node-a",
+	Assurance:       OriginAssuranceXrayBearer,
+	Principal:       testPrincipal,
+	InboundTag:      "xtier-node-vless",
+	PrincipalHandle: "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:1",
 }
 
 func TestOriginAndFlowClaimsValidateBearerBoundary(t *testing.T) {
 	if err := testOriginClaim.Validate(); err != nil {
 		t.Fatalf("valid origin claim: %v", err)
 	}
+	grant := testOriginClaim
+	grant.Principal = realm.Principal{
+		Class: realm.ClassGrant, Tree: realm.TreeOf(testRealm), Realm: testRealm, Epoch: 1,
+		Grantee: testGrantee, GranteeEpoch: 2, Tier: realm.TierDirectForward,
+	}
+	grant.PrincipalHandle = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:f:1:baaaaaaaaaaaaaaaaaaaaaaaaa:2"
+	if err := grant.Validate(); err != nil {
+		t.Fatalf("valid grant origin claim: %v", err)
+	}
+	stale := testOriginClaim
+	stale.Principal.Class, stale.Principal.Tier = realm.ClassStale, ""
+	otherEpoch := testOriginClaim
+	otherEpoch.PrincipalHandle = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:2"
 	for name, claim := range map[string]OriginClaim{
-		"missing assurance":  {ClaimedPeerNodeID: "node-a", InboundTag: "xtier-node-vless", PrincipalHandle: "xp.node-a"},
-		"stronger assurance": {Assurance: "node_session", ClaimedPeerNodeID: "node-a", InboundTag: "xtier-node-vless", PrincipalHandle: "xp.node-a"},
-		"missing peer":       {Assurance: OriginAssuranceXrayBearer, InboundTag: "xtier-node-vless", PrincipalHandle: "xp.node-a"},
-		"missing inbound":    {Assurance: OriginAssuranceXrayBearer, ClaimedPeerNodeID: "node-a", PrincipalHandle: "xp.node-a"},
-		"missing principal":  {Assurance: OriginAssuranceXrayBearer, ClaimedPeerNodeID: "node-a", InboundTag: "xtier-node-vless"},
+		"missing assurance":  {Principal: testPrincipal, InboundTag: "xtier-node-vless", PrincipalHandle: testOriginClaim.PrincipalHandle},
+		"stronger assurance": {Assurance: "node_session", Principal: testPrincipal, InboundTag: "xtier-node-vless", PrincipalHandle: testOriginClaim.PrincipalHandle},
+		"missing principal":  {Assurance: OriginAssuranceXrayBearer, InboundTag: "xtier-node-vless", PrincipalHandle: testOriginClaim.PrincipalHandle},
+		"missing inbound":    {Assurance: OriginAssuranceXrayBearer, Principal: testPrincipal, PrincipalHandle: testOriginClaim.PrincipalHandle},
+		"missing handle":     {Assurance: OriginAssuranceXrayBearer, Principal: testPrincipal, InboundTag: "xtier-node-vless"},
+		"user principal":     {Assurance: OriginAssuranceXrayBearer, Principal: realm.Principal{Class: realm.ClassUser}, InboundTag: "xtier-node-vless", PrincipalHandle: "xu.user"},
+		"stale principal":    stale,
+		"foreign handle":     otherEpoch,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := claim.Validate(); err == nil {

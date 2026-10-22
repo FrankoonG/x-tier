@@ -65,7 +65,7 @@ func sameManagedInboundMode(previous, next *xrayconfig.Compiled, tag string) boo
 	if a.Kind != b.Kind {
 		return false
 	}
-	if a.Kind == xrayconfig.RouteManagedUser {
+	if managedUserRoute(a) {
 		if !reflect.DeepEqual(previous.Users, next.Users) || !reflect.DeepEqual(previous.ManagedPrincipals[tag], next.ManagedPrincipals[tag]) {
 			return false
 		}
@@ -181,7 +181,7 @@ func (p *Plane) waitIntentRetirements(ctx context.Context) error {
 func (p *Plane) pinIntentLocked(parent context.Context, routes *routeTable, tag, network string, lease *xrayrt.StreamLease) (context.Context, *rendradapter.CarrierBinding, error) {
 	binding, explicit := routes.intents[tag]
 	if !explicit {
-		raw := &rendradapter.CarrierBinding{Dial: func(ctx context.Context) (net.Conn, error) { return lease.Dial(ctx, "127.0.0.1:1") }, Release: lease.Close}
+		raw := &rendradapter.CarrierBinding{Dial: func(ctx context.Context) (net.Conn, error) { return lease.Dial(ctx, rendradapter.CarrierTarget) }, Release: lease.Close}
 		return parent, raw, nil
 	}
 	life := routes.intentLifetimes[tag]

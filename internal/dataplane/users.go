@@ -205,7 +205,7 @@ func (p *Plane) prepareUserFlow(parent context.Context, request xraybridge.UserR
 		if err != nil {
 			return flow, err
 		}
-		flow.carrier = &rendradapter.CarrierBinding{Dial: func(ctx context.Context) (net.Conn, error) { return pin.Dial(ctx, "127.0.0.1:1") }, Release: pin.Close}
+		flow.carrier = &rendradapter.CarrierBinding{Dial: func(ctx context.Context) (net.Conn, error) { return pin.Dial(ctx, rendradapter.CarrierTarget) }, Release: pin.Close}
 	} else {
 		p.applyMu.RUnlock()
 		locked = false
