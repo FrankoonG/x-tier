@@ -396,102 +396,7 @@ func (s *Server) handleConfigRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDomainMutation(w http.ResponseWriter, r *http.Request) {
-	var (
-		meta     controlapi.DomainMutationRequest
-		raw      []byte
-		mutation domainMutation
-		err      error
-	)
-
-	switch {
-	case r.URL.Path == controlapi.DomainIdentityInitPath:
-		var request controlapi.IdentityInitRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = s.identityInitMutation(request)
-	case r.URL.Path == controlapi.DomainIdentityPath:
-		var request controlapi.IdentityRenameRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = identityRenameMutation(request)
-	case r.URL.Path == controlapi.DomainSettingsPath:
-		var request controlapi.SettingsUpdateRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = settingsMutation(request)
-	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodPost:
-		var request controlapi.InboundCreateRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = inboundCreateMutation(request)
-	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodPatch:
-		var request controlapi.InboundUpdateRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = inboundUpdateMutation(request)
-	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodDelete:
-		var request controlapi.InboundRemoveRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = inboundRemoveMutation(request)
-	case r.URL.Path == controlapi.DomainInboundsPath && r.Method == http.MethodPut:
-		var request controlapi.InboundPutRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = inboundPutMutation(request)
-	case r.URL.Path == controlapi.DomainInboundStatePath:
-		var request controlapi.InboundStateRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = inboundStateMutation(request)
-	case r.URL.Path == controlapi.DomainPeersPath && r.Method == http.MethodPost:
-		var request controlapi.PeerCreateRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerCreateMutation(request)
-	case r.URL.Path == controlapi.DomainPeersPath && r.Method == http.MethodPatch:
-		var request controlapi.PeerUpdateRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerUpdateMutation(request)
-	case r.URL.Path == controlapi.DomainPeersPath && r.Method == http.MethodDelete:
-		var request controlapi.PeerRemoveRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerRemoveMutation(request)
-	case r.URL.Path == controlapi.DomainPeerStatePath:
-		var request controlapi.PeerStateRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = peerStateMutation(request)
-	case r.URL.Path == controlapi.DomainNodeEgressGrantsPath && r.Method == http.MethodPut:
-		var request controlapi.NodeEgressGrantPutRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = nodeEgressGrantPutMutation(request)
-	case r.URL.Path == controlapi.DomainNodeEgressGrantsPath && r.Method == http.MethodDelete:
-		var request controlapi.NodeEgressGrantRevokeRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = nodeEgressGrantRevokeMutation(request)
-	case r.URL.Path == controlapi.DomainXrayProfilesPath && r.Method == http.MethodPut:
-		var request controlapi.XrayProfilePutRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = profilePutMutation(request, s.domainCertificates())
-	case r.URL.Path == controlapi.DomainXrayProfilesPath && r.Method == http.MethodDelete:
-		var request controlapi.XrayProfileRemoveRequest
-		raw, err = decodeDomainBody(r.Body, &request)
-		meta = request.DomainMutationRequest
-		mutation = profileRemoveMutation(request)
-	default:
-		decoder, ok := registeredDomainMutations[domainRouteKey(r.Method, r.URL.Path)]
-		if !ok {
-			err = domainFailure{code: "domain.not_found", err: fmt.Errorf("mutation is not available")}
-			break
-		}
-		meta, raw, mutation, err = decoder(s, r.Body)
-	}
+	meta, raw, mutation, err := s.decodeDomainMutation(r.Method, r.URL.Path, r.Body)
 	if err != nil {
 		writeDomainResult(w, domainMutationErrorResult(err, http.StatusBadRequest, false, nil))
 		return
@@ -503,6 +408,109 @@ func (s *Server) handleDomainMutation(w http.ResponseWriter, r *http.Request) {
 	s.executeCachedDomainMutation(w, r, meta, raw, func() domainResult {
 		return s.executeConfigDomainMutation(meta, mutation)
 	})
+}
+
+// decodeDomainMutation reads the body of one configuration mutation route
+// into its request fields and the change it makes. A batch decodes each of
+// its operations through here too.
+func (s *Server) decodeDomainMutation(method, path string, body io.ReadCloser) (meta controlapi.DomainMutationRequest, raw []byte, mutation domainMutation, err error) {
+	switch {
+	case path == controlapi.DomainBatchPath && method == http.MethodPost:
+		var request controlapi.DomainBatchRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		if err == nil {
+			mutation, err = s.batchMutation(request)
+		}
+	case path == controlapi.DomainIdentityInitPath:
+		var request controlapi.IdentityInitRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = s.identityInitMutation(request)
+	case path == controlapi.DomainIdentityPath:
+		var request controlapi.IdentityRenameRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = identityRenameMutation(request)
+	case path == controlapi.DomainSettingsPath:
+		var request controlapi.SettingsUpdateRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = settingsMutation(request)
+	case path == controlapi.DomainInboundsPath && method == http.MethodPost:
+		var request controlapi.InboundCreateRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundCreateMutation(request)
+	case path == controlapi.DomainInboundsPath && method == http.MethodPatch:
+		var request controlapi.InboundUpdateRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundUpdateMutation(request)
+	case path == controlapi.DomainInboundsPath && method == http.MethodDelete:
+		var request controlapi.InboundRemoveRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundRemoveMutation(request)
+	case path == controlapi.DomainInboundsPath && method == http.MethodPut:
+		var request controlapi.InboundPutRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundPutMutation(request)
+	case path == controlapi.DomainInboundStatePath:
+		var request controlapi.InboundStateRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = inboundStateMutation(request)
+	case path == controlapi.DomainPeersPath && method == http.MethodPost:
+		var request controlapi.PeerCreateRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = peerCreateMutation(request)
+	case path == controlapi.DomainPeersPath && method == http.MethodPatch:
+		var request controlapi.PeerUpdateRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = peerUpdateMutation(request)
+	case path == controlapi.DomainPeersPath && method == http.MethodDelete:
+		var request controlapi.PeerRemoveRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = peerRemoveMutation(request)
+	case path == controlapi.DomainPeerStatePath:
+		var request controlapi.PeerStateRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = peerStateMutation(request)
+	case path == controlapi.DomainNodeEgressGrantsPath && method == http.MethodPut:
+		var request controlapi.NodeEgressGrantPutRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = nodeEgressGrantPutMutation(request)
+	case path == controlapi.DomainNodeEgressGrantsPath && method == http.MethodDelete:
+		var request controlapi.NodeEgressGrantRevokeRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = nodeEgressGrantRevokeMutation(request)
+	case path == controlapi.DomainXrayProfilesPath && method == http.MethodPut:
+		var request controlapi.XrayProfilePutRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = profilePutMutation(request, s.domainCertificates())
+	case path == controlapi.DomainXrayProfilesPath && method == http.MethodDelete:
+		var request controlapi.XrayProfileRemoveRequest
+		raw, err = decodeDomainBody(body, &request)
+		meta = request.DomainMutationRequest
+		mutation = profileRemoveMutation(request)
+	default:
+		decoder, ok := registeredDomainMutations[domainRouteKey(method, path)]
+		if !ok {
+			err = domainFailure{code: "domain.not_found", err: fmt.Errorf("mutation is not available")}
+			break
+		}
+		meta, raw, mutation, err = decoder(s, body)
+	}
+	return meta, raw, mutation, err
 }
 
 func (s *Server) executeCachedDomainMutation(w http.ResponseWriter, r *http.Request, meta controlapi.DomainMutationRequest, raw []byte, execute func() domainResult) {
@@ -1368,7 +1376,7 @@ func domainMutationJSONResult(dryRun bool, payload map[string]any) domainResult 
 
 func domainErrorResult(err error, status int) domainResult {
 	code, message := classifyDomainError(err)
-	return marshalDomainError(code, message, status, nil, "", nil)
+	return marshalDomainError(code, message, status, nil, "", nil, 0)
 }
 
 func domainMutationErrorResult(err error, status int, dryRun bool, preparations []controlapi.MutationPreparation) domainResult {
@@ -1390,7 +1398,7 @@ func domainMutationErrorResultWithOutcome(
 	if outcome != controlapi.MutationOutcomeNotApplied {
 		preparations = nil
 	}
-	return marshalDomainError(code, message, status, &applied, outcome, preparations)
+	return marshalDomainError(code, message, status, &applied, outcome, preparations, batchOperationIndex(err))
 }
 
 func marshalDomainError(
@@ -1399,6 +1407,7 @@ func marshalDomainError(
 	applied *bool,
 	outcome controlapi.MutationOutcome,
 	preparations []controlapi.MutationPreparation,
+	operation int,
 ) domainResult {
 	if status == 0 {
 		status = domainErrorStatus(code)
@@ -1414,6 +1423,7 @@ func marshalDomainError(
 		Applied:      cloneDomainBool(applied),
 		Outcome:      outcome,
 		Preparations: append([]controlapi.MutationPreparation(nil), preparations...),
+		Operation:    operation,
 	})
 	if marshalErr != nil {
 		body = []byte(`{"api_version":1,"ok":false,"error_code":"domain.response_invalid","message":"response encoding failed"}`)

@@ -106,6 +106,8 @@ type DomainError struct {
 	Applied      *bool                 `json:"applied,omitempty"`
 	Outcome      MutationOutcome       `json:"outcome,omitempty"`
 	Preparations []MutationPreparation `json:"preparations,omitempty"`
+	// Operation is the 1-based position of the batch operation that failed.
+	Operation int `json:"operation,omitempty"`
 }
 
 type MutationPreparation struct {

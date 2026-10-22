@@ -82,6 +82,7 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/paths/compile",
 	"POST /v1/domain/runtime/reload",
 	"POST /v1/domain/config/restore-last-good",
+	"POST /v1/domain/batch",
 	// Users
 	"GET /v1/domain/users",
 	"PUT /v1/domain/users",
