@@ -8,16 +8,17 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
-// TransactionStore is a trusted persistence boundary, not a generic file API.
+// TransactionStore is a trusted persistence boundary for one realm state, not
+// a generic file API.
 //
-// Update must serialize callbacks for the book; supply an owned copy of current
-// data AND its durable monotonic fence; persist next data/fence atomically (or
-// fail closed with ErrCommitUnknown); and return nil only after durable commit.
-// The zero Snapshot is permitted only for a genuinely uninitialized book.
-// Missing/corrupt/rolled-back initialized state must never be returned as zero.
-// Authorization must remain valid across the callback and commit. Integrations
-// can hold their governance/config lock outside Update in a fixed lock order.
-// Callbacks never recursively call this store.
+// Update must serialize callbacks for the realm; supply an owned copy of the
+// current data and its fence; persist the next data and fence atomically (or
+// fail closed with ErrCommitUnknown); and return nil only after the commit.
+// The zero Snapshot is permitted only for a genuinely uninitialized realm.
+// Corrupt initialized state must never be returned as zero. Authorization
+// must remain valid across the callback and commit; integrations hold their
+// realm-state lock outside Update in a fixed lock order. Callbacks never
+// recursively call this store.
 type TransactionStore interface {
 	Update(context.Context, realm.RealmID, func(Snapshot) (Snapshot, error)) error
 }
@@ -67,16 +68,16 @@ func Ingest(ctx context.Context, store TransactionStore, authorizer Authorizer, 
 
 // MemoryStore is a test/model repository, not durable production persistence.
 type MemoryStore struct {
-	mu    sync.Mutex
-	books map[realm.RealmID]Snapshot
+	mu     sync.Mutex
+	realms map[realm.RealmID]Snapshot
 }
 
-func NewMemoryStore() *MemoryStore { return &MemoryStore{books: make(map[realm.RealmID]Snapshot)} }
+func NewMemoryStore() *MemoryStore { return &MemoryStore{realms: make(map[realm.RealmID]Snapshot)} }
 func cloneSnapshot(snapshot Snapshot) Snapshot {
 	return Snapshot{Data: append([]byte(nil), snapshot.Data...), Fence: snapshot.Fence}
 }
-func (s *MemoryStore) Update(ctx context.Context, book realm.RealmID, update func(Snapshot) (Snapshot, error)) error {
-	if ctx == nil || update == nil || !validDigest(string(book)) {
+func (s *MemoryStore) Update(ctx context.Context, home realm.RealmID, update func(Snapshot) (Snapshot, error)) error {
+	if ctx == nil || update == nil || !ValidRealmID(home) {
 		return ErrSnapshot
 	}
 	s.mu.Lock()
@@ -84,7 +85,7 @@ func (s *MemoryStore) Update(ctx context.Context, book realm.RealmID, update fun
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	current := s.books[book]
+	current := s.realms[home]
 	next, err := update(cloneSnapshot(current))
 	if err != nil {
 		return err
@@ -92,20 +93,20 @@ func (s *MemoryStore) Update(ctx context.Context, book realm.RealmID, update fun
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if next.Fence.RealmID != book || snapshotDigest(next.Data) != next.Fence.Digest ||
+	if next.Fence.RealmID != home || snapshotDigest(next.Data) != next.Fence.Digest ||
 		next.Fence.Revision < current.Fence.Revision ||
 		(len(current.Data) > 0 && next.Fence.Revision == current.Fence.Revision && next.Fence.Digest != current.Fence.Digest) {
 		return ErrRollback
 	}
-	if s.books == nil {
-		s.books = make(map[realm.RealmID]Snapshot)
+	if s.realms == nil {
+		s.realms = make(map[realm.RealmID]Snapshot)
 	}
-	s.books[book] = cloneSnapshot(next)
+	s.realms[home] = cloneSnapshot(next)
 	return nil
 }
-func (s *MemoryStore) Snapshot(book realm.RealmID) (Snapshot, bool) {
+func (s *MemoryStore) Snapshot(home realm.RealmID) (Snapshot, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	value, ok := s.books[book]
+	value, ok := s.realms[home]
 	return cloneSnapshot(value), ok
 }

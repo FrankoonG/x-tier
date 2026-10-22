@@ -1,11 +1,16 @@
-// Package addressbook supplies signed-record verification and monotonic record
-// transitions. It is not a membership, governance, discovery or NodeSession
-// implementation. Authorization and payload semantics are mandatory trusted
-// inputs; possession of a signing key never creates admission here.
+// Package addressbook is the per-realm record engine of the realm directory
+// (12 §3, §7): canonical signed envelopes, the epoch-bound record MAC,
+// single-writer streams with per-epoch sequences, and immutable per-realm
+// states with snapshots.
 //
-// Production persistence is supplied by TransactionStore. This package opens no
-// files, and must be integrated with the host's protected statestore and durable
-// rollback fence before use by a daemon.
+// It is not the directory. Which keys may write which records, which records
+// flow into which view and what a record means are supplied by the caller
+// through Authorizer and PayloadValidator (internal/realmdir). A valid
+// signature alone never admits a record: the authorizer must also bind it to
+// the home realm's current key (the MAC) or vouch for its source.
+//
+// The package opens no files. Persistence goes through TransactionStore or the
+// caller's own object, which holds the snapshot and its fence together.
 package addressbook
 
 import (
@@ -19,17 +24,17 @@ var (
 	ErrLimit         = errors.New("addressbook: resource limit exceeded")
 	ErrAuthority     = errors.New("addressbook: record signing authority is not established")
 	ErrSignature     = errors.New("addressbook: invalid record signature")
+	ErrBinding       = errors.New("addressbook: record is not bound to the home realm's current key")
 	ErrLifetime      = errors.New("addressbook: record is not currently valid")
 	ErrStale         = errors.New("addressbook: record version is stale")
-	ErrPredecessor   = errors.New("addressbook: verified predecessor is required")
 	ErrSequenceJump  = errors.New("addressbook: sequence advance exceeds policy")
-	ErrQuarantined   = errors.New("addressbook: record scope is quarantined")
-	ErrTombstoned    = errors.New("addressbook: deleted stream cannot be revived without recovery")
 	ErrSnapshot      = errors.New("addressbook: invalid persisted record state")
-	ErrRollback      = errors.New("addressbook: persisted state is below or differs from its trusted fence")
+	ErrRollback      = errors.New("addressbook: persisted state differs from its fence")
 	ErrCommitUnknown = errors.New("addressbook: persistence result is unknown; read back before retrying")
 )
 
+// Limits bounds one realm state. The defaults are the shared limits of
+// 12 §6.2; valid() keeps the engine's hard ceilings.
 type Limits struct {
 	MaxEnvelopeBytes    int
 	MaxPayloadBytes     int
@@ -42,11 +47,14 @@ type Limits struct {
 	MaxFutureSkew       time.Duration
 }
 
+// DefaultLimits returns the 12 §6.2 defaults: 16 KiB payloads, 4096 streams
+// and a 32 MiB snapshot per realm state, 24 h record lifetime and 60 s skew.
+// Sequence gaps up to 2^20 are accepted because sync moves stream heads only.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxEnvelopeBytes: 128 << 10, MaxPayloadBytes: 64 << 10, MaxSnapshotBytes: 16 << 20,
-		MaxStreams: 256, MaxStreamsPerOwner: 64, MaxStreamsPerSigner: 64,
-		MaxSequenceAdvance: 1024, MaxRecordLifetime: 24 * time.Hour, MaxFutureSkew: time.Minute,
+		MaxEnvelopeBytes: 24 << 10, MaxPayloadBytes: 16 << 10, MaxSnapshotBytes: 32 << 20,
+		MaxStreams: 4096, MaxStreamsPerOwner: 32, MaxStreamsPerSigner: 32,
+		MaxSequenceAdvance: 1 << 20, MaxRecordLifetime: 24 * time.Hour, MaxFutureSkew: time.Minute,
 	}
 }
 

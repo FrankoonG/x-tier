@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,9 +16,8 @@ import (
 )
 
 // This is intentionally a test-only file adapter. It does not claim the
-// no-follow/ownership/durable-fence guarantees of the production statestore.
-// The separate fence models a trusted monotonic anchor; production integration
-// must retain it outside a rollbackable snapshot and serialize governance too.
+// no-follow or ownership guarantees of the production statestore; the
+// separate fence file models the fence persisted beside the snapshot.
 type atomicFileFixture struct {
 	mu                                          sync.Mutex
 	directory                                   string
@@ -39,7 +39,7 @@ func (s *atomicFileFixture) read() (Snapshot, error) {
 	}
 	return Snapshot{Data: body, Fence: fence}, nil
 }
-func (s *atomicFileFixture) Update(ctx context.Context, book realm.RealmID, update func(Snapshot) (Snapshot, error)) error {
+func (s *atomicFileFixture) Update(ctx context.Context, home realm.RealmID, update func(Snapshot) (Snapshot, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, err := s.read()
@@ -53,7 +53,7 @@ func (s *atomicFileFixture) Update(ctx context.Context, book realm.RealmID, upda
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if next.Fence.RealmID != book || next.Fence.Revision < current.Fence.Revision ||
+	if next.Fence.RealmID != home || next.Fence.Revision < current.Fence.Revision ||
 		len(current.Data) > 0 && next.Fence.Revision == current.Fence.Revision && next.Fence.Digest != current.Fence.Digest {
 		return ErrRollback
 	}
@@ -116,24 +116,24 @@ func replaceFixtureFile(directory, name string, data []byte) error {
 	return nil
 }
 
-func TestAtomicFileFixtureRestartRetainsWatermarkForkAndTombstone(t *testing.T) {
+func TestAtomicFileFixtureRestartRetainsWatermarkForkWinnerAndTombstone(t *testing.T) {
 	for _, mode := range []string{"watermark", "fork", "tombstone"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			directory := t.TempDir()
 			store := &atomicFileFixture{directory: directory}
-			first := f.sign(t, f.header(t, RelayOffer, "edge", 1, ""), `{"resource_id":"edge","name":"first"}`)
+			first := f.sign(t, f.header(t, InboundLocator, "edge", 1, ""), `{"resource_id":"edge","name":"first"}`)
 			if _, err := Ingest(context.Background(), store, f.auth(), fixtureSchema(), first.Bytes(), f.now, f.limits); err != nil {
 				t.Fatal(err)
 			}
 			var latest SignedRecord
 			switch mode {
 			case "watermark":
-				latest = f.sign(t, f.header(t, RelayOffer, "edge", 2, first.Digest()), `{"resource_id":"edge","name":"second"}`)
+				latest = f.sign(t, f.header(t, InboundLocator, "edge", 2, first.Digest()), `{"resource_id":"edge","name":"second"}`)
 			case "fork":
-				latest = f.sign(t, f.header(t, RelayOffer, "edge", 1, ""), `{"resource_id":"edge","name":"conflict"}`)
+				latest = f.sign(t, f.header(t, InboundLocator, "edge", 1, ""), `{"resource_id":"edge","name":"conflict"}`)
 			case "tombstone":
-				latest = f.sign(t, f.header(t, RelayOffer, "edge", 2, first.Digest()), `{"resource_id":"edge","tombstone":true}`)
+				latest = f.sign(t, f.header(t, InboundLocator, "edge", 2, first.Digest()), `{"resource_id":"edge","tombstone":true}`)
 			}
 			if _, err := Ingest(context.Background(), store, f.auth(), fixtureSchema(), latest.Bytes(), f.now, f.limits); err != nil {
 				t.Fatal(err)
@@ -148,11 +148,15 @@ func TestAtomicFileFixtureRestartRetainsWatermarkForkAndTombstone(t *testing.T) 
 				t.Fatal(err)
 			}
 			view, _ := state.Lookup(first.Header().StreamID, f.now)
-			if state.Revision() != 2 {
+			if wantRevision := uint64(2); mode == "fork" && first.Digest() < latest.Digest() {
+				if state.Revision() != 1 {
+					t.Fatal("losing fork branch changed the state")
+				}
+			} else if state.Revision() != wantRevision {
 				t.Fatal("restart lost monotonic generation")
 			}
-			if mode == "fork" && !view.Quarantined {
-				t.Fatal("restart lost fork quarantine")
+			if mode == "fork" && view.Digest != min(first.Digest(), latest.Digest()) {
+				t.Fatal("restart lost the fork winner")
 			}
 			if mode == "tombstone" && !view.Tombstone {
 				t.Fatal("restart lost signed tombstone")
@@ -160,8 +164,10 @@ func TestAtomicFileFixtureRestartRetainsWatermarkForkAndTombstone(t *testing.T) 
 			if mode == "watermark" && view.Header.Sequence != 2 {
 				t.Fatal("restart rolled back head sequence")
 			}
-			if _, err := Ingest(context.Background(), reopened, f.auth(), fixtureSchema(), first.Bytes(), f.now, f.limits); err == nil {
-				t.Fatal("restart accepted an old record as a new head")
+			if mode != "fork" {
+				if _, err := Ingest(context.Background(), reopened, f.auth(), fixtureSchema(), first.Bytes(), f.now, f.limits); !errors.Is(err, ErrStale) {
+					t.Fatal("restart accepted an old record as a new head")
+				}
 			}
 		})
 	}
@@ -171,11 +177,11 @@ func TestFailedAndUncertainPersistenceNeverReturnsOptimisticSuccess(t *testing.T
 	f := newFixture(t)
 	directory := t.TempDir()
 	store := &atomicFileFixture{directory: directory}
-	first := f.sign(t, f.header(t, NodeProfile, "", 1, ""), `{"name":"first"}`)
+	first := f.sign(t, f.header(t, MemberProfile, "", 1, ""), `{"name":"first"}`)
 	if _, err := Ingest(context.Background(), store, f.auth(), fixtureSchema(), first.Bytes(), f.now, f.limits); err != nil {
 		t.Fatal(err)
 	}
-	second := f.sign(t, f.header(t, NodeProfile, "", 2, first.Digest()), `{"name":"second"}`)
+	second := f.sign(t, f.header(t, MemberProfile, "", 2, first.Digest()), `{"name":"second"}`)
 	store.failBefore = true
 	result, err := Ingest(context.Background(), store, f.auth(), fixtureSchema(), second.Bytes(), f.now, f.limits)
 	if err == nil || result != (Result{}) {
@@ -201,15 +207,15 @@ func TestFailedAndUncertainPersistenceNeverReturnsOptimisticSuccess(t *testing.T
 	}
 }
 
-func TestInterruptedFencePublicationFailsClosedWithoutResettingBook(t *testing.T) {
+func TestInterruptedFencePublicationFailsClosedWithoutResettingRealm(t *testing.T) {
 	f := newFixture(t)
 	directory := t.TempDir()
 	store := &atomicFileFixture{directory: directory}
-	first := f.sign(t, f.header(t, NodeProfile, "", 1, ""), `{"name":"first"}`)
+	first := f.sign(t, f.header(t, MemberProfile, "", 1, ""), `{"name":"first"}`)
 	if _, err := Ingest(context.Background(), store, f.auth(), fixtureSchema(), first.Bytes(), f.now, f.limits); err != nil {
 		t.Fatal(err)
 	}
-	second := f.sign(t, f.header(t, NodeProfile, "", 2, first.Digest()), `{"name":"second"}`)
+	second := f.sign(t, f.header(t, MemberProfile, "", 2, first.Digest()), `{"name":"second"}`)
 	store.failAfterFence = true
 	if _, err := Ingest(context.Background(), store, f.auth(), fixtureSchema(), second.Bytes(), f.now, f.limits); !errors.Is(err, ErrCommitUnknown) {
 		t.Fatal("interrupted publication not reported unknown")
@@ -222,35 +228,33 @@ func TestInterruptedFencePublicationFailsClosedWithoutResettingBook(t *testing.T
 		t.Fatal(err)
 	}
 	if _, err := Ingest(context.Background(), reopened, f.auth(), fixtureSchema(), first.Bytes(), f.now, f.limits); !errors.Is(err, ErrRollback) {
-		t.Fatal("missing initialized snapshot became an empty new book")
+		t.Fatal("missing initialized snapshot became an empty new realm state")
 	}
 }
 
-func TestCapacityReservesForkEvidenceAndSchemaFailuresDoNotPublish(t *testing.T) {
+func TestCapacityLimitAndSchemaFailuresDoNotPublish(t *testing.T) {
 	f := newFixture(t)
-	state := mustState(t, f.book)
-	first := f.sign(t, f.header(t, NodeProfile, "", 1, ""), `{"name":"first"}`)
+	state := mustState(t, f.home)
+	first := f.sign(t, f.header(t, MemberProfile, "", 1, ""), `{"name":"first"}`)
 	state, _ = f.apply(t, state, first)
-	snapshot, err := EncodeSnapshot(state, f.limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.limits.MaxSnapshotBytes = len(snapshot.Data) + f.limits.MaxEnvelopeBytes + 256
-	other := f.sign(t, f.header(t, NodePresence, "", 1, ""), `{"name":"second stream"}`)
+	f.limits.MaxSnapshotBytes = snapshotBound(state) + 16
+	other := f.sign(t, f.header(t, MemberPresence, "", 1, ""), `{"name":"second stream"}`)
 	if _, _, err := Apply(context.Background(), state, other.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrLimit) {
-		t.Fatal("store consumed its reserved evidence budget")
+		t.Fatal("state grew beyond its snapshot bound")
 	}
-	conflict := f.sign(t, f.header(t, NodeProfile, "", 1, ""), `{"name":"conflict"}`)
-	forked, _, err := Apply(context.Background(), state, conflict.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits)
-	if err != nil {
-		t.Fatal("reserved fork evidence could not be persisted", err)
+	f.limits = DefaultLimits()
+	f.limits.MaxStreamsPerOwner = 1
+	if _, _, err := Apply(context.Background(), state, other.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits); !errors.Is(err, ErrLimit) {
+		t.Fatal("per-writer stream limit ignored")
 	}
-	if _, _, ok := forked.ForkEvidence(first.Header().StreamID); !ok {
-		t.Fatal("fork was not quarantined")
-	}
-	bad := f.sign(t, f.header(t, NodeProfile, "", 2, first.Digest()), `{"unexpected":"sensitive-payload"}`)
-	_, _, err = Apply(context.Background(), state, bad.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits)
-	if !errors.Is(err, ErrSchema) || state.Revision() != 1 {
+	f.limits = DefaultLimits()
+	bad := f.sign(t, f.header(t, MemberProfile, "", 2, first.Digest()), `{"unexpected":"sensitive-payload"}`)
+	_, _, err := Apply(context.Background(), state, bad.Bytes(), f.auth(), fixtureSchema(), f.now, f.limits)
+	if !errors.Is(err, ErrSchema) || state.Revision() != 1 || strings.Contains(err.Error(), "sensitive") {
 		t.Fatal("invalid business payload changed state")
+	}
+	snapshot, err := EncodeSnapshot(state, f.limits)
+	if err != nil || len(snapshot.Data) > snapshotBound(state) {
+		t.Fatal("snapshot bound underestimates the encoded size", err)
 	}
 }
