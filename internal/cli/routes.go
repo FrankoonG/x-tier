@@ -55,7 +55,7 @@ func localRoute(g globals, args []string, out io.Writer) error {
 		if !ok {
 			return commandError{"route.unknown", errors.New("route intent does not exist")}
 		}
-		payload := map[string]any{"ok": true, "revision": cfg.Revision, "route_intent": intent, "binding_assurance": routeIntentAssurance(cfg, intent)}
+		payload := map[string]any{"ok": true, "revision": cfg.Revision, "route_intent": intent, "binding_assurance": configstore.RouteIntentAssurance(cfg, intent)}
 		if action == "explain" {
 			_, _, resolveErr := configstore.ResolveRouteIntent(cfg, args[1])
 			payload["configured_candidate_available"] = resolveErr == nil
@@ -172,16 +172,4 @@ func compileRouteDraft(g globals, cfg configstore.Config) error {
 		defer compiled.Policy.Close(context.Background())
 	}
 	return err
-}
-
-func routeIntentAssurance(cfg configstore.Config, intent configstore.RouteIntent) string {
-	if intent.Version == configstore.RouteIntentPathsVersion {
-		return "node_session_required"
-	}
-	for _, binding := range cfg.NodeSecurity {
-		if peer, _, ok := configstore.FindPeer(cfg.Peers, binding.PeerName); ok && peer.NodeID == intent.TerminalNodeID {
-			return "node_session_required"
-		}
-	}
-	return "xray_bearer"
 }
