@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useEventCallback } from './useEventCallback';
 
 export interface UseControllableStateOptions<T> {
   /** Controlled value. When not `undefined`, the component is controlled. */
@@ -17,9 +18,19 @@ export interface UseControllableStateOptions<T> {
  * view and `onChange` always fires — including when the parent controls the
  * value, which is the case consumers most often find broken elsewhere.
  *
- * Mode is decided per render by whether `value` is `undefined`, and a
- * development warning fires if a component flips between the two, because
- * that silently strands state and is otherwise very hard to diagnose.
+ * The setter is referentially stable, so it is safe in a dependency array and
+ * in a callback handed to a memoised child. The stability comes from
+ * `useEventCallback`, which parks the latest closure in an insertion effect,
+ * not from refs assigned during render. Under concurrent rendering React can
+ * run a render body and then throw the result away; a ref written there is
+ * left holding a value from an attempt the user never saw, and the next
+ * setter call compares against — or hands `onChange` — state that was never
+ * on screen.
+ *
+ * Mode is decided per render by whether `value` is `undefined`. Flipping
+ * between the two silently strands state, so it is reported in development —
+ * from an effect, once per flip, rather than from the render body, where a
+ * discarded or double-invoked render would report it again.
  */
 export function useControllableState<T>({
   value,
@@ -30,30 +41,24 @@ export function useControllableState<T>({
   const isControlled = value !== undefined;
   const current = isControlled ? (value as T) : uncontrolled;
 
-  // Keep the latest values in refs so the returned setter is stable across
-  // renders — an unstable setter defeats memoisation in every consumer.
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-  const currentRef = useRef(current);
-  currentRef.current = current;
-  const isControlledRef = useRef(isControlled);
-
-  if (import.meta.env?.DEV && isControlledRef.current !== isControlled) {
+  const wasControlled = useRef(isControlled);
+  useEffect(() => {
+    if (!import.meta.env?.DEV) return;
+    if (wasControlled.current === isControlled) return;
     console.warn(
       `[stratum] A component changed from ${
-        isControlledRef.current ? 'controlled to uncontrolled' : 'uncontrolled to controlled'
+        wasControlled.current ? 'controlled to uncontrolled' : 'uncontrolled to controlled'
       }. Decide once and keep \`value\` either always defined or always undefined.`,
     );
-  }
-  isControlledRef.current = isControlled;
+    wasControlled.current = isControlled;
+  }, [isControlled]);
 
-  const setValue = useCallback((next: T | ((prev: T) => T)) => {
-    const resolved =
-      typeof next === 'function' ? (next as (prev: T) => T)(currentRef.current) : next;
-    if (Object.is(resolved, currentRef.current)) return;
-    if (!isControlledRef.current) setUncontrolled(resolved);
-    onChangeRef.current?.(resolved);
-  }, []);
+  const setValue = useEventCallback((next: T | ((prev: T) => T)) => {
+    const resolved = typeof next === 'function' ? (next as (prev: T) => T)(current) : next;
+    if (Object.is(resolved, current)) return;
+    if (!isControlled) setUncontrolled(resolved);
+    onChange?.(resolved);
+  });
 
   return [current, setValue];
 }

@@ -2,7 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -81,7 +81,13 @@ export function ThemeProvider({
   const theme: ResolvedTheme =
     preference === 'system' ? (prefersDark ? 'dark' : 'light') : preference;
 
-  useEffect(() => {
+  // Written as the change commits, before paint, rather than in a passive
+  // effect. A passive effect may run after the browser has already painted the
+  // new render, so a component that read `theme` from this context and the
+  // stylesheet that keys off `data-theme` disagreed for a frame: a theme switch
+  // flashed a mix of both palettes, and anything measuring colours right after
+  // the update still saw the old ones.
+  useLayoutEffect(() => {
     const target = element ?? (typeof document !== 'undefined' ? document.documentElement : null);
     if (!target) return;
     target.setAttribute('data-theme', theme);
