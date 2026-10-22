@@ -1,0 +1,229 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"sync"
+	"time"
+
+	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/dataplane"
+	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmdir"
+	"github.com/FrankoonG/x-tier/internal/realmkey"
+	"github.com/FrankoonG/x-tier/internal/realmsync"
+	"github.com/FrankoonG/x-tier/internal/statestore"
+	"github.com/FrankoonG/x-tier/internal/xrayconfig"
+)
+
+// The daemon's realm service (14 WP2.6): the realm state machine over the
+// RealmKeyring and RealmDirectory objects, the per-tree directories and the
+// realm channel, served through the data plane's realm handler and dialled
+// through a private Xray instance. A change of the keyring is a committed
+// realm generation; the reconcile loop applies it on the same path as a
+// config revision (12 §12.2). Directory changes never recompile anything
+// (12 §6.1).
+
+// realmAwarePlane is a runtime plane that derives node accounts and routes
+// from realm state. ApplyRealms compiles cfg with the realm inputs and must
+// recompile when generation differs from the one it last applied, even if
+// the config revision did not change. The data plane provides it; until it
+// does, the realm service runs (directories sync, rotations are delivered)
+// but node inbounds keep waiting for a realm.
+type realmAwarePlane interface {
+	ApplyRealms(ctx context.Context, cfg configstore.Config, node *xrayconfig.NodeRealms, routes *xrayconfig.RouteRealms, generation uint64) error
+}
+
+// realmChannelPlane installs the realm-channel handler (dataplane.Plane).
+type realmChannelPlane interface {
+	SetRealmHandler(dataplane.RealmHandler)
+}
+
+// realmStartRetry spaces attempts to start the realm service while the node
+// has no identity yet.
+const realmStartRetry = 5 * time.Second
+
+type realmRuntime struct {
+	service *realmsync.Service
+	dialer  *realmsync.XrayDialer
+	node    identity.NodeID
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+// errRealmIdentity reports a configured node identity that is not the one
+// the identity seed derives; realm keys are bound to the seed's NodeID.
+var errRealmIdentity = errors.New("daemon: configured node identity differs from the identity seed")
+
+// startRealmRuntime opens the realm service. It returns nil and no error
+// while the node has no identity seed: realms need one, and the operator
+// creates it.
+func startRealmRuntime(ctx context.Context, store *statestore.Store, configuredNode string) (*realmRuntime, error) {
+	seed, err := identity.LoadStoreSeed(store)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	node, err := identity.FromSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	if configuredNode != "" && configuredNode != string(node.NodeID()) {
+		return nil, errRealmIdentity
+	}
+	recipient, err := realmkey.DeriveRecipientKey(seed)
+	if err != nil {
+		return nil, err
+	}
+	states, err := realmstate.Open(realmstate.Config{State: store, Identity: node, Recipient: recipient})
+	if err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	dialer, err := realmsync.NewXrayDialer(runCtx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	service, err := realmsync.Open(realmsync.Config{Store: states, Identity: node, Recipient: recipient.Public(), Dialer: dialer})
+	if err != nil {
+		cancel()
+		_ = dialer.Close()
+		return nil, err
+	}
+	runtime := &realmRuntime{service: service, dialer: dialer, node: node.NodeID(), cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(runtime.done)
+		service.Run(runCtx)
+	}()
+	return runtime, nil
+}
+
+func (r *realmRuntime) close() error {
+	if r == nil {
+		return nil
+	}
+	r.cancel()
+	err := r.service.Close()
+	<-r.done
+	return errors.Join(err, r.dialer.Close())
+}
+
+// realmState is the daemon's view of the realm service.
+type realmState struct {
+	mu          sync.Mutex
+	runtime     *realmRuntime
+	lastAttempt time.Time
+	lastError   error
+	// applied is the realm generation the plane last applied, plus one;
+	// zero means none.
+	applied uint64
+}
+
+// Realms returns the realm service, or nil while it is unavailable (no
+// identity seed yet, or it failed to start). The control API (14 WP2.7)
+// runs realm operations through it.
+func (d *Daemon) Realms() *realmsync.Service {
+	if d == nil {
+		return nil
+	}
+	d.realm.mu.Lock()
+	defer d.realm.mu.Unlock()
+	if d.realm.runtime == nil {
+		return nil
+	}
+	return d.realm.runtime.service
+}
+
+// RealmServiceError reports why the realm service is not running; nil when
+// it runs or when the node simply has no identity yet.
+func (d *Daemon) RealmServiceError() error {
+	d.realm.mu.Lock()
+	defer d.realm.mu.Unlock()
+	return d.realm.lastError
+}
+
+// ensureRealmRuntime starts the realm service if it is not running, at most
+// once per realmStartRetry, and installs its handler on the data plane.
+func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
+	d.realm.mu.Lock()
+	defer d.realm.mu.Unlock()
+	if d.realm.runtime != nil || d.stateStore == nil {
+		return
+	}
+	now := time.Now()
+	if !d.realm.lastAttempt.IsZero() && now.Sub(d.realm.lastAttempt) < realmStartRetry {
+		return
+	}
+	d.realm.lastAttempt = now
+	runtime, err := startRealmRuntime(d.ctx, d.stateStore, cfg.Node.NodeID)
+	d.realm.lastError = err
+	if err != nil || runtime == nil {
+		return
+	}
+	d.realm.runtime = runtime
+	runtime.service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, realmdir.Software{}))
+	if plane, ok := d.plane.(realmChannelPlane); ok {
+		service := runtime.service
+		plane.SetRealmHandler(func(ctx context.Context, conn *dataplane.RealmConn) error {
+			return service.ServeConn(ctx, conn)
+		})
+	}
+}
+
+// stopRealmRuntime removes the handler and closes the realm service.
+func (d *Daemon) stopRealmRuntime() error {
+	d.realm.mu.Lock()
+	runtime := d.realm.runtime
+	d.realm.runtime = nil
+	d.realm.mu.Unlock()
+	if runtime == nil {
+		return nil
+	}
+	if plane, ok := d.plane.(realmChannelPlane); ok {
+		plane.SetRealmHandler(nil)
+	}
+	return runtime.close()
+}
+
+// realmPending reports whether the plane has not yet applied the current
+// realm generation. A plane without realm support never is.
+func (d *Daemon) realmPending() bool {
+	if _, ok := d.plane.(realmAwarePlane); !ok {
+		return false
+	}
+	service := d.Realms()
+	if service == nil {
+		return false
+	}
+	d.realm.mu.Lock()
+	defer d.realm.mu.Unlock()
+	return d.realm.applied != service.KeyGeneration()+1
+}
+
+// applyPlane applies cfg, with the current realm inputs when the plane
+// takes them, and then republishes this node's directory records from the
+// applied configuration.
+func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
+	d.ensureRealmRuntime(cfg)
+	service := d.Realms()
+	if plane, ok := d.plane.(realmAwarePlane); ok && service != nil {
+		generation := service.KeyGeneration()
+		if err := plane.ApplyRealms(ctx, cfg, service.NodeRealms(), service.RouteRealms(), generation); err != nil {
+			return err
+		}
+		d.realm.mu.Lock()
+		d.realm.applied = generation + 1
+		d.realm.mu.Unlock()
+	} else if err := d.plane.Apply(ctx, cfg); err != nil {
+		return err
+	}
+	if service != nil {
+		service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, realmdir.Software{}))
+	}
+	return nil
+}
