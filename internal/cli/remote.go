@@ -231,43 +231,42 @@ func filterRemoteNodeRead(request controlapi.Request, allow []string, cfg config
 	if len(args) < 2 || args[0] != "local" {
 		return response, nil
 	}
-	filterInbound := args[1] == "status" || len(args) == 3 && args[1] == "inbound" && args[2] == "list"
-	filterProfiles := len(args) == 3 && args[1] == "xray" && args[2] == "profiles"
-	if !filterInbound && !filterProfiles {
+	status := args[1] == "status"
+	if !status && !(len(args) == 3 && args[1] == "inbound" && args[2] == "list") {
 		return response, nil
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal([]byte(response.Stdout), &doc) != nil {
 		return controlapi.Response{}, remotecontrol.ErrProtocol
 	}
-	if filterInbound {
-		var entries []map[string]json.RawMessage
-		if json.Unmarshal(doc["inbounds"], &entries) != nil {
-			return controlapi.Response{}, remotecontrol.ErrProtocol
-		}
-		kept := []map[string]json.RawMessage{}
-		for _, entry := range entries {
-			var purpose string
-			_ = json.Unmarshal(entry["purpose"], &purpose)
-			if purpose == "node" && remotecontrol.HasScope(allow, "node.read") || purpose == "user" && remotecontrol.HasScope(allow, "user.read") {
-				kept = append(kept, entry)
-			}
-		}
-		doc["inbounds"], _ = json.Marshal(kept)
+	var entries []map[string]json.RawMessage
+	if json.Unmarshal(doc["inbounds"], &entries) != nil {
+		return controlapi.Response{}, remotecontrol.ErrProtocol
 	}
-	if filterProfiles {
-		var profiles map[string]map[string]json.RawMessage
-		if json.Unmarshal(doc["xray_profiles"], &profiles) != nil {
-			return controlapi.Response{}, remotecontrol.ErrProtocol
+	kept := []map[string]json.RawMessage{}
+	for _, entry := range entries {
+		var purpose string
+		_ = json.Unmarshal(entry["purpose"], &purpose)
+		node, user := remotecontrol.HasScope(allow, "node.read"), remotecontrol.HasScope(allow, "user.read")
+		if purpose == "node" && node || purpose == "user" && user || purpose == "both" && node && user {
+			kept = append(kept, entry)
 		}
-		for id, profile := range profiles {
-			var kind string
-			_ = json.Unmarshal(profile["kind"], &kind)
-			if kind == "vless" && !remotecontrol.HasScope(allow, "node.read") || kind != "vless" && !remotecontrol.HasScope(allow, "user.read") {
-				delete(profiles, id)
+	}
+	doc["inbounds"], _ = json.Marshal(kept)
+	if status {
+		// Migration warnings name users, rules, inbounds and dropped peers.
+		// Only a caller who may read all of them sees the IDs; everyone else
+		// keeps the codes and counts.
+		if raw, present := doc["warnings"]; present && !(remotecontrol.HasScope(allow, "node.read") && remotecontrol.HasScope(allow, "user.read") && remotecontrol.HasScope(allow, "policy.read")) {
+			var warnings []map[string]json.RawMessage
+			if json.Unmarshal(raw, &warnings) != nil {
+				return controlapi.Response{}, remotecontrol.ErrProtocol
 			}
+			for _, warning := range warnings {
+				delete(warning, "ids")
+			}
+			doc["warnings"], _ = json.Marshal(warnings)
 		}
-		doc["xray_profiles"], _ = json.Marshal(profiles)
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
