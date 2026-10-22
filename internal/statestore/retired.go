@@ -2,12 +2,15 @@ package statestore
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 )
 
 // LegacyDirectory holds retired state objects. A retired object is moved
@@ -31,11 +34,35 @@ var retiredObjectNames = []string{
 	"books-fence.v1.json",
 	"books-enrollment.v1.json",
 	"books-pending.v1.json",
+	// The peer credential quarantine ledger, removed with manual peers.
+	"peer-credential-quarantines.v1.json",
+}
+
+// Credential recovery forensic and audit records carry their creation time
+// and a nonce in their names; they were removed with the ledger they audited.
+const retiredCredentialRecoveryPrefix = "credential-recovery"
+
+func retiredCredentialRecoveryRecordName(name string) bool {
+	parts := strings.Split(name, ".")
+	if len(parts) != 6 || parts[0] != retiredCredentialRecoveryPrefix || parts[1] != "forensic" && parts[1] != "audit" || parts[5] != "json" {
+		return false
+	}
+	if len(parts[2]) != len("20060102T150405") || len(parts[3]) != 9 {
+		return false
+	}
+	if _, err := time.Parse("20060102T150405.000000000", parts[2]+"."+parts[3]); err != nil {
+		return false
+	}
+	if len(parts[4]) != 32 || parts[4] != strings.ToLower(parts[4]) {
+		return false
+	}
+	_, err := hex.DecodeString(parts[4])
+	return err == nil
 }
 
 // RetiredObjectName reports a file name of a retired object.
 func RetiredObjectName(name string) bool {
-	return slices.Contains(retiredObjectNames, name)
+	return slices.Contains(retiredObjectNames, name) || retiredCredentialRecoveryRecordName(name)
 }
 
 // RetireLegacyObjects moves every retired object found in the state
@@ -49,7 +76,17 @@ func (s *Store) RetireLegacyObjects() ([]string, error) {
 		return nil, fmt.Errorf("statestore.closed")
 	}
 	present := []string{}
-	for _, name := range retiredObjectNames {
+	candidates := slices.Clone(retiredObjectNames)
+	entries, err := fs.ReadDir(s.state.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if retiredCredentialRecoveryRecordName(entry.Name()) {
+			candidates = append(candidates, entry.Name())
+		}
+	}
+	for _, name := range candidates {
 		info, err := s.state.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

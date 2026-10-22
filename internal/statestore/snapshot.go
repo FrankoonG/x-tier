@@ -53,7 +53,7 @@ func (s *ProtectedSnapshot) Destroy() {
 
 // Fixed objects are explicit. Future enum additions require this format's
 // source inventory to be reviewed, rather than silently omitted from backup.
-var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, PeerCredentialQuarantineLedger, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, ForwardingJournal, ForwardingEnrollment}
+var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, ForwardingJournal, ForwardingEnrollment}
 
 func snapshotObjectNames() map[string]bool {
 	result := map[string]bool{}
@@ -64,7 +64,7 @@ func snapshotObjectNames() map[string]bool {
 	return result
 }
 func SnapshotObjectName(name string) bool {
-	return snapshotObjectNames()[name] || name == legacyMigrationIntentName || name == legacyMigrationCompleteName || validCredentialRecoveryRecordNameOfAnyKind(name)
+	return snapshotObjectNames()[name] || name == legacyMigrationIntentName || name == legacyMigrationCompleteName
 }
 
 // snapshotFileName also admits retired objects: a store that has not started

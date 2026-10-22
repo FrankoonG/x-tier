@@ -71,9 +71,6 @@ func newBackupFixture(t *testing.T) *backupFixture {
 	if _, err := store.CreateBackup([]byte("historical-config-not-part-of-complete-state-snapshot")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateCredentialRecoveryAudit([]byte(`{"evidence":"preserved-audit"}`)); err != nil {
-		t.Fatal(err)
-	}
 	snapshot, err := store.ExportProtectedSnapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +359,7 @@ func TestAgeRejectsTamperingAndCrossOSRestore(t *testing.T) {
 }
 
 func TestSnapshotFixedAuthorityObjectInventoryIncludesUsageAndGeodata(t *testing.T) {
-	for _, name := range []string{"control-token.v1", "web-token.v1", "identity-seed.v1.json", "last-known-good.json", "peer-credential-quarantines.v1.json", "config-revision-high-water.v1.json", "rejected-config.json", "pre-migration-config.json", "web-account.v1.json", "web-account-enrolled.v1", "tls-certificates.v1.json", "tls-enrolled.v1", "user-usage.v1.json", "user-usage-fence.v1.json", "user-usage-enrollment.v1.json", "user-usage-pending.v1.json", "geodata-blobs.v1.json"} {
+	for _, name := range []string{"control-token.v1", "web-token.v1", "identity-seed.v1.json", "last-known-good.json", "config-revision-high-water.v1.json", "rejected-config.json", "pre-migration-config.json", "web-account.v1.json", "web-account-enrolled.v1", "tls-certificates.v1.json", "tls-enrolled.v1", "user-usage.v1.json", "user-usage-fence.v1.json", "user-usage-enrollment.v1.json", "user-usage-pending.v1.json", "geodata-blobs.v1.json"} {
 		if !statestore.SnapshotObjectName(name) {
 			t.Fatal("missing durable authority object", name)
 		}

@@ -121,3 +121,51 @@ func TestRetiredObjectMoveResumesButNeverOverwrites(t *testing.T) {
 		t.Fatal("the object set aside changed", err)
 	}
 }
+
+// The peer credential ledger and its recovery records were removed with
+// manual peers; they are retired like every other removed object.
+func TestPeerCredentialLedgerAndRecoveryRecordsAreRetired(t *testing.T) {
+	store := openTestStore(t, filepath.Join(canonicalTempDir(t), "config.json"))
+	defer store.Close()
+	if err := store.CreateConfigExclusive([]byte(`{"retired":"fixture"}`)); err != nil {
+		t.Fatal(err)
+	}
+	retired := []string{
+		"peer-credential-quarantines.v1.json",
+		"credential-recovery.audit.20260901T101112.123456789.0123456789abcdef0123456789abcdef.json",
+		"credential-recovery.forensic.20260901T101112.123456789.fedcba9876543210fedcba9876543210.json",
+	}
+	for _, name := range retired {
+		if !RetiredObjectName(name) || SnapshotObjectName(name) {
+			t.Fatalf("%s is not classified as retired only", name)
+		}
+		if err := createExclusiveInRoot(store.state, store.stateDir, name, []byte(`{"retired":true}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"credential-recovery.audit.bad.json", "credential-recovery.other.20260901T101112.123456789.0123456789abcdef0123456789abcdef.json"} {
+		if RetiredObjectName(name) {
+			t.Fatalf("%s is classified as a retired record", name)
+		}
+	}
+	moved, err := store.RetireLegacyObjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(moved)
+	want := slices.Clone(retired)
+	slices.Sort(want)
+	if !slices.Equal(moved, want) {
+		t.Fatalf("moved %v, want %v", moved, want)
+	}
+	snapshot, err := store.ExportProtectedSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Destroy()
+	for _, name := range retired {
+		if _, exported := snapshot.Objects[name]; exported {
+			t.Fatalf("retired %s was exported", name)
+		}
+	}
+}

@@ -52,23 +52,22 @@ func TestObjectNamesPreserveEnumerationAndMapToOwnedFiles(t *testing.T) {
 		{WebToken, 4, "web-token.v1"},
 		{IdentitySeed, 5, "identity-seed.v1.json"},
 		{LastKnownGood, 6, "last-known-good.json"},
-		{PeerCredentialQuarantineLedger, 7, "peer-credential-quarantines.v1.json"},
-		{ConfigRevisionHighWater, 8, "config-revision-high-water.v1.json"},
-		{RejectedConfig, 9, "rejected-config.json"},
-		{PreMigrationConfig, 10, "pre-migration-config.json"},
-		{WebAccount, 11, "web-account.v1.json"},
-		{WebAccountEnrollment, 12, "web-account-enrolled.v1"},
-		{TLSCertificates, 13, "tls-certificates.v1.json"},
-		{TLSEnrollment, 14, "tls-enrolled.v1"},
-		{UserUsage, 15, "user-usage.v1.json"},
-		{UserUsageFence, 16, "user-usage-fence.v1.json"},
-		{UserUsageEnrollment, 17, "user-usage-enrollment.v1.json"},
-		{UserUsagePending, 18, "user-usage-pending.v1.json"},
-		{GeodataBlob, 19, "geodata-blobs.v1.json"},
-		{ConnectivityJournal, 20, "connectivity-leases.v1.json"},
-		{ConnectivityEnrollment, 21, "connectivity-enrollment.v1"},
-		{ForwardingJournal, 22, "forwarding-leases.v1.json"},
-		{ForwardingEnrollment, 23, "forwarding-enrollment.v1"},
+		{ConfigRevisionHighWater, 7, "config-revision-high-water.v1.json"},
+		{RejectedConfig, 8, "rejected-config.json"},
+		{PreMigrationConfig, 9, "pre-migration-config.json"},
+		{WebAccount, 10, "web-account.v1.json"},
+		{WebAccountEnrollment, 11, "web-account-enrolled.v1"},
+		{TLSCertificates, 12, "tls-certificates.v1.json"},
+		{TLSEnrollment, 13, "tls-enrolled.v1"},
+		{UserUsage, 14, "user-usage.v1.json"},
+		{UserUsageFence, 15, "user-usage-fence.v1.json"},
+		{UserUsageEnrollment, 16, "user-usage-enrollment.v1.json"},
+		{UserUsagePending, 17, "user-usage-pending.v1.json"},
+		{GeodataBlob, 18, "geodata-blobs.v1.json"},
+		{ConnectivityJournal, 19, "connectivity-leases.v1.json"},
+		{ConnectivityEnrollment, 20, "connectivity-enrollment.v1"},
+		{ForwardingJournal, 21, "forwarding-leases.v1.json"},
+		{ForwardingEnrollment, 22, "forwarding-enrollment.v1"},
 	}
 	for _, test := range tests {
 		if test.object != test.value {
@@ -88,42 +87,6 @@ func TestObjectNamesPreserveEnumerationAndMapToOwnedFiles(t *testing.T) {
 	}
 	if _, err := objectName(ForwardingEnrollment + 1); err == nil {
 		t.Fatal("objectName accepted Object after the known enumeration")
-	}
-}
-
-func TestPeerCredentialQuarantineLedgerSecureReadWrite(t *testing.T) {
-	dir := canonicalTempDir(t)
-	store := openTestStore(t, filepath.Join(dir, "config.json"))
-	defer store.Close()
-
-	initial := []byte(`{"version":1,"peers":{"peer-a":{"reason":"credential-mismatch"}}}`)
-	if err := store.CreateExclusive(PeerCredentialQuarantineLedger, initial); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.CreateExclusive(PeerCredentialQuarantineLedger, []byte("overwrite")); !errors.Is(err, fs.ErrExist) {
-		t.Fatalf("second exclusive create error=%v, want fs.ErrExist", err)
-	}
-	if _, err := store.Read(PeerCredentialQuarantineLedger, int64(len(initial)-1)); err == nil {
-		t.Fatal("ledger read ignored size limit")
-	}
-	payload, err := store.Read(PeerCredentialQuarantineLedger, int64(len(initial)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(payload, initial) {
-		t.Fatalf("initial ledger=%q, want %q", payload, initial)
-	}
-
-	replacement := []byte(`{"version":1,"peers":{}}`)
-	if err := store.Replace(PeerCredentialQuarantineLedger, replacement); err != nil {
-		t.Fatal(err)
-	}
-	payload, err = store.Read(PeerCredentialQuarantineLedger, int64(len(replacement)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(payload, replacement) {
-		t.Fatalf("replacement ledger=%q, want %q", payload, replacement)
 	}
 }
 

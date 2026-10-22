@@ -39,7 +39,6 @@ const (
 	WebToken
 	IdentitySeed
 	LastKnownGood
-	PeerCredentialQuarantineLedger
 	ConfigRevisionHighWater
 	RejectedConfig
 	PreMigrationConfig
@@ -719,8 +718,6 @@ func objectName(object Object) (string, error) {
 		return "identity-seed.v1.json", nil
 	case LastKnownGood:
 		return "last-known-good.json", nil
-	case PeerCredentialQuarantineLedger:
-		return "peer-credential-quarantines.v1.json", nil
 	case ConfigRevisionHighWater:
 		return "config-revision-high-water.v1.json", nil
 	case RejectedConfig:
