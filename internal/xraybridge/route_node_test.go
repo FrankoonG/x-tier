@@ -17,11 +17,11 @@ import (
 )
 
 const (
-	nodeRealm    realm.RealmID = "realm-aaaaaaaaaaaaaaaaaaaaaaaaaa"
-	nodeHandle                 = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:1"
-	userHandle                 = "xu.user"
-	staleHandle                = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:0"
-	unknownHandle              = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:9"
+	nodeRealm     realm.RealmID = "realm-aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	nodeHandle                  = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:1"
+	userHandle                  = "xu.user"
+	staleHandle                 = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:0"
+	unknownHandle               = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:9"
 )
 
 type realmFunc func(context.Context, RealmRequest, net.Conn) error
