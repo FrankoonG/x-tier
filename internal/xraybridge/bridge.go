@@ -360,6 +360,9 @@ func (h *Handler) requestFromContext(ctx context.Context) (RouteKind, UserReques
 		return 0, UserRequest{}, ErrInvalidTarget
 	}
 	if target.Network == xnet.Network_UDP {
+		// RouteNode refuses UDP wholesale only until WP2.5 resolves the
+		// principal first: then user principals on a both inbound keep the
+		// packet egress, and node principals stay TCP-only (12 §10.3).
 		if route == RouteCarrier || route == RouteNode || h.packetEgress == nil {
 			return 0, UserRequest{}, ErrUnsupportedUDP
 		}
