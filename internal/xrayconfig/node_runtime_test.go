@@ -139,7 +139,7 @@ func TestRotationOnALiveBothListener(t *testing.T) {
 	in.Listen = address
 	compile := func(now time.Time) (*core.InboundHandlerConfig, map[string]realm.Principal) {
 		t.Helper()
-		built, principals, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, now)
+		built, principals, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, now)
 		if err != nil {
 			t.Fatal(err)
 		}

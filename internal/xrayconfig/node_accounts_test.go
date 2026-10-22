@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -142,7 +143,7 @@ func TestCompileTwoRealmsAndManagedUserOnOneBothInbound(t *testing.T) {
 	realms := &NodeRealms{Node: node, Keys: ring, Realms: []realm.RealmID{second.id, first.id, first.id}}
 	cfg, in := bothFixture(testUUID)
 
-	built, principals, users, status, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
+	built, principals, _, users, status, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestCompileTwoRealmsAndManagedUserOnOneBothInbound(t *testing.T) {
 		t.Fatalf("status = %+v", status)
 	}
 
-	again, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
+	again, _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
 	if err != nil || !proto.Equal(built, again) {
 		t.Fatal("compile is not deterministic")
 	}
@@ -257,7 +258,7 @@ func TestCompileRefusesUserAccountEquivalentToDerivedAccount(t *testing.T) {
 		t.Fatal("fixture did not change the UUID")
 	}
 	cfg, in := bothFixture(twin)
-	_, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Node: node, Keys: ring, Realms: []realm.RealmID{r.id}}, compileClock)
+	_, _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Node: node, Keys: ring, Realms: []realm.RealmID{r.id}}, compileClock)
 	if !errors.Is(err, xraycredential.ErrCredentialCollision) {
 		t.Fatalf("compile = %v, want a credential collision", err)
 	}
@@ -282,7 +283,7 @@ func TestRotationReclassesOldAccountsStaleUntilTheWindowCloses(t *testing.T) {
 	node := testNodeID(t)
 	realms := &NodeRealms{Node: node, Keys: ring, Realms: []realm.RealmID{r.id}}
 	cfg, in := bothFixture(testUUID)
-	_, before, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
+	_, before, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func TestRotationReclassesOldAccountsStaleUntilTheWindowCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.keys = append(r.keys, key)
-	built, after, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
+	built, after, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +311,7 @@ func TestRotationReclassesOldAccountsStaleUntilTheWindowCloses(t *testing.T) {
 		t.Fatal("stale account lost its catch-up scope")
 	}
 
-	_, expired, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock.Add(realmkey.CatchupWindow+time.Second))
+	_, expired, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock.Add(realmkey.CatchupWindow+time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +321,7 @@ func TestRotationReclassesOldAccountsStaleUntilTheWindowCloses(t *testing.T) {
 
 	many := realmkey.NewKeyRing()
 	long := newTestRealm(t, many, realmkey.CatchupEpochs+3, compileClock)
-	_, principals, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Node: node, Keys: many, Realms: []realm.RealmID{long.id}}, compileClock)
+	_, principals, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Node: node, Keys: many, Realms: []realm.RealmID{long.id}}, compileClock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,15 +333,72 @@ func TestRotationReclassesOldAccountsStaleUntilTheWindowCloses(t *testing.T) {
 	}
 }
 
+// 11 §10.5 rule 6: concurrent-rotation resolution can replace the key of the
+// current epoch. The handle and principal stay the same, so only the
+// published key fingerprint tells the data plane that the account changed.
+func TestKeyReplacementAtTheSameEpochChangesTheFingerprintOnly(t *testing.T) {
+	ring := realmkey.NewKeyRing()
+	r := newTestRealm(t, ring, 2, compileClock.Add(-time.Hour))
+	node := testNodeID(t)
+	realms := &NodeRealms{Node: node, Keys: ring, Realms: []realm.RealmID{r.id}}
+	cfg, in := bothFixture(testUUID)
+	_, before, beforePrints, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(beforePrints) != len(before) {
+		t.Fatalf("fingerprints for %d of %d accounts", len(beforePrints), len(before))
+	}
+	for handle, print := range beforePrints {
+		if len(print) != 16 || strings.Contains(print, testUUID) {
+			t.Fatalf("fingerprint of %s = %q", handle, print)
+		}
+	}
+	if beforePrints[handleOf(r, 1)] == beforePrints[handleOf(r, 2)] {
+		t.Fatal("two epochs share a fingerprint")
+	}
+
+	winner, _ := realmkey.GenerateKey()
+	if err := ring.ReplaceCurrent(r.id, 2, winner); err != nil {
+		t.Fatal(err)
+	}
+	_, after, afterPrints, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(before, after) {
+		t.Fatalf("principals changed with the key: %+v -> %+v", before, after)
+	}
+	if afterPrints[handleOf(r, 2)] == beforePrints[handleOf(r, 2)] {
+		t.Fatal("replacing the current key kept its fingerprint")
+	}
+	if afterPrints[handleOf(r, 1)] != beforePrints[handleOf(r, 1)] {
+		t.Fatal("replacing the current key changed a stale account's fingerprint")
+	}
+
+	compiled, err := CompileWith(testConfig(), CompileOptions{Realms: realms, Now: compileClock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compiled.NodeAccountFingerprints) != len(compiled.NodePrincipals) || len(compiled.NodePrincipals) == 0 {
+		t.Fatalf("compiled %d fingerprints for %d principals", len(compiled.NodeAccountFingerprints), len(compiled.NodePrincipals))
+	}
+	for key := range compiled.NodePrincipals {
+		if compiled.NodeAccountFingerprints[key] == "" {
+			t.Fatalf("principal %q has no fingerprint", key)
+		}
+	}
+}
+
 func TestNodeInboundWithoutRealmOrUsersWaits(t *testing.T) {
 	cfg, in := bothFixture(testUUID)
 	cfg.Users = nil
-	built, principals, _, status, err := compileNodeInbound(cfg, in, bothTag, nil, nil, compileClock)
+	built, principals, _, _, status, err := compileNodeInbound(cfg, in, bothTag, nil, nil, compileClock)
 	if err != nil || built != nil || len(principals) != 0 || !status.WaitingForRealm {
 		t.Fatalf("built=%v principals=%d status=%+v err=%v", built != nil, len(principals), status, err)
 	}
 	cfg, in = bothFixture(testUUID)
-	built, principals, users, status, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Keys: realmkey.NewKeyRing()}, compileClock)
+	built, principals, _, users, status, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Keys: realmkey.NewKeyRing()}, compileClock)
 	if err != nil || built == nil || len(principals) != 0 || len(users) != 1 || status.WaitingForRealm {
 		t.Fatal("a both inbound with users but no realm must serve its users")
 	}
@@ -352,15 +410,15 @@ func TestNodeInboundRefusesPlaintextOffIsolatedEndpointsAndNonNodeProtocols(t *t
 	realms := &NodeRealms{Node: testNodeID(t), Keys: ring, Realms: []realm.RealmID{r.id}}
 	cfg, in := bothFixture(testUUID)
 	in.Listen = "203.0.113.5:443"
-	if _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock); err == nil || !strings.Contains(err.Error(), "TLS or REALITY") {
+	if _, _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock); err == nil || !strings.Contains(err.Error(), "TLS or REALITY") {
 		t.Fatalf("public plaintext node inbound compiled: %v", err)
 	}
 	cfg, in = bothFixture(testUUID)
 	in.Protocol = "shadowsocks"
-	if _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock); !errors.Is(err, xraycarrierprofile.ErrNodeProtocol) {
+	if _, _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock); !errors.Is(err, xraycarrierprofile.ErrNodeProtocol) {
 		t.Fatalf("shadowsocks node inbound compiled: %v", err)
 	}
-	if _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Keys: nil, Realms: []realm.RealmID{r.id}}, compileClock); err == nil {
+	if _, _, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Keys: nil, Realms: []realm.RealmID{r.id}}, compileClock); err == nil {
 		t.Fatal("realms without a keyring compiled")
 	}
 }

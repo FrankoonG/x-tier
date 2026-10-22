@@ -60,6 +60,9 @@ type nodeAccount struct {
 	handle     string
 	principal  realm.Principal
 	credential realmkey.InboundCredential
+	// fingerprint is the public fingerprint of the realm key the account
+	// was derived from (11 §3.4).
+	fingerprint string
 }
 
 // nodeProtocol maps the configured protocol of a node inbound to the
@@ -113,6 +116,10 @@ func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.
 			if err != nil {
 				return nil, fmt.Errorf("%w: realm root", ErrNodeRealms)
 			}
+			fingerprint, err := root.Fingerprint()
+			if err != nil {
+				return nil, fmt.Errorf("%w: realm key fingerprint", ErrNodeRealms)
+			}
 			credential, err := realmkey.DeriveInboundCredential(root, target)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrNodeRealms, err)
@@ -131,7 +138,7 @@ func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.
 			if !xrayrt.NodeAccountHandle(handle) {
 				return nil, fmt.Errorf("%w: handle form", ErrNodeRealms)
 			}
-			accounts = append(accounts, nodeAccount{handle: handle, principal: principal, credential: credential})
+			accounts = append(accounts, nodeAccount{handle: handle, principal: principal, credential: credential, fingerprint: fingerprint.String()})
 		}
 	}
 	return accounts, nil
@@ -151,15 +158,22 @@ func withinCatchupWindow(position int, supersededAt, now time.Time) bool {
 // silently serving one of them (12 §11). It returns a nil config when the
 // inbound has no account at all; then no listener is opened.
 //
+// fingerprints maps each node account handle to the public fingerprint of
+// the realm key it was derived from. A handle names realm and epoch only, so
+// when concurrent-rotation resolution replaces the key of the current epoch
+// (11 §10.5 rule 6) the handle and principal stay the same while the
+// credential changes; the fingerprint is what tells the data plane to end
+// everything admitted under the losing key.
+//
 // Node credentials go from their redacting carrier straight into the Xray
 // config, which stays in memory. Nothing derived reaches config.json, the
 // Compiled metadata, errors or logs: only handles and principals do.
-func compileNodeInbound(cfg configstore.Config, in configstore.InboundConfig, tag string, certificates CertificateSource, realms *NodeRealms, now time.Time) (*core.InboundHandlerConfig, map[string]realm.Principal, map[string]string, NodeInbound, error) {
+func compileNodeInbound(cfg configstore.Config, in configstore.InboundConfig, tag string, certificates CertificateSource, realms *NodeRealms, now time.Time) (built *core.InboundHandlerConfig, principals map[string]realm.Principal, fingerprints map[string]string, userPrincipals map[string]string, status NodeInbound, err error) {
 	inboundID := configstore.EffectiveInboundID(in)
 	protocol := configstore.EffectiveInboundProtocol(in)
-	status := NodeInbound{InboundID: inboundID, Purpose: in.Purpose, Protocol: protocol}
-	fail := func(err error) (*core.InboundHandlerConfig, map[string]realm.Principal, map[string]string, NodeInbound, error) {
-		return nil, nil, nil, NodeInbound{}, fmt.Errorf("xrayconfig: inbound %s: %w", inboundID, err)
+	status = NodeInbound{InboundID: inboundID, Purpose: in.Purpose, Protocol: protocol}
+	fail := func(err error) (*core.InboundHandlerConfig, map[string]realm.Principal, map[string]string, map[string]string, NodeInbound, error) {
+		return nil, nil, nil, nil, NodeInbound{}, fmt.Errorf("xrayconfig: inbound %s: %w", inboundID, err)
 	}
 	canonical, ok := nodeProtocol(protocol)
 	if !ok || !xraycarrierprofile.NodeProtocol(protocol) {
@@ -184,7 +198,7 @@ func compileNodeInbound(cfg configstore.Config, in configstore.InboundConfig, ta
 			return fail(err)
 		}
 	}
-	userPrincipals := make(map[string]string, len(users))
+	userPrincipals = make(map[string]string, len(users))
 	userEntries := make([]json.RawMessage, 0, len(users))
 	for _, user := range users {
 		if err := collisions.Add(user.principal, user.secret); err != nil {
@@ -205,9 +219,10 @@ func compileNodeInbound(cfg configstore.Config, in configstore.InboundConfig, ta
 	}
 	if len(accounts) == 0 && len(users) == 0 {
 		status.WaitingForRealm = true
-		return nil, nil, userPrincipals, status, nil
+		return nil, nil, nil, userPrincipals, status, nil
 	}
-	principals := make(map[string]realm.Principal, len(accounts))
+	principals = make(map[string]realm.Principal, len(accounts))
+	fingerprints = make(map[string]string, len(accounts))
 	entries := make([]json.RawMessage, 0, len(accounts))
 	defer func() {
 		for _, entry := range entries {
@@ -233,6 +248,7 @@ func compileNodeInbound(cfg configstore.Config, in configstore.InboundConfig, ta
 		}
 		entries = append(entries, entry)
 		principals[account.handle] = account.principal
+		fingerprints[account.handle] = account.fingerprint
 		status.Accounts = append(status.Accounts, account.handle)
 	}
 	slices.Sort(status.Accounts)
@@ -271,10 +287,10 @@ func compileNodeInbound(cfg configstore.Config, in configstore.InboundConfig, ta
 		}
 		defer clear(config.TLSPrivateKey)
 	}
-	built, err := xraynative.Build(config)
+	built, err = xraynative.Build(config)
 	if err != nil {
 		return fail(fmt.Errorf("configuration is invalid: %w", err))
 	}
 	status.AccountsInPlace = xrayrt.AccountsInPlace(built)
-	return built, principals, userPrincipals, status, nil
+	return built, principals, fingerprints, userPrincipals, status, nil
 }

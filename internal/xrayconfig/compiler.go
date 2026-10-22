@@ -68,6 +68,13 @@ type Compiled struct {
 	// reach catchup. The data plane authorises by this table alone and must
 	// never parse a handle. It holds no secret.
 	NodePrincipals map[string]realm.Principal
+	// NodeAccountFingerprints maps the same keys to the public fingerprint
+	// of the realm key each account was derived from (11 §3.4). A handle
+	// names realm and epoch only: when concurrent-rotation resolution
+	// replaces the key of an epoch (11 §10.5 rule 6) the principal stays the
+	// same and only the fingerprint changes, and the data plane must end
+	// everything admitted under the replaced key.
+	NodeAccountFingerprints map[string]string
 	// NodeInbounds describes every enabled node and both inbound by tag,
 	// without credentials.
 	NodeInbounds map[string]NodeInbound
@@ -124,16 +131,17 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 	original := cfg
 	var err error
 	result := Compiled{
-		Routes:            make(map[string]InboundRoute),
-		WaitingForRealm:   make(map[string]bool),
-		NodePrincipals:    make(map[string]realm.Principal),
-		NodeInbounds:      make(map[string]NodeInbound),
-		Listeners:         make(map[string]string),
-		RequiredListeners: make(map[string]bool),
-		RouteIntents:      make(map[string]DirectRouteBinding),
-		ManagedPrincipals: make(map[string]map[string]string),
-		InboundIDs:        make(map[string]string),
-		Users:             maps.Clone(cfg.Users),
+		Routes:                  make(map[string]InboundRoute),
+		WaitingForRealm:         make(map[string]bool),
+		NodePrincipals:          make(map[string]realm.Principal),
+		NodeAccountFingerprints: make(map[string]string),
+		NodeInbounds:            make(map[string]NodeInbound),
+		Listeners:               make(map[string]string),
+		RequiredListeners:       make(map[string]bool),
+		RouteIntents:            make(map[string]DirectRouteBinding),
+		ManagedPrincipals:       make(map[string]map[string]string),
+		InboundIDs:              make(map[string]string),
+		Users:                   maps.Clone(cfg.Users),
 	}
 	outbounds := []*core.OutboundHandlerConfig{{
 		Tag:           GenerationGuardTag,
@@ -256,7 +264,7 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 				}
 				route.PeerTag = binding.OutboundTag
 			}
-			built, principals, users, status, err := compileNodeInbound(cfg, inbound, tag, certificates, options.Realms, now.UTC())
+			built, principals, fingerprints, users, status, err := compileNodeInbound(cfg, inbound, tag, certificates, options.Realms, now.UTC())
 			if err != nil {
 				return Compiled{}, err
 			}
@@ -273,6 +281,7 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 			result.Inbounds = append(result.Inbounds, built)
 			for handle, principal := range principals {
 				result.NodePrincipals[CarrierAccountKey(tag, handle)] = principal
+				result.NodeAccountFingerprints[CarrierAccountKey(tag, handle)] = fingerprints[handle]
 			}
 		default:
 			return Compiled{}, fmt.Errorf("xrayconfig: inbound %q has unsupported purpose %q", configstore.EffectiveInboundID(inbound), inbound.Purpose)
