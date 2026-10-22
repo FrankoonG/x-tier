@@ -38,13 +38,10 @@ func Classify(args []string) (Operation, error) {
 			return Operation{}, ErrCommand
 		}
 	}
-	if args[0] == "path" && len(args) >= 3 && (args[1] == "compile" || args[1] == "explain") {
-		return Operation{Scope: "node.read"}, nil
-	}
 	if len(args) < 2 || args[0] != "local" {
 		return Operation{}, ErrCommand
 	}
-	if args[1] == "status" && len(args) == 2 || args[1] == "peers" && len(args) == 2 || args[1] == "topology" && len(args) == 2 {
+	if args[1] == "status" && len(args) == 2 {
 		return Operation{Scope: "node.read"}, nil
 	}
 	if args[1] == "reload" && len(args) == 2 {
@@ -76,32 +73,6 @@ func Classify(args []string) (Operation, error) {
 		default:
 			return op, ErrCommand
 		}
-	case "peer":
-		if action == "egress" {
-			return op, ErrCommand
-		}
-		if action == "trust" {
-			if len(args) < 4 {
-				return op, ErrCommand
-			}
-			switch args[3] {
-			case "list", "explain":
-				op.Scope = "node.read"
-			case "set", "revoke":
-				op.Scope = "node.write"
-				op.Mutation = true
-			default:
-				return op, ErrCommand
-			}
-		} else {
-			switch action {
-			case "add", "set", "enable", "disable", "remove":
-				op.Scope = "node.write"
-				op.Mutation = true
-			default:
-				return op, ErrCommand
-			}
-		}
 	case "inbound":
 		switch action {
 		case "list", "protocols":
@@ -114,26 +85,6 @@ func Classify(args []string) (Operation, error) {
 			}
 		default:
 			return op, ErrCommand
-		}
-	case "xray":
-		if action == "profiles" {
-			op.Scope = "node.read"
-			break
-		}
-		if action != "profile" || len(args) < 4 {
-			return op, ErrCommand
-		}
-		switch args[3] {
-		case "validate":
-			op.Scope = "node.read"
-		case "add", "remove":
-			op.Scope = "node.write"
-			op.Mutation = true
-		default:
-			return op, ErrCommand
-		}
-		if len(args) > 4 {
-			op.Resource = args[4]
 		}
 	case "user":
 		switch action {
@@ -160,27 +111,7 @@ func Classify(args []string) (Operation, error) {
 			return op, ErrCommand
 		}
 		op.Scope = "node.read"
-	case "forward", "node-security":
-		switch action {
-		case "list", "show", "status":
-			op.Scope = "node.read"
-		case "put", "remove", "enable", "disable":
-			op.Scope = "node.write"
-			op.Mutation = true
-		default:
-			return op, ErrCommand
-		}
-	case "traversal":
-		switch action {
-		case "status":
-			op.Scope = "node.read"
-		case "prepare", "accept", "remove":
-			op.Scope = "node.write"
-			op.Mutation = true
-		default:
-			return op, ErrCommand
-		}
-	case "rule", "dns", "route", "geodata", "egress":
+	case "rule", "dns", "route", "geodata":
 		switch action {
 		case "list", "show", "explain", "preview", "manifest":
 			op.Scope = "policy.read"
@@ -224,10 +155,10 @@ func ValidateCommand(req controlapi.Request, allow []string) (Operation, error) 
 	if err != nil {
 		return op, err
 	}
-	// Resource-sensitive inbound/profile commands may require user.* instead;
+	// Resource-sensitive inbound commands may require user.* instead;
 	// this is resolved only on the target, never from a caller's assertion.
 	if !has(allow, op.Scope) {
-		if (req.Args[1] == "inbound" || req.Args[1] == "xray") && has(allow, strings.Replace(op.Scope, "node.", "user.", 1)) {
+		if req.Args[1] == "inbound" && has(allow, strings.Replace(op.Scope, "node.", "user.", 1)) {
 		} else {
 			return op, ErrCommand
 		}

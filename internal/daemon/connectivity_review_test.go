@@ -44,7 +44,7 @@ func connectivityReviewFixture(t *testing.T) (*Daemon, configstore.Config, conne
 	p := connectivity.Profile{Enabled: true, TrustedNetwork: true, Protocol: connectivity.PCP, Transport: connectivity.TCP, Gateway: netip.MustParseAddrPort("10.99.0.1:5351"), Source: connectivity.Selection{InterfaceIndex: 7, Address: netip.MustParseAddr("10.99.0.10"), Generation: strings.Repeat("a", 64)}, Internal: netip.MustParseAddrPort("10.99.0.10:443"), ExternalPort: 443, LifetimeSeconds: 60, InboundID: "mapping-node"}
 	cfg := configstore.DefaultConfig()
 	cfg.Revision = 7
-	cfg.NodeInbound = []configstore.InboundConfig{{ID: p.InboundID, Protocol: "vless", Purpose: "node", Listen: "0.0.0.0:443", Enabled: true, CertificateID: "mapping-fixture"}}
+	cfg.Inbounds = []configstore.InboundConfig{{ID: p.InboundID, Protocol: "vless", Purpose: "node", Listen: "0.0.0.0:443", Enabled: true, CertificateID: "mapping-fixture"}}
 	cfg.Connectivity = map[string]connectivity.Profile{"wan": p}
 	// Only config syntax is needed for this boundary test. Runtime certificate
 	// validation belongs to the actual plane, represented here by its observation.
@@ -53,12 +53,6 @@ func connectivityReviewFixture(t *testing.T) (*Daemon, configstore.Config, conne
 		t.Fatal(err)
 	}
 	if err := store.CreateConfigExclusive(raw); err != nil {
-		t.Fatal(err)
-	}
-	// A current-schema config is only loadable with its companion peer
-	// credential ledger (fail-closed since the ledger recovery work), which
-	// SaveStore would publish but whose full validation this fixture skips.
-	if err := store.CreateExclusive(statestore.PeerCredentialQuarantineLedger, []byte(`{"version":1,"quarantines":[]}`)); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = configstore.LoadStoreExisting(store)

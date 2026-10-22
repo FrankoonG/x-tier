@@ -7,7 +7,7 @@ import (
 
 func TestRoutingRuleSchemaRequiresExplicitGlobalAndValidSelectors(t *testing.T) {
 	base := DefaultConfig()
-	base.NodeInbound = []InboundConfig{{ID: "entry", Purpose: "user"}}
+	base.Inbounds = []InboundConfig{{ID: "entry", Purpose: "user"}}
 	base.Users = map[string]User{"alice": {ID: "alice"}}
 	valid := RoutingRule{Version: 1, ID: "rule-one", Name: "First", Enabled: true, Type: "domain", Targets: []string{"example.com"}, Action: "block", Ingress: []string{"entry"}, Users: []string{"alice"}, Networks: []string{"tcp"}}
 	for _, variant := range []string{"valid", "empty-targets", "unknown-type", "unknown-inbound", "unknown-user", "network", "action", "route-on-direct", "match-all-with-targets", "match-all"} {

@@ -119,7 +119,7 @@ type domainRouteIntentRef struct {
 
 func readDomainUsers(s *Server, cfg configstore.Config) (map[string]any, error) {
 	managed := []domainManagedInbound{}
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		if !in.ManagedUsers || in.ID == "" {
 			continue
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"slices"
 
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
@@ -49,7 +48,7 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 			return nil, errMultiHopLane
 		}
 	}
-	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, PeakTargets: slices.Clone(binding.PeakTargets), Release: release, Authority: ctx}
+	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, Release: release, Authority: ctx}
 	for index, lane := range binding.Lanes {
 		pin := first
 		var err error

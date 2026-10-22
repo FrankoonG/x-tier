@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -1524,11 +1523,10 @@ func runtimeListenersHealthy(listeners []dataplane.ListenerStatus) bool {
 		if !listener.Required && listener.State == "unavailable" {
 			continue
 		}
-		// A node carrier with no currently authorized inbound peer has nothing
-		// safe to bind and is intentionally unavailable. A configured user
-		// listener, by contrast, must never disappear without degrading runtime.
-		namedNode := strings.HasPrefix(listener.Tag, "xtier-inbound/node/") && configstore.ValidInboundID(strings.TrimPrefix(listener.Tag, "xtier-inbound/node/"))
-		if (listener.Tag == xrayconfig.NodeVLESSTag || namedNode) && listener.State == "unavailable" {
+		// A node or both listener has no account before realm keys exist
+		// (M2). It is reported as waiting for a realm, an explicit state of
+		// its own; any other unavailable listener degrades runtime.
+		if listener.State == dataplane.ListenerWaitingForRealm {
 			continue
 		}
 		return false
@@ -1561,7 +1559,6 @@ func migrateLegacyState(store *statestore.Store, assertedIdentity string) error 
 				}
 				return nil
 			},
-			ValidatePeerCredentialLedger: configstore.ValidatePeerCredentialLedgerDocument,
 			IsConfigDocument: func(payload []byte) bool {
 				_, err := configstore.DecodeCheckpointDocument(payload)
 				return err == nil
@@ -1722,17 +1719,12 @@ func loadInitialConfig(store *statestore.Store, runtimeConfigPath, ownershipKey 
 					"configured file is missing while an ownership-ambiguous legacy recovery file exists",
 				)
 			}
-		} else {
-			if errors.Is(err, configstore.ErrPeerCredentialLedgerMissing) {
-				return configstore.Config{}, false, nil, err
-			}
-			if !configstore.IsContentError(err) {
-				return configstore.Config{}, false, nil, err
-			}
-			// The dedicated migration read below can safely quarantine the
-			// narrow set of historical credential states rejected by ordinary
-			// runtime readers. Other content failures still fall back to LKG.
+		} else if !configstore.IsContentError(err) {
+			return configstore.Config{}, false, nil, err
 		}
+		// A document of an older schema is not a current document; the
+		// migrating read below converts it. Other content failures fall back
+		// to the last-known-good checkpoint.
 	}
 	var cfg configstore.Config
 	var migrated bool
@@ -1743,9 +1735,6 @@ func loadInitialConfig(store *statestore.Store, runtimeConfigPath, ownershipKey 
 		cfg, migrated, err = configstore.LoadPinnedOrMigrate(runtimeConfigPath, ownershipKey)
 	}
 	if err != nil {
-		if errors.Is(err, configstore.ErrPeerCredentialLedgerMissing) {
-			return configstore.Config{}, false, nil, err
-		}
 		if configstore.IsContentError(err) {
 			return recoverInitialConfigFromLastKnownGood(store, runtimeConfigPath, ownershipKey, err)
 		}

@@ -109,7 +109,7 @@ type IdentityRenameRequest struct {
 
 type SettingsPatch struct {
 	LogLevel         *string `json:"log_level,omitempty"`
-	MaxNestedDepth   *int    `json:"max_nested_depth,omitempty"`
+	MaxPathHops      *int    `json:"max_path_hops,omitempty"`
 	MaxResponseNodes *int    `json:"max_response_nodes,omitempty"`
 	MaxResponseBytes *int    `json:"max_response_bytes,omitempty"`
 	MaxCacheEntries  *int    `json:"max_cache_entries,omitempty"`
@@ -121,14 +121,14 @@ type SettingsUpdateRequest struct {
 	Settings SettingsPatch `json:"settings"`
 }
 
+// InboundPutRequest sets the historical node-vless listener by kind. Every
+// other inbound is created and updated by ID.
 type InboundPutRequest struct {
 	DomainMutationRequest
 	Kind          string  `json:"kind"`
 	Listen        *string `json:"listen,omitempty"`
 	Purpose       *string `json:"purpose,omitempty"`
-	XrayProfileID *string `json:"xray_profile_id,omitempty"`
 	CertificateID *string `json:"certificate_id,omitempty"`
-	ExitPeer      *string `json:"exit_peer,omitempty"`
 }
 
 type InboundStateRequest struct {
@@ -152,7 +152,6 @@ type InboundCreateRequest struct {
 	Purpose       string              `json:"purpose"`
 	Listen        string              `json:"listen,omitempty"`
 	CertificateID string              `json:"certificate_id,omitempty"`
-	ExitPeer      string              `json:"exit_peer,omitempty"`
 	RouteIntentID string              `json:"route_intent_id,omitempty"`
 	ManagedUsers  bool                `json:"managed_users,omitempty"`
 	Native        *NativeInboundInput `json:"native,omitempty"`
@@ -165,7 +164,6 @@ type InboundUpdateRequest struct {
 	Purpose       *string             `json:"purpose,omitempty"`
 	Listen        *string             `json:"listen,omitempty"`
 	CertificateID *string             `json:"certificate_id,omitempty"`
-	ExitPeer      *string             `json:"exit_peer,omitempty"`
 	RouteIntentID *string             `json:"route_intent_id,omitempty"`
 	ManagedUsers  *bool               `json:"managed_users,omitempty"`
 	Native        *NativeInboundInput `json:"native,omitempty"`

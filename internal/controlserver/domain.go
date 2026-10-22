@@ -162,7 +162,8 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 			"display_name":  cfg.Node.DisplayName,
 			"settings":      cfg.System,
 			"runtime":       map[string]any{"available": false, "source": "config_only"},
-			"inbounds":      configstore.PublicInboundViews(cfg.NodeInbound),
+			"inbounds":      configstore.PublicInboundViews(cfg.Inbounds),
+			"warnings":      s.domainMigrationWarnings(),
 		}
 	case controlapi.DomainIdentityPath:
 		identityStatus, err := s.inspectDomainIdentityView(cfg)
@@ -174,7 +175,7 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 	case controlapi.DomainSettingsPath:
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "settings": cfg.System}
 	case controlapi.DomainInboundsPath:
-		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.NodeInbound)}
+		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.Inbounds)}
 	case controlapi.DomainInboundProtocolsPath:
 		payload = inboundProtocolCatalog()
 	default:
@@ -656,15 +657,15 @@ func identityRenameMutation(request controlapi.IdentityRenameRequest) domainMuta
 func settingsMutation(request controlapi.SettingsUpdateRequest) domainMutation {
 	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
 		patch := request.Settings
-		if patch.LogLevel == nil && patch.MaxNestedDepth == nil && patch.MaxResponseNodes == nil &&
+		if patch.LogLevel == nil && patch.MaxPathHops == nil && patch.MaxResponseNodes == nil &&
 			patch.MaxResponseBytes == nil && patch.MaxCacheEntries == nil && patch.MaxFetchFanOut == nil {
 			return nil, domainFailure{code: "settings.patch_empty", err: fmt.Errorf("at least one setting is required")}
 		}
 		if patch.LogLevel != nil {
 			cfg.System.LogLevel = *patch.LogLevel
 		}
-		if patch.MaxNestedDepth != nil {
-			cfg.System.MaxNestedDepth = *patch.MaxNestedDepth
+		if patch.MaxPathHops != nil {
+			cfg.System.MaxPathHops = *patch.MaxPathHops
 		}
 		if patch.MaxResponseNodes != nil {
 			cfg.System.MaxResponseNodes = *patch.MaxResponseNodes
@@ -687,19 +688,16 @@ func inboundPutMutation(request controlapi.InboundPutRequest) domainMutation {
 		if request.Kind == "" {
 			return nil, domainFailure{code: "config.inbound_kind_required", err: fmt.Errorf("inbound kind is required")}
 		}
-		if request.Kind == "node-vless" && request.XrayProfileID != nil {
-			return nil, domainFailure{code: "config.inbound_profile_forbidden", err: fmt.Errorf("node-vless credentials are configured on inbound peers")}
+		if request.Kind != "node-vless" {
+			return nil, domainFailure{code: "config.inbound_kind_unsupported", err: errors.New("only the node-vless listener is set by kind; create other inbounds by ID")}
 		}
-		if request.CertificateID != nil && request.Kind != "node-vless" {
-			return nil, domainFailure{code: "config.inbound_certificate_forbidden", err: errors.New("TLS certificates are supported only for node-vless")}
-		}
-		index := domainInboundIndex(cfg.NodeInbound, request.Kind)
-		if index >= 0 && cfg.NodeInbound[index].ID != "" {
+		index := domainInboundIndex(cfg.Inbounds, request.Kind)
+		if index >= 0 && cfg.Inbounds[index].ID != "" {
 			return nil, domainFailure{code: "config.inbound_id_required", err: errors.New("use the ID-based inbound endpoint")}
 		}
-		inbound := configstore.InboundConfig{Kind: request.Kind, Enabled: true}
+		inbound := configstore.InboundConfig{Kind: request.Kind, Purpose: "node", Enabled: true}
 		if index >= 0 {
-			inbound = cfg.NodeInbound[index]
+			inbound = cfg.Inbounds[index]
 		}
 		if request.Listen != nil {
 			inbound.Listen = *request.Listen
@@ -707,34 +705,17 @@ func inboundPutMutation(request controlapi.InboundPutRequest) domainMutation {
 		if request.CertificateID != nil {
 			inbound.CertificateID = *request.CertificateID
 		}
-		if request.XrayProfileID != nil {
-			inbound.XrayProfileID = *request.XrayProfileID
-		}
 		if request.Purpose != nil {
 			inbound.Purpose = *request.Purpose
-		} else if inbound.Purpose == "" {
-			switch request.Kind {
-			case "socks":
-				inbound.Purpose = "user"
-			case "node-vless":
-				inbound.Purpose = "node"
-			}
-		}
-		if request.Kind == "node-vless" {
-			inbound.XrayProfileID = ""
-		}
-		if request.ExitPeer != nil {
-			inbound.ExitPeer = *request.ExitPeer
 		}
 		if index >= 0 {
-			cfg.NodeInbound[index] = inbound
+			cfg.Inbounds[index] = inbound
 		} else {
-			cfg.NodeInbound = append(cfg.NodeInbound, inbound)
+			cfg.Inbounds = append(cfg.Inbounds, inbound)
 		}
 		return map[string]any{"inbound": configstore.PublicInboundView(inbound)}, nil
 	}
 }
-
 func inboundStateMutation(request controlapi.InboundStateRequest) domainMutation {
 	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
 		id := request.ID
@@ -743,24 +724,24 @@ func inboundStateMutation(request controlapi.InboundStateRequest) domainMutation
 		} else if request.Kind != "" {
 			return nil, domainFailure{code: "domain.request_invalid", err: errors.New("provide only the inbound ID")}
 		}
-		index := domainInboundIndex(cfg.NodeInbound, id)
+		index := domainInboundIndex(cfg.Inbounds, id)
 		if index < 0 {
 			return nil, domainFailure{code: "config.inbound_unknown", err: fmt.Errorf("%s", request.Kind)}
 		}
-		if request.ID == "" && cfg.NodeInbound[index].ID != "" {
+		if request.ID == "" && cfg.Inbounds[index].ID != "" {
 			return nil, domainFailure{code: "config.inbound_id_required", err: errors.New("use the inbound ID")}
 		}
-		cfg.NodeInbound[index].Enabled = request.Enabled
+		cfg.Inbounds[index].Enabled = request.Enabled
 		if request.Enabled {
-			cfg.NodeInbound[index].DisabledCause = ""
+			cfg.Inbounds[index].DisabledCause = ""
 		} else {
 			reason := request.Reason
 			if reason == "" {
 				reason = "disabled"
 			}
-			cfg.NodeInbound[index].DisabledCause = reason
+			cfg.Inbounds[index].DisabledCause = reason
 		}
-		return map[string]any{"inbound": configstore.PublicInboundView(cfg.NodeInbound[index])}, nil
+		return map[string]any{"inbound": configstore.PublicInboundView(cfg.Inbounds[index])}, nil
 	}
 }
 
@@ -1079,6 +1060,15 @@ func writeDomainResult(w http.ResponseWriter, result domainResult) {
 
 func domainIdentitySeedPath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "keystore", "node-seed.v1.json")
+}
+
+// domainMigrationWarnings reports what the most recent schema migration
+// dropped or changed, recomputed from the retained pre-migration document.
+func (s *Server) domainMigrationWarnings() []configstore.MigrationItem {
+	if s.stateStore != nil {
+		return configstore.StoreMigrationWarnings(s.stateStore).Items()
+	}
+	return configstore.PathMigrationWarnings(s.configPath).Items()
 }
 
 func (s *Server) loadDomainConfig() (configstore.Config, error) {

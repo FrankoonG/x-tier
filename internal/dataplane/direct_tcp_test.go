@@ -63,7 +63,7 @@ func testNativeDirectEOF(t *testing.T, domain bool) {
 	}()
 	address := reserveAddress(t)
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{nativeTestInbound("direct-eof", "socks", address, map[string]any{"auth": "noauth"})}
+	cfg.Inbounds = []configstore.InboundConfig{nativeTestInbound("direct-eof", "socks", address, map[string]any{"auth": "noauth"})}
 	plane, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +179,7 @@ func TestNativeDirectOriginEOFLeavesRequestDirectionWritable(t *testing.T) {
 	}()
 	address := reserveAddress(t)
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{nativeTestInbound("response-eof", "socks", address, map[string]any{"auth": "noauth"})}
+	cfg.Inbounds = []configstore.InboundConfig{nativeTestInbound("response-eof", "socks", address, map[string]any{"auth": "noauth"})}
 	plane, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

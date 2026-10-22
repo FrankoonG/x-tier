@@ -20,9 +20,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/identity"
-	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/statestore"
-	"github.com/FrankoonG/x-tier/internal/xraycredential"
 )
 
 type metadataOnlyError struct{}
@@ -45,7 +43,7 @@ func TestSettingsRejectsHardLimitWithoutWriting(t *testing.T) {
 		Node:     node("A"),
 		System:   configstore.DefaultConfig().System,
 	})
-	code, out := runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "3", "local", "settings", "set", "--max-nested-depth", "99")
+	code, out := runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "3", "local", "settings", "set", "--max-path-hops", "99")
 	if code == 0 {
 		t.Fatalf("expected failure, output=%s", out)
 	}
@@ -99,8 +97,7 @@ func TestDaemonCommandsFailClosedWhenLiveConfigIsMissing(t *testing.T) {
 func TestInboundRewritePreservesDisabledState(t *testing.T) {
 	cfg := configstore.DefaultConfig()
 	cfg.Node = node("A")
-	cfg.XrayProfiles = runtimeTestProfiles()
-	cfg.NodeInbound = []configstore.InboundConfig{{
+	cfg.Inbounds = []configstore.InboundConfig{{
 		Kind: "node-vless", Purpose: "node", Listen: "127.0.0.1:19080",
 		Enabled: false, DisabledCause: "maintenance",
 	}}
@@ -114,10 +111,10 @@ func TestInboundRewritePreservesDisabledState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.NodeInbound) != 1 || loaded.NodeInbound[0].Enabled ||
-		loaded.NodeInbound[0].DisabledCause != "maintenance" ||
-		loaded.NodeInbound[0].Listen != "127.0.0.1:29080" {
-		t.Fatalf("rewrite changed administrative state: %+v", loaded.NodeInbound)
+	if len(loaded.Inbounds) != 1 || loaded.Inbounds[0].Enabled ||
+		loaded.Inbounds[0].DisabledCause != "maintenance" ||
+		loaded.Inbounds[0].Listen != "127.0.0.1:29080" {
+		t.Fatalf("rewrite changed administrative state: %+v", loaded.Inbounds)
 	}
 }
 
@@ -127,13 +124,11 @@ func TestInboundSetDoesNotIgnoreExplicitEmptyRequiredFields(t *testing.T) {
 		flag string
 	}{
 		{name: "listen", flag: "--listen"},
-		{name: "profile", flag: "--profile"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := configstore.DefaultConfig()
 			cfg.Node = node("A")
-			cfg.XrayProfiles = runtimeTestProfiles()
-			cfg.NodeInbound = []configstore.InboundConfig{{
+			cfg.Inbounds = []configstore.InboundConfig{{
 				Kind: "node-vless", Purpose: "node", Listen: "127.0.0.1:19080",
 				Enabled: true,
 			}}
@@ -147,8 +142,8 @@ func TestInboundSetDoesNotIgnoreExplicitEmptyRequiredFields(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if loaded.Revision != 0 || len(loaded.NodeInbound) != 1 ||
-				loaded.NodeInbound[0].Listen != "127.0.0.1:19080" {
+			if loaded.Revision != 0 || len(loaded.Inbounds) != 1 ||
+				loaded.Inbounds[0].Listen != "127.0.0.1:19080" {
 				t.Fatalf("failed explicit-empty update changed config: %+v", loaded)
 			}
 		})
@@ -614,7 +609,7 @@ func TestIdentityInitCreatesBackedIdentityWithoutLeakingSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Revision != 1 || cfg.Node.NodeID == "" || cfg.Node.PublicKey == "" || cfg.Node.DisplayName != "alpha" || cfg.Node.Role != "" {
+	if cfg.Revision != 1 || cfg.Node.NodeID == "" || cfg.Node.PublicKey == "" || cfg.Node.DisplayName != "alpha" {
 		t.Fatalf("unexpected initialized config: revision=%d node=%+v", cfg.Revision, cfg.Node)
 	}
 	code, out = runCLI(t, "--offline", "--config", path, "--json", "local", "identity", "show")
@@ -741,30 +736,10 @@ func TestIdentityInitRejectsRemovedRoleWithoutWriting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Revision != 0 || cfg.Node.Role != "" || cfg.Node.NodeID != "" {
+			if cfg.Revision != 0 || cfg.Node.NodeID != "" {
 				t.Fatalf("removed role wrote config: %+v", cfg)
 			}
 		})
-	}
-}
-
-func TestIdentityInitPreservesLegacyRoleReadOnly(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	backing := createIdentity(t, identitySeedPath(path))
-	cfg := configstore.DefaultConfig()
-	cfg.Node.Role = "thin"
-	saveCLIConfig(t, path, cfg)
-	code, out := runDaemonCLI(t, "--offline", "--config", path, "--json", "--revision", "0", "local", "identity", "init", "--name", "legacy")
-	if code != 0 {
-		t.Fatalf("recoverable init failed: %s", out)
-	}
-	after, err := configstore.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after.Node.Role != "thin" || after.Node.NodeID != backing.NodeID().String() {
-		t.Fatalf("identity init modified legacy role or backing: %+v", after.Node)
 	}
 }
 
@@ -926,47 +901,6 @@ func TestUncontrolledCredentialErrorsRemainRedacted(t *testing.T) {
 				t.Fatalf("uncontrolled credential error was not safely rendered: %q", message)
 			}
 		})
-	}
-}
-
-func quarantinedPeerCLIConfig(t *testing.T) configstore.Config {
-	t.Helper()
-	cfg := configstore.DefaultConfig()
-	cfg.Node = node("A")
-	cfg.XrayProfiles = runtimeTestProfiles()
-	fingerprint, err := xraycredential.VLESSFingerprint(cfg.XrayProfiles["vless"].VLESS.UUID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Peers = []configstore.PeerConfig{{
-		Name: "B", NodeID: "node-b", Direction: route.DirectionInbound,
-		XrayProfileID: "vless", Enabled: false, DisabledCause: configstore.PeerCredentialQuarantineCause,
-	}}
-	cfg.XrayProfiles["fresh"] = configstore.XrayProfile{
-		ID: "fresh", Kind: "vless", VLESS: &configstore.VLESSProfile{
-			UUID: "16f5cc3e-8186-4751-b6cd-45cc70d4b4fe", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-		},
-	}
-	cfg.PeerCredentialQuarantines = []configstore.PeerCredentialQuarantine{{
-		CredentialFingerprint: fingerprint,
-		PeerNodeIDs:           []string{"node-b", "retired-node"},
-		Reason:                configstore.PeerCredentialCollisionReason,
-	}}
-	return cfg
-}
-
-func runtimeTestProfiles() map[string]configstore.XrayProfile {
-	return map[string]configstore.XrayProfile{
-		"vless": {
-			ID: "vless", Kind: "vless", VLESS: &configstore.VLESSProfile{
-				UUID: "66ad4540-b58c-4ad2-9926-ea63445a9b57", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-			},
-		},
-		"vless-in": {
-			ID: "vless-in", Kind: "vless", VLESS: &configstore.VLESSProfile{
-				UUID: "f3c9805c-12ea-48f0-b762-5739f2365620", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-			},
-		},
 	}
 }
 

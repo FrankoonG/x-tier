@@ -9,7 +9,7 @@ import (
 
 func TestRemoteScopeUsesFinalParsedPurposeAndCurrentResource(t *testing.T) {
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{{ID: "node-in", Purpose: "node", Protocol: "vless"}}
+	cfg.Inbounds = []configstore.InboundConfig{{ID: "node-in", Purpose: "node", Protocol: "vless"}}
 	for _, args := range [][]string{
 		{"local", "inbound", "update", "node-in", "-purpose", "user"},
 		{"local", "inbound", "update", "node-in", "--purpose", "user", "extra", "--purpose", "node"},
@@ -29,7 +29,7 @@ func TestRemoteScopeUsesFinalParsedPurposeAndCurrentResource(t *testing.T) {
 	if err := CheckTargetScope(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
-	cfg.NodeInbound[0].Purpose = "user"
+	cfg.Inbounds[0].Purpose = "user"
 	if CheckTargetScope(ctx, cfg) == nil {
 		t.Fatal("stale node resource scope survived target-local purpose change")
 	}

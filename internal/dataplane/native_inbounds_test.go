@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
-	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 	"golang.org/x/net/proxy"
 )
 
@@ -29,7 +28,7 @@ func TestNativeMultipleSOCKSListenersHaveIndependentLifecycleAndAuth(t *testing.
 	origin := startEchoOrigin(t)
 	first, second := reserveAddress(t), reserveAddress(t)
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{
+	cfg.Inbounds = []configstore.InboundConfig{
 		nativeTestInbound("first", "socks", first, map[string]any{"auth": "password", "accounts": []map[string]string{{"user": "first-user", "pass": "first-password"}}}),
 		nativeTestInbound("second", "socks", second, map[string]any{"auth": "password", "accounts": []map[string]string{{"user": "second-user", "pass": "second-password"}}}),
 	}
@@ -74,11 +73,11 @@ func TestNativeMultipleSOCKSListenersHaveIndependentLifecycleAndAuth(t *testing.
 	}
 	defer stableConn.Close()
 	assertConnEcho(t, stableConn, []byte("before changing other listener"))
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		assertBoundListener(t, plane.Status(), configstore.InboundRuntimeTag(in), in.Listen)
 	}
 	cfg.Revision++
-	cfg.NodeInbound[0].Enabled = false
+	cfg.Inbounds[0].Enabled = false
 	if err := plane.Apply(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +85,7 @@ func TestNativeMultipleSOCKSListenersHaveIndependentLifecycleAndAuth(t *testing.
 	check(second, "second-user", "second-password", true)
 	assertConnEcho(t, stableConn, []byte("while other listener disabled"))
 	cfg.Revision++
-	cfg.NodeInbound = cfg.NodeInbound[1:]
+	cfg.Inbounds = cfg.Inbounds[1:]
 	if err := plane.Apply(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +108,7 @@ func TestNativeHTTPAndMixedProxyConnectCarryBytes(t *testing.T) {
 			if protocol == "mixed" {
 				settings["auth"] = "password"
 			}
-			cfg.NodeInbound = []configstore.InboundConfig{nativeTestInbound("proxy", protocol, address, settings)}
+			cfg.Inbounds = []configstore.InboundConfig{nativeTestInbound("proxy", protocol, address, settings)}
 			plane, err := Start(context.Background(), cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -160,7 +159,7 @@ func TestNativeSOCKSUDPAssociatePreservesDatagrams(t *testing.T) {
 	}()
 	address := reserveAddress(t)
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{nativeTestInbound("udp", "socks", address, map[string]any{"auth": "noauth", "udp": true, "ip": "127.0.0.1"})}
+	cfg.Inbounds = []configstore.InboundConfig{nativeTestInbound("udp", "socks", address, map[string]any{"auth": "noauth", "udp": true, "ip": "127.0.0.1"})}
 	plane, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -207,50 +206,3 @@ func TestNativeSOCKSUDPAssociatePreservesDatagrams(t *testing.T) {
 	}
 }
 
-func TestNamedNodeListenersScopeCarrierCredentials(t *testing.T) {
-	first, second := reserveAddress(t), reserveAddress(t)
-	cfg := terminalConfig(first)
-	firstIn := cfg.NodeInbound[0]
-	firstIn.ID = "node-a"
-	firstIn.Protocol = "vless"
-	firstIn.Kind = ""
-	secondIn := firstIn
-	secondIn.ID = "node-b"
-	secondIn.Listen = second
-	cfg.NodeInbound = []configstore.InboundConfig{firstIn, secondIn}
-	compiled, err := xrayconfig.Compile(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(compiled.Inbounds) != 2 || len(compiled.CarrierPeers) != 2 {
-		t.Fatalf("named carrier listeners collapsed: %d/%d", len(compiled.Inbounds), len(compiled.CarrierPeers))
-	}
-	for _, in := range cfg.NodeInbound {
-		tag := configstore.InboundRuntimeTag(in)
-		if compiled.Routes[tag].Kind != xrayconfig.RouteCarrier {
-			t.Fatal("missing scoped carrier route")
-		}
-	}
-	plane, err := Start(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closePlane(t, plane) })
-	for _, in := range cfg.NodeInbound {
-		assertBoundListener(t, plane.Status(), configstore.InboundRuntimeTag(in), in.Listen)
-	}
-	origin := startEchoOrigin(t)
-	entry := entryConfig(reserveAddress(t), second)
-	a, err := Start(context.Background(), entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closePlane(t, a) })
-	assertSOCKSEcho(t, entry.NodeInbound[0].Listen, origin)
-	cfg.Revision++
-	cfg.NodeInbound = cfg.NodeInbound[1:]
-	if err := plane.Apply(context.Background(), cfg); err != nil {
-		t.Fatal(err)
-	}
-	assertSOCKSEcho(t, entry.NodeInbound[0].Listen, origin)
-}

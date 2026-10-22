@@ -279,16 +279,9 @@ func validateWebCertificateReplacement(record statestore.TLSCertificateRecord, c
 	certificate, key := []byte(record.CertificatePEM), []byte(record.PrivateKeyPEM)
 	defer clear(key)
 	for _, cfg := range []configstore.Config{current, lastGood} {
-		for _, inbound := range cfg.NodeInbound {
+		for _, inbound := range cfg.Inbounds {
 			if inbound.CertificateID == record.ID {
 				if err := configstore.ValidateServerCertificate(certificate, key, time.Now()); err != nil {
-					return statestore.ErrTLSInvalid
-				}
-			}
-		}
-		for _, profile := range cfg.XrayProfiles {
-			if profile.VLESS != nil && profile.VLESS.CACertificateID == record.ID {
-				if err := configstore.ValidateTrustCertificates(certificate, time.Now()); err != nil {
 					return statestore.ErrTLSInvalid
 				}
 			}
@@ -322,14 +315,9 @@ func webCertificateReferences(current, lastGood configstore.Config, inventory *s
 	result := map[string]statestore.TLSCertificateRecord{}
 	for _, cfg := range []configstore.Config{current, lastGood} {
 		ids := []string{}
-		for _, inbound := range cfg.NodeInbound {
+		for _, inbound := range cfg.Inbounds {
 			if inbound.CertificateID != "" {
 				ids = append(ids, inbound.CertificateID)
-			}
-		}
-		for _, profile := range cfg.XrayProfiles {
-			if profile.VLESS != nil && profile.VLESS.CACertificateID != "" {
-				ids = append(ids, profile.VLESS.CACertificateID)
 			}
 		}
 		for _, id := range ids {

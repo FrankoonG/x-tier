@@ -50,7 +50,7 @@ func TestCLIInboundIDLifecyclePreservesWriteOnlyBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, _, ok := configstore.FindInbound(cfg.NodeInbound, "one")
+	in, _, ok := configstore.FindInbound(cfg.Inbounds, "one")
 	if !ok || in.Enabled || in.DisabledCause != "maintenance" || !strings.Contains(string(in.Native.Settings), secret) {
 		t.Fatal("CLI edit changed state or lost native credentials")
 	}
@@ -62,7 +62,7 @@ func TestCLIInboundIDLifecyclePreservesWriteOnlyBlocks(t *testing.T) {
 	}
 	run("4", "remove", "one")
 	cfg, err = configstore.Load(path)
-	if err != nil || len(cfg.NodeInbound) != 1 || configstore.EffectiveInboundID(cfg.NodeInbound[0]) != "two" {
+	if err != nil || len(cfg.Inbounds) != 1 || configstore.EffectiveInboundID(cfg.Inbounds[0]) != "two" {
 		t.Fatal("remove selected wrong same-protocol instance")
 	}
 	for _, action := range []string{"add", "update", "remove"} {

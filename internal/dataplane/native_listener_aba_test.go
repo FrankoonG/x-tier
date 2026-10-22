@@ -34,12 +34,12 @@ func TestNativePreDispatchConnectionCannotReviveAfterListenerABA(t *testing.T) {
 		t.Fatal("old listener did not complete SOCKS greeting", err)
 	}
 	cfg.Revision++
-	cfg.NodeInbound[0].Enabled = false
+	cfg.Inbounds[0].Enabled = false
 	if err := plane.Apply(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Revision++
-	cfg.NodeInbound[0].Enabled = true
+	cfg.Inbounds[0].Enabled = true
 	if err := plane.Apply(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}

@@ -85,6 +85,7 @@ type routeTable struct {
 	nativeLifetimes             map[string]*nativeRouteLifetime
 	users                       map[string]string
 	carrierPeers                map[string]string
+	waitingForRealm             map[string]bool
 	kinds                       map[string]xrayconfig.RouteKind
 	egressAuthorization         *egressAuthorizationSnapshot
 	egressAuthorizationRevision int64
@@ -116,6 +117,11 @@ type ListenerStatus struct {
 	State    string
 	Required bool
 }
+
+// ListenerWaitingForRealm is the state of an enabled node or both listener:
+// its node accounts are derived from realm keys (M2), so until then it has
+// no account and no socket.
+const ListenerWaitingForRealm = "waiting_for_realm"
 
 // Plane owns one Xray instance and one Rendr runtime for one daemon process.
 type Plane struct {
@@ -1704,6 +1710,7 @@ func routesFrom(
 		nativeInbounds:              make(map[string]*core.InboundHandlerConfig),
 		users:                       make(map[string]string),
 		carrierPeers:                make(map[string]string, len(compiled.CarrierPeers)),
+		waitingForRealm:             maps.Clone(compiled.WaitingForRealm),
 		kinds:                       make(map[string]xrayconfig.RouteKind, len(compiled.Routes)),
 		egressAuthorization:         egressAuthorization,
 		egressAuthorizationRevision: egressAuthorization.sourceRevision,
@@ -1823,6 +1830,8 @@ func listenerStatuses(
 		requiredHere := required[tag]
 		state := "missing"
 		switch {
+		case configuredHere && routes != nil && routes.waitingForRealm[tag] && !active[tag]:
+			state = ListenerWaitingForRealm
 		case !configuredHere:
 			state = "unexpected"
 		case !requiredHere && active[tag]:

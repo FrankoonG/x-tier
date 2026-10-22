@@ -1174,87 +1174,28 @@ func TestNodeVLESSInboundCredentialsBelongToPeersAtDomainBoundary(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.NodeInbound) != 1 || loaded.NodeInbound[0].Kind != "node-vless" ||
-		loaded.NodeInbound[0].Purpose != "node" || loaded.NodeInbound[0].Listen != listen ||
-		loaded.NodeInbound[0].XrayProfileID != "" {
-		t.Fatalf("node-vless inbound = %+v", loaded.NodeInbound)
+	if len(loaded.Inbounds) != 1 || loaded.Inbounds[0].Kind != "node-vless" ||
+		loaded.Inbounds[0].Purpose != "node" || loaded.Inbounds[0].Listen != listen {
+		t.Fatalf("node-vless inbound = %+v", loaded.Inbounds)
 	}
 
-	for index, profileID := range []string{"vless", ""} {
-		profileID := profileID
-		requestID := fmt.Sprintf("1100000000000000000000000000000%d", index+1)
-		status, body = requestDomain(t, server, http.MethodPut, controlapi.DomainInboundsPath, controlapi.InboundPutRequest{
-			DomainMutationRequest: domainMutationRequest(1, requestID),
-			Kind:                  "node-vless",
-			XrayProfileID:         &profileID,
-		})
-		if status != http.StatusUnprocessableEntity ||
-			!bytes.Contains(body, []byte(`"error_code":"config.inbound_profile_forbidden"`)) {
-			t.Fatalf("node-vless profile %q status=%d body=%s", profileID, status, body)
-		}
+	// The historical user SOCKS listener kept its password in an Xray
+	// profile; user listeners are created by ID with their own settings.
+	status, body = requestDomain(t, server, http.MethodPut, controlapi.DomainInboundsPath, controlapi.InboundPutRequest{
+		DomainMutationRequest: domainMutationRequest(1, "11000000000000000000000000000001"),
+		Kind:                  "socks",
+		Listen:                &listen,
+	})
+	if status != http.StatusUnprocessableEntity ||
+		!bytes.Contains(body, []byte(`"error_code":"config.inbound_kind_unsupported"`)) {
+		t.Fatalf("socks by kind status=%d body=%s", status, body)
 	}
 	loaded, err = configstore.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Revision != 1 || len(loaded.NodeInbound) != 1 || loaded.NodeInbound[0].XrayProfileID != "" {
-		t.Fatalf("rejected profile changed configuration: %+v", loaded)
-	}
-}
-
-func TestDomainRejectsUserSOCKSOutsideIsolatedPlaintextScope(t *testing.T) {
-	tests := map[string]string{
-		"wildcard": "0.0.0.0:1080",
-		"public":   "203.0.113.10:1080",
-		"domain":   "proxy.example:1080",
-	}
-	for name, rejectedListen := range tests {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.json")
-			cfg := configstore.DefaultConfig()
-			cfg.XrayProfiles["vless"] = configstore.XrayProfile{ID: "vless", Kind: "vless", VLESS: &configstore.VLESSProfile{
-				UUID: "66ad4540-b58c-4ad2-9926-ea63445a9b57", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-			}}
-			cfg.XrayProfiles["socks"] = configstore.XrayProfile{ID: "socks", Kind: "socks", SOCKS: &configstore.SOCKSProfile{
-				Username: "terminal", Password: "entry-secret",
-			}}
-			cfg.Peers = []configstore.PeerConfig{{
-				Name: "B", NodeID: "node-b", Direction: "outbound", GatewayAddr: "127.0.0.1:2443",
-				XrayProfileID: "vless", Enabled: true,
-			}}
-			const originalListen = "127.0.0.1:1080"
-			cfg.NodeInbound = []configstore.InboundConfig{{
-				Kind: "socks", Purpose: "user", Listen: originalListen, Enabled: true, XrayProfileID: "socks", ExitPeer: "B",
-			}}
-			if err := configstore.Validate(cfg); err != nil {
-				t.Fatalf("valid fixture: %v", err)
-			}
-			if err := configstore.Save(path, cfg); err != nil {
-				t.Fatal(err)
-			}
-
-			server := startTestServer(t, path)
-			status, body := requestDomain(t, server, http.MethodPut, controlapi.DomainInboundsPath, controlapi.InboundPutRequest{
-				DomainMutationRequest: domainMutationRequest(0, "12000000000000000000000000000000"),
-				Kind:                  "socks",
-				Listen:                &rejectedListen,
-			})
-			if status != http.StatusUnprocessableEntity ||
-				!bytes.Contains(body, []byte(`"error_code":"config.inbound_plaintext_scope_invalid"`)) {
-				t.Fatalf("rejected listen %q status=%d body=%s", rejectedListen, status, body)
-			}
-
-			loaded, err := configstore.Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if loaded.Revision != 0 || len(loaded.NodeInbound) != 1 || loaded.NodeInbound[0].Listen != originalListen {
-				t.Fatalf("rejected mutation changed configuration: %+v", loaded)
-			}
-			if server.commandIngress.Load() != 0 || server.commandExecutions.Load() != 0 {
-				t.Fatalf("domain request entered CLI: ingress=%d executions=%d", server.commandIngress.Load(), server.commandExecutions.Load())
-			}
-		})
+	if loaded.Revision != 1 || len(loaded.Inbounds) != 1 {
+		t.Fatalf("rejected put changed configuration: %+v", loaded)
 	}
 }
 
@@ -1288,7 +1229,7 @@ func TestDomainMutationIdempotencyAndCASConflict(t *testing.T) {
 	value := 7
 	request := controlapi.SettingsUpdateRequest{
 		DomainMutationRequest: domainMutationRequest(0, "20000000000000000000000000000000"),
-		Settings:              controlapi.SettingsPatch{MaxNestedDepth: &value},
+		Settings:              controlapi.SettingsPatch{MaxPathHops: &value},
 	}
 
 	const callers = 16
@@ -1332,7 +1273,7 @@ func TestDomainMutationIdempotencyAndCASConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Revision != 1 || loaded.System.MaxNestedDepth != value {
+	if loaded.Revision != 1 || loaded.System.MaxPathHops != value {
 		t.Fatalf("idempotent mutation executed incorrectly: revision=%d settings=%+v", loaded.Revision, loaded.System)
 	}
 	if server.domainExecutions.Load() != 1 {
@@ -1340,7 +1281,7 @@ func TestDomainMutationIdempotencyAndCASConflict(t *testing.T) {
 	}
 
 	semanticallyIdentical := []byte(`{
-		"settings": {"max_nested_depth": 7},
+		"settings": {"max_path_hops": 7},
 		"request_id": "20000000000000000000000000000000",
 		"revision": 0,
 		"api_version": 1
@@ -1358,28 +1299,10 @@ func TestDomainMutationIdempotencyAndCASConflict(t *testing.T) {
 
 	other := 8
 	conflicting := request
-	conflicting.Settings.MaxNestedDepth = &other
+	conflicting.Settings.MaxPathHops = &other
 	status, body = requestDomain(t, server, http.MethodPatch, controlapi.DomainSettingsPath, conflicting)
 	if status != http.StatusConflict || !bytes.Contains(body, []byte(`"error_code":"domain.request_id_conflict"`)) {
 		t.Fatalf("request-id conflict status=%d body=%s", status, body)
-	}
-}
-
-func TestDomainProfileInUseIgnoresRemoteObservedChildProfiles(t *testing.T) {
-	cfg := configstore.DefaultConfig()
-	cfg.XrayProfiles["local"] = configstore.XrayProfile{ID: "local", Kind: "historical-reference"}
-	cfg.Peers = []configstore.PeerConfig{{
-		Name: "managed", NodeID: "managed-id", XrayProfileID: "managed-profile",
-		Children: []configstore.PeerConfig{{
-			Name: "observed", NodeID: "observed-id", XrayProfileID: "local",
-		}},
-	}}
-	if configstore.LocalProfileInUse(cfg, "local") {
-		t.Fatal("remote-observed child pinned an unrelated local profile")
-	}
-	cfg.Peers[0].XrayProfileID = "local"
-	if !configstore.LocalProfileInUse(cfg, "local") {
-		t.Fatal("directly managed peer did not pin its local profile")
 	}
 }
 
@@ -1520,7 +1443,7 @@ func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if loaded.Revision != revision || loaded.Node.DisplayName != "A-renamed" || loaded.System.LogLevel != "debug" ||
-		len(loaded.NodeInbound) != 1 || loaded.NodeInbound[0].Enabled {
+		len(loaded.Inbounds) != 1 || loaded.Inbounds[0].Enabled {
 		t.Fatalf("unexpected final domain state: %+v", loaded)
 	}
 	if server.commandIngress.Load() != 0 || server.commandExecutions.Load() != 0 {
@@ -1530,22 +1453,22 @@ func TestDomainCurrentWebOperationsEndToEndWithoutCLI(t *testing.T) {
 
 func TestInboundPutPreservesDisabledStateAndOmittedFields(t *testing.T) {
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{{
-		Kind: "socks", Purpose: "user", Listen: "127.0.0.1:1080",
-		XrayProfileID: "socks", ExitPeer: "B", Enabled: false,
+	cfg.Inbounds = []configstore.InboundConfig{{
+		Kind: "node-vless", Purpose: "node", Listen: "127.0.0.1:1080",
+		CertificateID: "node-cert", Enabled: false,
 		DisabledCause: "maintenance",
 	}}
 	listen := "127.0.0.1:2080"
 	result, err := inboundPutMutation(controlapi.InboundPutRequest{
-		Kind:   "socks",
+		Kind:   "node-vless",
 		Listen: &listen,
 	})(&cfg, false, &domainMutationEffects{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbound := cfg.NodeInbound[0]
+	inbound := cfg.Inbounds[0]
 	if inbound.Enabled || inbound.DisabledCause != "maintenance" ||
-		inbound.Listen != listen || inbound.XrayProfileID != "socks" || inbound.ExitPeer != "B" {
+		inbound.Listen != listen || inbound.CertificateID != "node-cert" {
 		t.Fatalf("partial inbound update changed omitted fields or administrative state: %+v", inbound)
 	}
 	resultMap, ok := result.(map[string]any)
@@ -1553,7 +1476,6 @@ func TestInboundPutPreservesDisabledStateAndOmittedFields(t *testing.T) {
 		t.Fatalf("mutation result does not report preserved inbound: %#v", result)
 	}
 }
-
 func domainMutationRequest(revision int64, requestID string) controlapi.DomainMutationRequest {
 	return controlapi.DomainMutationRequest{
 		APIVersion: controlapi.DomainAPIVersion,
@@ -1595,5 +1517,55 @@ func assertNoCLIEnvelope(t *testing.T, body []byte) {
 		if bytes.Contains(body, []byte(field)) {
 			t.Fatalf("typed domain response contained CLI field %s: %s", field, body)
 		}
+	}
+}
+
+func TestDomainLocalReportsWhatTheSchemaMigrationDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	legacy := []byte(`{"schema_version":2,"revision":4,"node":{"role":"thin"},"system":{},` +
+		`"peers":[{"name":"peer-b","node_id":"node-b","direction":"outbound","nested_enabled":false,"enabled":true,"rendr_capable":true}],` +
+		`"xray_profiles":{"secret-profile":{"id":"secret-profile","kind":"socks","socks":{"username":"u","password":"never-reported"}}}}`)
+	// Save first so the file carries the private ACL a daemon gives it.
+	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, migrated, err := configstore.LoadOrMigrate(path); err != nil || !migrated {
+		t.Fatalf("migration migrated=%v err=%v", migrated, err)
+	}
+	server := startTestServer(t, path)
+	status, body := requestDomain(t, server, http.MethodGet, controlapi.DomainLocalPath, nil)
+	if status != http.StatusOK || bytes.Contains(body, []byte("peer_counts")) {
+		t.Fatalf("local=%d %s", status, body)
+	}
+	var view struct {
+		Warnings []configstore.MigrationItem `json:"warnings"`
+	}
+	if err := json.Unmarshal(body, &view); err != nil {
+		t.Fatal(err)
+	}
+	codes := map[string]configstore.MigrationItem{}
+	for _, item := range view.Warnings {
+		codes[item.Code] = item
+	}
+	if item := codes[configstore.MigrationPeersDropped]; item.Count != 1 || len(item.IDs) != 1 || item.IDs[0] != "peer-b" {
+		t.Fatalf("peers warning = %+v in %s", item, body)
+	}
+	if codes[configstore.MigrationXrayProfilesDropped].Count != 1 || codes[configstore.MigrationNodeRoleDropped].Count != 1 {
+		t.Fatalf("warnings = %s", body)
+	}
+	if bytes.Contains(body, []byte("never-reported")) {
+		t.Fatal("local view exposed a dropped secret")
+	}
+
+	fresh := filepath.Join(t.TempDir(), "config.json")
+	if err := configstore.Save(fresh, configstore.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	status, body = requestDomain(t, startTestServer(t, fresh), http.MethodGet, controlapi.DomainLocalPath, nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"warnings":[]`)) {
+		t.Fatalf("fresh local=%d %s", status, body)
 	}
 }

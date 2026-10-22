@@ -60,17 +60,6 @@ type tunRendrHelperProcess struct {
 	result   error
 }
 
-// This deliberately uses two network namespaces on one VM/kernel. It proves
-// kernel TUN ingress and the real Xray -> Rendr -> terminal Xray data path,
-// not independent kernels, hosts, NATs, or resource accounting.
-func TestNativeTUNThroughRendrNamespaces(t *testing.T) {
-	runTUNRendrNamespaces(t, false, false)
-}
-
-func TestNativeTUNUDPThroughRendrNamespaces(t *testing.T) {
-	runTUNRendrNamespaces(t, true, false)
-}
-
 // Direct uses source policy routing only inside the owned client namespace.
 // The client source enters TUN; Xray's own socket uses the separate main route
 // to the origin. This avoids routing Direct back into its own TUN recursively.
@@ -337,14 +326,6 @@ func tunRendrTerminalHelper(t *testing.T, directory string) {
 		originDone <- originResult{bytes: count, digest: sha256.Sum256(payload[:count]), err: err}
 	}()
 	configuration := terminalConfig(tunRendrCarrier)
-	udpAuthorized := os.Getenv("XTIER_TUN_HELPER_UDP_AUTHORIZED") == "true"
-	if udpAuthorized {
-		grant := configstore.NodeEgressGrant{SourceNodeID: configuration.Peers[0].NodeID, Network: "udp",
-			AllowPrivateCIDRs: []string{"10.99.241.2/32"}, AllowPorts: []configstore.EgressPortRange{{From: 24432, To: 24432}}}
-		if err := configstore.PutNodeEgressGrant(configuration.NodeEgressGrants, grant); err != nil {
-			t.Fatal(err)
-		}
-	}
 	plane, err := Start(ctx, configuration)
 	if err != nil {
 		t.Fatal(err)
@@ -380,12 +361,9 @@ func tunRendrEntryHelper(t *testing.T, directory string) {
 		t.Fatal("TUN name is already occupied")
 	}
 	cfg := entryConfig("", tunRendrCarrier)
-	cfg.NodeInbound = []configstore.InboundConfig{nativeTestInbound("tun-rendr", "tun", "", map[string]any{"name": tunName, "mtu": 1500, "gateway": []string{}, "dns": []string{}})}
-	cfg.NodeInbound[0].ExitPeer = "B"
+	cfg.Inbounds = []configstore.InboundConfig{nativeTestInbound("tun-rendr", "tun", "", map[string]any{"name": tunName, "mtu": 1500, "gateway": []string{}, "dns": []string{}})}
+	// Remote exits wait for realm directories; only the Direct mode runs.
 	nativeDirect := os.Getenv("XTIER_TUN_HELPER_DIRECT") == "true"
-	if nativeDirect {
-		cfg.NodeInbound[0].ExitPeer = ""
-	}
 	plane, err := Start(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

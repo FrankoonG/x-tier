@@ -12,37 +12,6 @@ import (
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
 
-func TestVLESSTLSConfigurationValidation(t *testing.T) {
-	base := VLESSProfile{Transport: "tcp", Security: "tls", ServerName: "node.example", CACertificateID: "private-root"}
-	if err := ValidateVLESSTransport(base); err != nil {
-		t.Fatal(err)
-	}
-	for name, mutate := range map[string]func(*VLESSProfile){
-		"missing server name":     func(p *VLESSProfile) { p.ServerName = "" },
-		"wildcard server name":    func(p *VLESSProfile) { p.ServerName = "*.example" },
-		"url server name":         func(p *VLESSProfile) { p.ServerName = "https://node.example" },
-		"untrimmed server name":   func(p *VLESSProfile) { p.ServerName = " node.example" },
-		"invalid trust reference": func(p *VLESSProfile) { p.CACertificateID = "../private" },
-		"plaintext flag":          func(p *VLESSProfile) { p.AllowInsecurePlaintext = true },
-		"unsupported transport":   func(p *VLESSProfile) { p.Transport = "ws" },
-		"unsupported flow":        func(p *VLESSProfile) { p.Flow = "xtls-rprx-vision" },
-		"plaintext TLS settings":  func(p *VLESSProfile) { p.Security = "none"; p.AllowInsecurePlaintext = true },
-	} {
-		t.Run(name, func(t *testing.T) {
-			profile := base
-			mutate(&profile)
-			if ValidateVLESSTransport(profile) == nil {
-				t.Fatal("invalid TLS shape accepted")
-			}
-		})
-	}
-	base.CACertificateID = ""
-	base.ServerName = "127.0.0.1"
-	if err := ValidateVLESSTransport(base); err != nil {
-		t.Fatal("IP SAN and system roots should be supported:", err)
-	}
-}
-
 func TestTLSCertificateMaterialAndReferences(t *testing.T) {
 	record, err := statestore.GenerateTLSCertificate("node-cert", "Node", []string{"node.example"}, 30)
 	if err != nil {
@@ -72,9 +41,8 @@ func TestTLSCertificateMaterialAndReferences(t *testing.T) {
 		t.Fatal("malformed PEM prefix accepted")
 	}
 	cfg := DefaultConfig()
-	cfg.NodeInbound = []InboundConfig{{Kind: "node-vless", Purpose: "node", CertificateID: "node-cert", Enabled: false}}
-	cfg.XrayProfiles["outbound"] = XrayProfile{ID: "outbound", Kind: "vless", VLESS: &VLESSProfile{UUID: "b9c8a2a6-506d-4c38-a37a-99ef1bbcf341", Transport: "tcp", Security: "tls", ServerName: "node.example", CACertificateID: "node-cert"}}
-	if got := CertificateReferences(cfg, "node-cert"); !reflect.DeepEqual(got, []string{"inbound:node-vless", "profile:outbound:trust"}) {
+	cfg.Inbounds = []InboundConfig{{Kind: "node-vless", Purpose: "node", CertificateID: "node-cert", Enabled: false}}
+	if got := CertificateReferences(cfg, "node-cert"); !reflect.DeepEqual(got, []string{"inbound:node-vless"}) {
 		t.Fatalf("references=%v", got)
 	}
 	encoded, err := EncodeDocument(cfg)
@@ -103,7 +71,7 @@ func TestTLSConfigPublicationRejectsMissingInventoryReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = UpdateStoreCAS(store, cfg.Revision, func(next *Config) error {
-		next.NodeInbound = []InboundConfig{{Kind: "node-vless", Purpose: "node", CertificateID: "missing", Enabled: false}}
+		next.Inbounds = []InboundConfig{{Kind: "node-vless", Purpose: "node", CertificateID: "missing", Enabled: false}}
 		return nil
 	})
 	if err == nil || !strings.Contains(err.Error(), "config.certificate_invalid") {
@@ -113,10 +81,10 @@ func TestTLSConfigPublicationRejectsMissingInventoryReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current.NodeInbound) != 0 || current.Revision != cfg.Revision {
+	if len(current.Inbounds) != 0 || current.Revision != cfg.Revision {
 		t.Fatal("refused reference modified configuration")
 	}
-	cfg.NodeInbound = []InboundConfig{{Kind: "socks", Purpose: "user", CertificateID: "panel-default", Enabled: false}}
+	cfg.Inbounds = []InboundConfig{{Kind: "socks", Purpose: "user", CertificateID: "panel-default", Enabled: false}}
 	if Validate(cfg) == nil {
 		t.Fatal("SOCKS accepted an unused TLS certificate")
 	}
@@ -146,7 +114,7 @@ func TestTLSConfigPublicationSerializesWithCertificateDeletion(t *testing.T) {
 	if err := WithStoreLock(store, func() error {
 		go func() {
 			_, err := UpdateStoreCAS(store, cfg.Revision, func(next *Config) error {
-				next.NodeInbound = []InboundConfig{{Kind: "node-vless", Purpose: "node", CertificateID: "protocol", Enabled: false}}
+				next.Inbounds = []InboundConfig{{Kind: "node-vless", Purpose: "node", CertificateID: "protocol", Enabled: false}}
 				return nil
 			})
 			finished <- err
@@ -168,7 +136,7 @@ func TestTLSConfigPublicationSerializesWithCertificateDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current.NodeInbound) != 0 {
+	if len(current.Inbounds) != 0 {
 		t.Fatal("dangling certificate reference was published")
 	}
 }

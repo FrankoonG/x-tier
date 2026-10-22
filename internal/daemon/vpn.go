@@ -87,7 +87,7 @@ func (d *Daemon) VPNStatus(ctx context.Context, id string) (any, error) {
 		if service.Enabled {
 			state = "unavailable"
 		}
-		if in, _, found := configstore.FindInbound(cfg.NodeInbound, id); found && service.Enabled {
+		if in, _, found := configstore.FindInbound(cfg.Inbounds, id); found && service.Enabled {
 			tag := configstore.InboundRuntimeTag(in)
 			for _, listener := range d.plane.Status().Listeners {
 				if listener.Tag == tag {

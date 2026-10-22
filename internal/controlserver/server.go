@@ -1301,7 +1301,7 @@ func validateStatus(status controlapi.DaemonStatus) error {
 			return fmt.Errorf("control.status_xray_inbound_tag_missing")
 		}
 		switch inbound.State {
-		case "bound", "missing", "unexpected", "unavailable":
+		case "bound", "missing", "unexpected", "unavailable", "waiting_for_realm":
 		default:
 			return fmt.Errorf("control.status_xray_inbound_state_invalid: %q", inbound.State)
 		}

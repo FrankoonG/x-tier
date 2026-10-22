@@ -593,8 +593,18 @@ func localStatus(g globals, out io.Writer) error {
 			"available": false,
 			"source":    "config_only",
 		},
-		"inbounds": configstore.PublicInboundViews(cfg.NodeInbound),
+		"inbounds": configstore.PublicInboundViews(cfg.Inbounds),
+		"warnings": migrationWarnings(g),
 	})
+}
+
+// migrationWarnings reports what the most recent schema migration dropped or
+// changed, recomputed from the retained pre-migration document.
+func migrationWarnings(g globals) []configstore.MigrationItem {
+	if g.stateStore != nil {
+		return configstore.StoreMigrationWarnings(g.stateStore).Items()
+	}
+	return configstore.PathMigrationWarnings(g.configPath).Items()
 }
 
 func localIdentity(g globals, args []string, out io.Writer) error {
@@ -827,7 +837,7 @@ func localSettings(g globals, args []string, out io.Writer) error {
 		fs := flag.NewFlagSet("settings set", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		logLevel := fs.String("log-level", "", "")
-		maxNestedDepth := fs.Int("max-nested-depth", 0, "")
+		maxPathHops := fs.Int("max-path-hops", 0, "")
 		maxResponseNodes := fs.Int("max-response-nodes", 0, "")
 		maxResponseBytes := fs.Int("max-response-bytes", 0, "")
 		maxCacheEntries := fs.Int("max-cache-entries", 0, "")
@@ -844,8 +854,8 @@ func localSettings(g globals, args []string, out io.Writer) error {
 			if visited["log-level"] {
 				cfg.System.LogLevel = *logLevel
 			}
-			if visited["max-nested-depth"] {
-				cfg.System.MaxNestedDepth = *maxNestedDepth
+			if visited["max-path-hops"] {
+				cfg.System.MaxPathHops = *maxPathHops
 			}
 			if visited["max-response-nodes"] {
 				cfg.System.MaxResponseNodes = *maxResponseNodes
@@ -880,7 +890,7 @@ func localInbound(g globals, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.NodeInbound)})
+		return writeOutput(g, out, map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.Inbounds)})
 	case "add", "update", "remove":
 		return localInboundByID(g, args, out)
 	case "set":
@@ -891,55 +901,38 @@ func localInbound(g globals, args []string, out io.Writer) error {
 		fs := flag.NewFlagSet("inbound set", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		listen := fs.String("listen", "", "")
-		profile := fs.String("profile", "", "")
 		purpose := fs.String("purpose", "", "")
-		exitPeer := fs.String("exit-peer", "", "")
 		certificate := fs.String("certificate", "", "")
 		if err := fs.Parse(args[2:]); err != nil {
 			return err
 		}
 		visited := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-		if kind == "node-vless" && visited["profile"] {
-			return commandError{"config.inbound_profile_forbidden", fmt.Errorf("node-vless credentials are configured on inbound peers")}
+		if kind != "node-vless" {
+			return commandError{"config.inbound_kind_unsupported", fmt.Errorf("only the node-vless listener is set by kind; use inbound add")}
 		}
 		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			i := inboundIndex(cfg.NodeInbound, kind)
-			if i >= 0 && cfg.NodeInbound[i].ID != "" {
+			i := inboundIndex(cfg.Inbounds, kind)
+			if i >= 0 && cfg.Inbounds[i].ID != "" {
 				return nil, commandError{"config.inbound_id_required", errors.New("use inbound update with the inbound ID")}
 			}
-			in := configstore.InboundConfig{Kind: kind, Enabled: true}
-			switch kind {
-			case "socks":
-				in.Purpose = "user"
-			case "node-vless":
-				in.Purpose = "node"
-			}
+			in := configstore.InboundConfig{Kind: kind, Purpose: "node", Enabled: true}
 			if i >= 0 {
-				in = cfg.NodeInbound[i]
-			}
-			if kind == "node-vless" {
-				in.XrayProfileID = ""
+				in = cfg.Inbounds[i]
 			}
 			if visited["listen"] {
 				in.Listen = *listen
 			}
-			if visited["profile"] {
-				in.XrayProfileID = *profile
-			}
 			if visited["purpose"] {
 				in.Purpose = *purpose
-			}
-			if visited["exit-peer"] {
-				in.ExitPeer = *exitPeer
 			}
 			if visited["certificate"] {
 				in.CertificateID = *certificate
 			}
 			if i >= 0 {
-				cfg.NodeInbound[i] = in
+				cfg.Inbounds[i] = in
 			} else {
-				cfg.NodeInbound = append(cfg.NodeInbound, in)
+				cfg.Inbounds = append(cfg.Inbounds, in)
 			}
 			return map[string]any{"inbound": configstore.PublicInboundView(in)}, nil
 		})
@@ -951,20 +944,20 @@ func localInbound(g globals, args []string, out io.Writer) error {
 		reason := flagValue(args[2:], "reason")
 		enable := args[0] == "enable"
 		return mutate(g, out, func(cfg *configstore.Config) (any, error) {
-			i := inboundIndex(cfg.NodeInbound, kind)
+			i := inboundIndex(cfg.Inbounds, kind)
 			if i < 0 {
 				return nil, commandError{"config.inbound_unknown", fmt.Errorf("%s", kind)}
 			}
-			cfg.NodeInbound[i].Enabled = enable
+			cfg.Inbounds[i].Enabled = enable
 			if !enable {
 				if reason == "" {
 					reason = "disabled"
 				}
-				cfg.NodeInbound[i].DisabledCause = reason
+				cfg.Inbounds[i].DisabledCause = reason
 			} else {
-				cfg.NodeInbound[i].DisabledCause = ""
+				cfg.Inbounds[i].DisabledCause = ""
 			}
-			return map[string]any{"inbound": configstore.PublicInboundView(cfg.NodeInbound[i])}, nil
+			return map[string]any{"inbound": configstore.PublicInboundView(cfg.Inbounds[i])}, nil
 		})
 	}
 	return commandError{"cli.unknown_command", fmt.Errorf("inbound %s", strings.Join(args, " "))}

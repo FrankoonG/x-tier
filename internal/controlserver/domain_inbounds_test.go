@@ -28,7 +28,7 @@ func TestDomainInboundIDsCRUDCASAndOpaqueNativeEdits(t *testing.T) {
 		t.Fatalf("dry run status=%d body=%s", status, body)
 	}
 	read, err := configstore.Load(path)
-	if err != nil || len(read.NodeInbound) != 0 || read.Revision != 0 {
+	if err != nil || len(read.Inbounds) != 0 || read.Revision != 0 {
 		t.Fatal("dry run persisted inbound")
 	}
 	request.DryRun = false
@@ -65,7 +65,7 @@ func TestDomainInboundIDsCRUDCASAndOpaqueNativeEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, _, ok := configstore.FindInbound(read.NodeInbound, "one")
+	in, _, ok := configstore.FindInbound(read.Inbounds, "one")
 	var actualSettings, wantedSettings bytes.Buffer
 	_ = json.Compact(&actualSettings, in.Native.Settings)
 	_ = json.Compact(&wantedSettings, settings)
@@ -85,7 +85,7 @@ func TestDomainInboundIDsCRUDCASAndOpaqueNativeEdits(t *testing.T) {
 		t.Fatal("remove failed")
 	}
 	read, _ = configstore.Load(path)
-	if len(read.NodeInbound) != 1 || configstore.EffectiveInboundID(read.NodeInbound[0]) != "two" {
+	if len(read.Inbounds) != 1 || configstore.EffectiveInboundID(read.Inbounds[0]) != "two" {
 		t.Fatal("remove targeted wrong same-protocol inbound")
 	}
 	status, body = requestDomain(t, server, http.MethodGet, controlapi.DomainInboundProtocolsPath, nil)

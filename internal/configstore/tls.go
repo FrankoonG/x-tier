@@ -29,34 +29,6 @@ var tlsDNSLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-
 
 func ValidCertificateID(id string) bool { return certificateIDPattern.MatchString(id) }
 
-func ValidateVLESSTransport(profile VLESSProfile) error {
-	if profile.Transport != "tcp" || profile.Flow != "" {
-		return errors.New("only VLESS/TCP without flow is supported")
-	}
-	switch profile.Security {
-	case "none":
-		if !profile.AllowInsecurePlaintext {
-			return errors.New("plaintext VLESS requires explicit opt-in")
-		}
-		if profile.ServerName != "" || profile.CACertificateID != "" {
-			return errors.New("plaintext VLESS cannot have TLS settings")
-		}
-	case "tls":
-		if profile.AllowInsecurePlaintext {
-			return errors.New("TLS cannot enable plaintext opt-in")
-		}
-		if !validTLSServerName(profile.ServerName) {
-			return errors.New("TLS requires a valid server name or IP address")
-		}
-		if profile.CACertificateID != "" && !ValidCertificateID(profile.CACertificateID) {
-			return errors.New("TLS trust certificate ID is invalid")
-		}
-	default:
-		return errors.New("VLESS security must be none or tls")
-	}
-	return nil
-}
-
 func validTLSServerName(name string) bool {
 	if name == "" || name != strings.TrimSpace(name) {
 		return false
@@ -104,14 +76,9 @@ func ValidateTLSRemoteEndpoint(address string) error {
 // Callers deleting inventory entries also check the last-known-good config.
 func CertificateReferences(cfg Config, id string) []string {
 	var refs []string
-	for _, inbound := range cfg.NodeInbound {
+	for _, inbound := range cfg.Inbounds {
 		if inbound.CertificateID == id && id != "" {
 			refs = append(refs, "inbound:"+EffectiveInboundID(inbound))
-		}
-	}
-	for profileID, profile := range cfg.XrayProfiles {
-		if profile.VLESS != nil && profile.VLESS.CACertificateID == id && id != "" {
-			refs = append(refs, "profile:"+profileID+":trust")
 		}
 	}
 	sort.Strings(refs)
@@ -121,7 +88,7 @@ func CertificateReferences(cfg Config, id string) []string {
 // ValidateCertificateReferences must run inside the configuration publication
 // lock. Inventory deletion takes that same lock before its inventory CAS.
 func ValidateCertificateReferences(cfg Config, source CertificateSource) error {
-	for _, inbound := range cfg.NodeInbound {
+	for _, inbound := range cfg.Inbounds {
 		if inbound.CertificateID == "" {
 			continue
 		}
@@ -152,25 +119,6 @@ func ValidateCertificateReferences(cfg Config, source CertificateSource) error {
 		clear(key)
 		if err != nil {
 			return configErrorf("config.certificate_invalid: %s", inbound.CertificateID)
-		}
-	}
-	for _, profile := range cfg.XrayProfiles {
-		if profile.VLESS == nil || profile.VLESS.CACertificateID == "" {
-			continue
-		}
-		id := profile.VLESS.CACertificateID
-		if !ValidCertificateID(id) {
-			return configErrorf("config.certificate_id_invalid")
-		}
-		if source == nil {
-			return configErrorf("config.certificate_unavailable: %s", id)
-		}
-		certificate, err := source.LoadTrustAnchors(id)
-		if err == nil {
-			err = ValidateTrustCertificates(certificate, time.Now())
-		}
-		if err != nil {
-			return configErrorf("config.certificate_invalid: %s", id)
 		}
 	}
 	return nil

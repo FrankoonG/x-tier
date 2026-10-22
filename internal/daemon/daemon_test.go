@@ -26,11 +26,9 @@ import (
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
-	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 	"github.com/FrankoonG/x-tier/internal/webbridge"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
-	"github.com/FrankoonG/x-tier/internal/xraycredential"
 	"github.com/FrankoonG/x-tier/internal/xrayrt"
 )
 
@@ -125,7 +123,6 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 	cfg.Node = configstore.NodeConfig{
 		NodeID:          "node-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		DisplayName:     "A",
-		Role:            "thin",
 		RendrCapable:    true,
 		RendrInstanceID: "configured-id-is-not-a-runtime-id",
 	}
@@ -268,98 +265,6 @@ func TestStartPersistsInitialDefaultConfig(t *testing.T) {
 	}
 	if cfg.Revision != 0 || cfg.SchemaVersion != configstore.CurrentSchemaVersion {
 		t.Fatalf("persisted initial config = %+v", cfg)
-	}
-}
-
-func TestDaemonCannotFallbackThroughMissingCredentialLedger(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
-	canonical, err := configstore.CanonicalPath(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := statestore.Open(canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	active := configstore.DefaultConfig()
-	active.Revision = 4
-	if err := configstore.SaveStore(store, active); err != nil {
-		t.Fatal(err)
-	}
-	if err := configstore.SaveStoreLastKnownGood(store, active); err != nil {
-		t.Fatal(err)
-	}
-	before, err := store.ReadConfig(16 << 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledgerPath, err := store.DiagnosticPath(statestore.PeerCredentialQuarantineLedger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(ledgerPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	d, err := Start(context.Background(), Options{ConfigPath: configPath, ControlAddr: "127.0.0.1:0"})
-	if d != nil {
-		defer d.Close()
-	}
-	if !errors.Is(err, configstore.ErrPeerCredentialLedgerMissing) {
-		t.Fatalf("daemon error=%v, want missing credential ledger", err)
-	}
-	store, err = statestore.Open(canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	after, err := store.ReadConfig(16 << 20)
-	if err != nil || !bytes.Equal(after, before) {
-		t.Fatalf("active config changed: err=%v before=%q after=%q", err, before, after)
-	}
-	if _, err := store.Read(statestore.PeerCredentialQuarantineLedger, 1<<20); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("daemon recreated missing ledger: %v", err)
-	}
-}
-
-func TestDaemonCannotRecreateMissingCredentialLedgerThroughV1Migration(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
-	payload := []byte(`{"schema_version":1,"revision":4,"node":{},"system":{}}`)
-	if err := configstore.Save(configPath, configstore.DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(configPath, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(configPath + ".peer-credential-quarantines.v1.json"); err != nil {
-		t.Fatal(err)
-	}
-
-	d, err := Start(context.Background(), Options{ConfigPath: configPath, ControlAddr: "127.0.0.1:0"})
-	if d != nil {
-		defer d.Close()
-	}
-	if !errors.Is(err, configstore.ErrPeerCredentialLedgerMissing) {
-		t.Fatalf("daemon v1 error=%v, want missing credential ledger", err)
-	}
-	after, err := os.ReadFile(configPath)
-	if err != nil || !bytes.Equal(after, payload) {
-		t.Fatalf("daemon changed v1 active config: err=%v before=%q after=%q", err, payload, after)
-	}
-	canonical, err := configstore.CanonicalPath(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := statestore.Open(canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if _, err := store.Read(statestore.PeerCredentialQuarantineLedger, 1<<20); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("daemon v1 migration recreated missing ledger: %v", err)
 	}
 }
 
@@ -1874,17 +1779,9 @@ func TestDaemonStartsControlPlaneFromLastKnownGoodAfterRuntimeApplyFailure(t *te
 	}
 	blockedAddress := blocker.Addr().String()
 	updateStoreConfigCAS(t, configPath, 0, func(cfg *configstore.Config) error {
-		cfg.XrayProfiles["carrier-in"] = configstore.XrayProfile{
-			ID: "carrier-in", Kind: "vless", VLESS: &configstore.VLESSProfile{
-				UUID: "d342d11e-d424-4583-b36e-524ab1f0afa4", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-			},
-		}
-		cfg.NodeInbound = []configstore.InboundConfig{{
-			Kind: "node-vless", Purpose: "node", Listen: blockedAddress, Enabled: true,
-		}}
-		cfg.Peers = []configstore.PeerConfig{{
-			Name: "A", NodeID: "node-a", Direction: route.DirectionInbound,
-			XrayProfileID: "carrier-in", Enabled: true,
+		cfg.Inbounds = []configstore.InboundConfig{{
+			ID: "blocked", Protocol: "socks", Purpose: "user", Listen: blockedAddress, Enabled: true,
+			Native: &configstore.NativeInbound{Settings: json.RawMessage(`{"auth":"password","accounts":[{"user":"u","pass":"blocked-password"}],"udp":false}`)},
 		}}
 		return nil
 	})
@@ -1925,7 +1822,7 @@ func TestDaemonStartsControlPlaneFromLastKnownGoodAfterRuntimeApplyFailure(t *te
 	}
 
 	updateStoreConfigCAS(t, configPath, 1, func(cfg *configstore.Config) error {
-		cfg.NodeInbound[0].Enabled = false
+		cfg.Inbounds[0].Enabled = false
 		return nil
 	})
 	fixed, err := Start(context.Background(), Options{ConfigPath: configPath, ControlAddr: "127.0.0.1:0"})
@@ -1944,7 +1841,7 @@ func TestDaemonStartsControlPlaneFromLastKnownGoodAfterRuntimeApplyFailure(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lastGood.Revision != 2 || lastGood.NodeInbound[0].Enabled {
+	if lastGood.Revision != 2 || lastGood.Inbounds[0].Enabled {
 		t.Fatalf("last-known-good was not advanced after repair: %+v", lastGood)
 	}
 }
@@ -1965,7 +1862,7 @@ func TestDaemonStartsLastKnownGoodWhenConfiguredContentIsInvalid(t *testing.T) {
 
 	invalid := configstore.DefaultConfig()
 	invalid.Revision = checkpoint.Revision + 1
-	invalid.NodeInbound = []configstore.InboundConfig{
+	invalid.Inbounds = []configstore.InboundConfig{
 		{Kind: "socks", Listen: "127.0.0.1:1080"},
 		{Kind: "socks", Listen: "127.0.0.1:2080"},
 	}
@@ -2539,232 +2436,6 @@ func TestDaemonMigratesKnownUnversionedConfigBeforeStarting(t *testing.T) {
 	}
 }
 
-func TestDaemonCompletesPartialCredentialQuarantineBeforeStartingPlane(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
-	cfg := configstore.DefaultConfig()
-	cfg.Revision = 7
-	cfg.XrayProfiles["shared"] = configstore.XrayProfile{
-		ID: "shared", Kind: "vless", VLESS: &configstore.VLESSProfile{
-			UUID: "e2f7cbec-a847-44ed-b3df-ceae1f9aa252", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true,
-		},
-	}
-	cfg.XrayProfiles["terminal"] = configstore.XrayProfile{
-		ID: "terminal", Kind: "socks", SOCKS: &configstore.SOCKSProfile{
-			Username: "terminal", Password: "terminal-password",
-		},
-	}
-	cfg.Peers = []configstore.PeerConfig{
-		{
-			Name: "zeta", NodeID: "node-zeta", Addr: "10.20.0.2:2443", GatewayAddr: "10.20.0.2:2443",
-			Direction: route.DirectionOutbound, XrayProfileID: "shared", Enabled: true,
-		},
-		{
-			Name: "alpha", NodeID: "node-alpha", Direction: route.DirectionInbound,
-			XrayProfileID: "shared", Enabled: false,
-		},
-	}
-	cfg.NodeInbound = []configstore.InboundConfig{{
-		Kind: "socks", Purpose: "user", Listen: "127.0.0.1:1080", Enabled: true,
-		XrayProfileID: "terminal", ExitPeer: "zeta",
-	}}
-	cfg.PeerTrust = map[string]configstore.PeerTrustGrant{
-		"node-zeta":  {PeerNodeID: "node-zeta", Allow: []string{"node.read"}, Audit: true},
-		"node-alpha": {PeerNodeID: "node-alpha", Allow: []string{"node.read"}, Audit: true},
-	}
-	cfg.NodeEgressGrants["node-alpha"] = configstore.NodeEgressGrant{
-		SourceNodeID: "node-alpha", Network: "tcp", AllowCIDRs: []string{"8.0.0.0/8"},
-		AllowPorts: []configstore.EgressPortRange{{From: 443, To: 443}},
-	}
-	if err := configstore.Save(configPath, cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate an interrupted quarantine from a previous binary: one peer has
-	// been marked, but its colliding outbound and durable record were not yet
-	// contained and published.
-	_, alphaIndex, found := configstore.FindPeer(cfg.Peers, "alpha")
-	if !found {
-		t.Fatalf("test fixture lost alpha peer after canonical save: %+v", cfg.Peers)
-	}
-	cfg.Peers[alphaIndex].DisabledCause = configstore.PeerCredentialQuarantineCause
-	if err := configstore.Validate(cfg); err == nil || !strings.Contains(err.Error(), "config.peer_credential_quarantine_record_missing") {
-		t.Fatalf("test fixture is not a strict-invalid partial quarantine: %v", err)
-	}
-	payload, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(configPath, append(payload, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var planeConfig configstore.Config
-	d, err := start(context.Background(), Options{ConfigPath: configPath, ControlAddr: "127.0.0.1:0"}, func(
-		_ context.Context, _ string, _ *statestore.Store, configured configstore.Config,
-	) (runtimePlane, int64, *controlapi.StartupRollbackStatus, error) {
-		planeConfig = configured
-		digest, digestErr := configstore.ContentDigest(configured)
-		if digestErr != nil {
-			return nil, -1, nil, digestErr
-		}
-		return &statusCountingPlane{status: dataplane.Status{
-			State: "running", AppliedRevision: configured.Revision, AttemptedRevision: configured.Revision,
-			AppliedDigest: digest, AttemptedDigest: digest, ObservedAt: time.Now().UTC(), ObservationFresh: true,
-			Rendr: healthyRendrStatusForDaemonTest(),
-		}}, configured.Revision, nil, nil
-	})
-	if err != nil {
-		t.Fatalf("daemon startup rejected repairable current config: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if planeConfig.Revision != 8 {
-		t.Fatalf("plane received revision %d, want quarantined revision 8", planeConfig.Revision)
-	}
-	if err := configstore.Validate(planeConfig); err != nil {
-		t.Fatalf("plane received invalid config: %v", err)
-	}
-	for _, name := range []string{"alpha", "zeta"} {
-		peer, _, found := configstore.FindPeer(planeConfig.Peers, name)
-		if !found || peer.Enabled || peer.XrayProfileID != "shared" || !configstore.IsPeerCredentialQuarantined(peer) {
-			t.Fatalf("plane received unquarantined peer %q: %+v", name, planeConfig.Peers)
-		}
-	}
-	if len(planeConfig.NodeInbound) != 1 || planeConfig.NodeInbound[0].Enabled || planeConfig.NodeInbound[0].ExitPeer != "zeta" ||
-		!strings.Contains(planeConfig.NodeInbound[0].DisabledCause, "exit peer credential was quarantined") {
-		t.Fatalf("plane received unsafe inbound dependency: %+v", planeConfig.NodeInbound)
-	}
-	if len(planeConfig.NodeEgressGrants) != 1 || len(planeConfig.PeerTrust) != 2 {
-		t.Fatalf("quarantine destroyed repair evidence: grants=%+v trust=%+v", planeConfig.NodeEgressGrants, planeConfig.PeerTrust)
-	}
-	if len(planeConfig.PeerCredentialQuarantines) != 1 ||
-		len(planeConfig.PeerCredentialQuarantines[0].PeerNodeIDs) != 2 ||
-		planeConfig.PeerCredentialQuarantines[0].PeerNodeIDs[0] != "node-alpha" ||
-		planeConfig.PeerCredentialQuarantines[0].PeerNodeIDs[1] != "node-zeta" {
-		t.Fatalf("plane lost durable quarantine evidence: %+v", planeConfig.PeerCredentialQuarantines)
-	}
-
-	status, err := d.Status(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !status.Configuration.MigratedAtStartup || status.Revision != 8 {
-		t.Fatalf("quarantine was not reported as startup migration: %+v", status.Configuration)
-	}
-	persisted, err := configstore.LoadStoreExisting(d.stateStore)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := configstore.Validate(persisted); err != nil || persisted.Revision != 8 {
-		t.Fatalf("persisted quarantine = %+v error=%v", persisted, err)
-	}
-}
-
-func TestDaemonStartupRollbackMergesDurableCredentialLedgerBeforeStartingPlane(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "xtier.json")
-	checkpoint := configstore.DefaultConfig()
-	checkpoint.Revision = 7
-	checkpoint.XrayProfiles["shared"] = configstore.XrayProfile{
-		ID: "shared", Kind: "vless", VLESS: &configstore.VLESSProfile{
-			UUID: "e2f7cbec-a847-44ed-b3df-ceae1f9aa252", Transport: "tcp",
-			Security: "none", AllowInsecurePlaintext: true,
-		},
-	}
-	checkpoint.Peers = []configstore.PeerConfig{{
-		Name: "B", NodeID: "node-b", Addr: "10.20.0.2:2443", GatewayAddr: "10.20.0.2:2443",
-		Direction: route.DirectionOutbound, XrayProfileID: "shared", Enabled: true,
-	}}
-	canonical, err := configstore.CanonicalPath(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := statestore.Open(canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := configstore.SaveStore(store, checkpoint); err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	if err := configstore.SaveStoreLastKnownGood(store, checkpoint); err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-
-	fingerprint, err := xraycredential.VLESSFingerprint(checkpoint.XrayProfiles["shared"].VLESS.UUID)
-	if err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	active := checkpoint
-	active.Revision = 8
-	active.Peers = []configstore.PeerConfig{
-		checkpoint.Peers[0],
-		{Name: "C", NodeID: "node-c", Direction: route.DirectionInbound, XrayProfileID: "shared"},
-	}
-	for index := range active.Peers {
-		active.Peers[index].Enabled = false
-		active.Peers[index].DisabledCause = configstore.PeerCredentialQuarantineCause
-	}
-	active.PeerCredentialQuarantines = []configstore.PeerCredentialQuarantine{{
-		CredentialFingerprint: fingerprint,
-		PeerNodeIDs:           []string{"node-b", "node-c"},
-		Reason:                configstore.PeerCredentialCollisionReason,
-	}}
-	if err := configstore.SaveStore(store, active); err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	invalid := active
-	invalid.NodeInbound = []configstore.InboundConfig{
-		{Kind: "socks", Listen: "127.0.0.1:1080"},
-		{Kind: "socks", Listen: "127.0.0.1:2080"},
-	}
-	payload, err := json.MarshalIndent(invalid, "", "  ")
-	if err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	if err := store.ReplaceConfig(append(payload, '\n')); err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	var planeConfig configstore.Config
-	d, err := start(context.Background(), Options{ConfigPath: configPath, ControlAddr: "127.0.0.1:0"}, func(
-		_ context.Context, _ string, _ *statestore.Store, configured configstore.Config,
-	) (runtimePlane, int64, *controlapi.StartupRollbackStatus, error) {
-		planeConfig = configured
-		digest, digestErr := configstore.ContentDigest(configured)
-		if digestErr != nil {
-			return nil, -1, nil, digestErr
-		}
-		return &statusCountingPlane{status: dataplane.Status{
-			State: "running", AppliedRevision: configured.Revision, AttemptedRevision: configured.Revision,
-			AppliedDigest: digest, AttemptedDigest: digest, ObservedAt: time.Now().UTC(), ObservationFresh: true,
-			Rendr: healthyRendrStatusForDaemonTest(),
-		}}, configured.Revision, nil, nil
-	})
-	if err != nil {
-		t.Fatalf("startup rollback rejected durable credential ledger: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	peer, _, found := configstore.FindPeer(planeConfig.Peers, "B")
-	if !found || peer.Enabled || !configstore.IsPeerCredentialQuarantined(peer) {
-		t.Fatalf("startup rollback re-enabled retired credential: peer=%+v config=%+v", peer, planeConfig)
-	}
-	if planeConfig.Revision != checkpoint.Revision || len(planeConfig.PeerCredentialQuarantines) != 1 {
-		t.Fatalf("startup rollback lost durable evidence: %+v", planeConfig)
-	}
-	if err := configstore.Validate(planeConfig); err != nil {
-		t.Fatalf("startup rollback passed invalid config to plane: %v", err)
-	}
-}
-
 func TestDaemonRejectsUnknownUnversionedConfigWithoutRewrite(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "xtier.json")
 	legacy := []byte(`{"revision":4,"node":{},"system":{},"future_extension":true}`)
@@ -3135,8 +2806,8 @@ func TestReconcileBacksOffRejectedRevisionRollback(t *testing.T) {
 		ctx:               ctx,
 		cancel:            cancel,
 		runtimeConfigPath: configPath, stateStore: store,
-		plane:             plane,
-		reconcileDone:     make(chan struct{}),
+		plane:         plane,
+		reconcileDone: make(chan struct{}),
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion:         configstore.CurrentSchemaVersion,
 			LastKnownGoodRevision: 2,
@@ -3495,9 +3166,9 @@ func TestReconcileRepairsRevisionDriftWithoutRuntimeError(t *testing.T) {
 		ctx:               ctx,
 		cancel:            cancel,
 		runtimeConfigPath: configPath, stateStore: store,
-		plane:             plane,
-		reconcileDone:     make(chan struct{}),
-		state:             controlapi.DaemonStateDegraded,
+		plane:         plane,
+		reconcileDone: make(chan struct{}),
+		state:         controlapi.DaemonStateDegraded,
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion:         configstore.CurrentSchemaVersion,
 			LastKnownGoodRevision: 1,
@@ -3661,4 +3332,69 @@ func (p *cleanupRetryPlane) Apply(_ context.Context, cfg configstore.Config) err
 	default:
 	}
 	return nil
+}
+
+// A schema 2 configuration of a node in the old interconnect still starts:
+// it is migrated to schema 3, the dropped sections are reported, and its node
+// listener waits for a realm instead of degrading the runtime.
+func TestDaemonStartsFromSchema2ConfigWithPeers(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "xtier.json")
+	if err := configstore.Save(configPath, configstore.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeListen := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	legacy := []byte(`{"schema_version":2,"revision":4,"node":{"role":"thin","rendr_capable":true},"system":{},` +
+		`"node_inbound":[{"kind":"node-vless","purpose":"node","listen":"` + nodeListen + `","enabled":true}],` +
+		`"peers":[{"name":"peer-b","node_id":"node-b","direction":"inbound","xray_profile_id":"carrier","nested_enabled":false,"enabled":true,"rendr_capable":true}],` +
+		`"xray_profiles":{"carrier":{"id":"carrier","kind":"vless","vless":{"uuid":"d342d11e-d424-4583-b36e-524ab1f0afa4","transport":"tcp","security":"none"}}},` +
+		`"node_security":{"b":{"version":1,"mode":"direct-v1","book_id":"aa","peer_name":"peer-b","enabled":true}}}`)
+	if err := os.WriteFile(configPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Start(context.Background(), Options{ConfigPath: configPath, ControlAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("start from schema 2: %v", err)
+	}
+	defer d.Close()
+	status, err := daemonStatus(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.Configuration.MigratedAtStartup || status.Configuration.SchemaVersion != configstore.CurrentSchemaVersion || status.Revision != 5 {
+		t.Fatalf("configuration status = %+v revision %d", status.Configuration, status.Revision)
+	}
+	if status.State != controlapi.DaemonStateRunning {
+		t.Fatalf("daemon state = %s, want running: %+v", status.State, status.Reconcile)
+	}
+	cfg, err := loadStoreConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Inbounds) != 1 || cfg.Inbounds[0].Kind != "node-vless" {
+		t.Fatalf("migrated inbounds = %+v", cfg.Inbounds)
+	}
+	store, err := openDaemonTestStore(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	warnings := configstore.StoreMigrationWarnings(store)
+	if !warnings.Found || warnings.Err != nil || warnings.Report.FromSchemaVersion != 2 || len(warnings.Report.Items) == 0 {
+		t.Fatalf("migration warnings = %+v", warnings)
+	}
+}
+
+func openDaemonTestStore(configPath string) (*statestore.Store, error) {
+	canonical, err := configstore.CanonicalPath(configPath)
+	if err != nil {
+		return nil, err
+	}
+	return statestore.Open(canonical)
 }

@@ -24,13 +24,6 @@ func PrepareMigrationPublication(store *statestore.Store, base, candidate Config
 	if err := ValidateStoredRevisionEvidence(store, base); err != nil {
 		return nil, err
 	}
-	ledger, exists, err := loadStorePeerCredentialLedger(store)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateConfigMatchesCredentialLedger(base, ledger, exists); err != nil {
-		return nil, err
-	}
 	payload, err := prepareStoreConfigPublication(store, candidate)
 	if err != nil {
 		return nil, err

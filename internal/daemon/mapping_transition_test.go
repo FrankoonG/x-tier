@@ -31,8 +31,8 @@ func TestMappingTupleGuardRequiresExactProtectedOwner(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			next := cfg
-			next.NodeInbound = append([]configstore.InboundConfig(nil), cfg.NodeInbound...)
-			change(&next.NodeInbound[0])
+			next.Inbounds = append([]configstore.InboundConfig(nil), cfg.Inbounds...)
+			change(&next.Inbounds[0])
 			if !errors.Is(validateMappingTuples(next, []connectivity.Lease{lease}), ErrMappingTupleReserved) {
 				t.Fatal("unresolved mapping allowed unproven listener reuse")
 			}
@@ -40,17 +40,17 @@ func TestMappingTupleGuardRequiresExactProtectedOwner(t *testing.T) {
 	}
 	for _, listen := range []string{"10.99.0.11:443", "0.0.0.0:4443", "[2001:db8::1]:443"} {
 		next := cfg
-		next.NodeInbound = []configstore.InboundConfig{{ID: "other-owner", Protocol: "http", Purpose: "user", Enabled: true, Listen: listen}}
+		next.Inbounds = []configstore.InboundConfig{{ID: "other-owner", Protocol: "http", Purpose: "user", Enabled: true, Listen: listen}}
 		if err := validateMappingTuples(next, []connectivity.Lease{lease}); err != nil {
 			t.Fatal("nonoverlapping listener blocked", listen, err)
 		}
 	}
 	removed := cfg
-	removed.NodeInbound = nil
+	removed.Inbounds = nil
 	if err := validateMappingTuples(removed, []connectivity.Lease{lease}); err != nil {
 		t.Fatal("safe listener removal blocked", err)
 	}
-	removed.NodeInbound = []configstore.InboundConfig{{ID: "future-user", Protocol: "http", Purpose: "user", Enabled: true, Listen: profile.Internal.String()}}
+	removed.Inbounds = []configstore.InboundConfig{{ID: "future-user", Protocol: "http", Purpose: "user", Enabled: true, Listen: profile.Internal.String()}}
 	if !errors.Is(validateMappingTuples(removed, []connectivity.Lease{lease}), ErrMappingTupleReserved) {
 		t.Fatal("removed listener freed unresolved tuple for future reuse")
 	}
@@ -95,11 +95,11 @@ func TestMappingStartupAndAdminListenersHonorPersistedUnknownTuple(t *testing.T)
 	if err := ValidateMappingStartup(context.Background(), d.stateStore, cfg); err != nil {
 		t.Fatal("protected original owner rejected", err)
 	}
-	cfg.NodeInbound = nil
+	cfg.Inbounds = nil
 	if err := ValidateMappingStartup(context.Background(), d.stateStore, cfg); err != nil {
 		t.Fatal("listener removal rejected", err)
 	}
-	cfg.NodeInbound = []configstore.InboundConfig{{ID: "replacement-user", Protocol: "http", Purpose: "user", Enabled: true, Listen: "[::]:443"}}
+	cfg.Inbounds = []configstore.InboundConfig{{ID: "replacement-user", Protocol: "http", Purpose: "user", Enabled: true, Listen: "[::]:443"}}
 	if !errors.Is(ValidateMappingStartup(context.Background(), d.stateStore, cfg), ErrMappingTupleReserved) {
 		t.Fatal("expired-looking uncertain journal let startup reuse mapped port")
 	}
@@ -122,7 +122,7 @@ func TestMappingApplyGuardUsesJournalWhenNoRuntimeOwnerAvailable(t *testing.T) {
 	if err := (connectivitystate.Store{State: d.stateStore}).Save(context.Background(), mappingTransitionJournal(t, profile, false, time.Now().UTC().Add(time.Minute))); err != nil {
 		t.Fatal(err)
 	}
-	cfg.NodeInbound[0].CertificateID = ""
+	cfg.Inbounds[0].CertificateID = ""
 	d.applyPersistMu.Lock()
 	err := d.prepareMappingApply(context.Background(), cfg)
 	d.applyPersistMu.Unlock()

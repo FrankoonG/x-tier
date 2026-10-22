@@ -7,7 +7,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -40,7 +39,7 @@ func RestorePinnedLastKnownGood(configPath, canonicalKey string, expectedRevisio
 			if err := guardRestoreSchema(activePayload); err != nil {
 				return err
 			}
-			active, activeErr = decodeRepairableConfig(activePayload)
+			active, activeErr = decodeConfig(activePayload)
 		}
 		activeRevision, activeRevisionKnown := recoverableDocumentRevision(activePayload, activeReadErr)
 		if activeErr == nil {
@@ -56,29 +55,15 @@ func RestorePinnedLastKnownGood(configPath, canonicalKey string, expectedRevisio
 		if activeErr != nil && !IsContentError(activeErr) {
 			return configErrorf("config.restore_active_unavailable: %w", activeErr)
 		}
-		ledger, ledgerExists, err := loadPathPeerCredentialLedger(lockedPath)
-		if err != nil {
-			return configErrorf("config.restore_credential_ledger_unavailable: %w", err)
-		}
 		if activeErr == nil {
-			activeErr = validateConfigMatchesCredentialLedger(active, ledger, ledgerExists)
-			if activeErr == nil {
-				return configErrorf("config.restore_not_required")
-			}
+			return configErrorf("config.restore_not_required")
 		}
 
 		checkpoint, err := LoadLastKnownGood(lockedPath)
 		if err != nil {
 			return configErrorf("config.restore_checkpoint_unavailable: %w", err)
 		}
-		checkpoint, _, err = prepareLastKnownGoodRestore(
-			checkpoint,
-			activePayload,
-			activeReadErr,
-			ledger,
-			ledgerExists,
-		)
-		if err != nil {
+		if err := checkRestoreIdentity(checkpoint, activePayload, activeReadErr); err != nil {
 			return err
 		}
 		backupRevisionHighWater, err := pathBackupRevisionHighWater(lockedPath)
@@ -250,53 +235,22 @@ func pathBackupRevisionHighWater(configPath string) (int64, error) {
 	return highWater, nil
 }
 
-func prepareLastKnownGoodRestore(
-	checkpoint Config,
-	activePayload []byte,
-	activeReadErr error,
-	ledger []PeerCredentialQuarantine,
-	ledgerExists bool,
-) (Config, []PeerCredentialQuarantine, error) {
-	if !ledgerExists {
-		return Config{}, nil, configErrorf(
-			"config.restore_credential_ledger_missing: %w",
-			ErrPeerCredentialLedgerMissing,
-		)
-	}
+// checkRestoreIdentity refuses a checkpoint of another node: restoring it
+// would silently replace this node's identity.
+func checkRestoreIdentity(checkpoint Config, activePayload []byte, activeReadErr error) error {
 	if activeNodeID, known := recoverableConfigNodeID(activePayload, activeReadErr); known &&
 		activeNodeID != checkpoint.Node.NodeID {
-		return Config{}, nil, configErrorf(
+		return configErrorf(
 			"config.restore_node_id_mismatch: active %q checkpoint %q",
 			activeNodeID,
 			checkpoint.Node.NodeID,
 		)
 	}
-	activeQuarantines, known, err := recoverablePeerCredentialQuarantines(activePayload, activeReadErr)
-	if err != nil {
-		return Config{}, nil, configErrorf("config.restore_active_quarantine_invalid: %w", err)
-	}
-	authoritative, err := mergePeerCredentialQuarantines(
-		ledger,
-		checkpoint.PeerCredentialQuarantines,
-	)
-	if err != nil {
-		return Config{}, nil, configErrorf("config.restore_quarantine_merge: %w", err)
-	}
-	if known {
-		authoritative, err = mergePeerCredentialQuarantines(
-			authoritative,
-			activeQuarantines,
-		)
-		if err != nil {
-			return Config{}, nil, configErrorf("config.restore_quarantine_merge: %w", err)
-		}
-	}
-	if _, err := mergeCredentialLedgerIntoConfig(&checkpoint, authoritative); err != nil {
-		return Config{}, nil, configErrorf("config.restore_quarantine_apply: %w", err)
-	}
-	return checkpoint, authoritative, nil
+	return nil
 }
-
+// recoverableConfigNodeID returns the node identity an active document
+// claims. An invalid document still names its node: restoring a checkpoint
+// of another node over it would silently replace this node's identity.
 func recoverableConfigNodeID(payload []byte, readErr error) (string, bool) {
 	if readErr != nil {
 		return "", false
@@ -307,99 +261,23 @@ func recoverableConfigNodeID(payload []byte, readErr error) (string, bool) {
 	}
 	var cfg Config
 	if versioned && schemaVersion == CurrentSchemaVersion {
-		cfg, err = decodeRepairableConfig(payload)
+		cfg, err = decodeConfig(payload)
 	} else {
 		cfg, err = decodeMigratableConfig(payload, schemaVersion, versioned)
 	}
-	if err != nil {
+	if err == nil {
+		return cfg.Node.NodeID, true
+	}
+	var claimed struct {
+		Node struct {
+			NodeID string `json:"node_id"`
+		} `json:"node"`
+	}
+	if json.Unmarshal(payload, &claimed) != nil || claimed.Node.NodeID == "" {
 		return "", false
 	}
-	return cfg.Node.NodeID, true
+	return claimed.Node.NodeID, true
 }
-
-func recoverablePeerCredentialQuarantines(
-	payload []byte,
-	readErr error,
-) ([]PeerCredentialQuarantine, bool, error) {
-	if readErr != nil || preflightConfigJSON(payload) != nil {
-		return nil, false, nil
-	}
-	var envelope struct {
-		Quarantines json.RawMessage `json:"peer_credential_quarantines"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	if err := decoder.Decode(&envelope); err != nil || ensureJSONEOF(decoder) != nil {
-		return nil, false, nil
-	}
-	trimmed := bytes.TrimSpace(envelope.Quarantines)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, true, nil
-	}
-	var quarantines []PeerCredentialQuarantine
-	fieldDecoder := json.NewDecoder(bytes.NewReader(trimmed))
-	fieldDecoder.DisallowUnknownFields()
-	if err := fieldDecoder.Decode(&quarantines); err != nil {
-		return nil, true, err
-	}
-	if err := ensureJSONEOF(fieldDecoder); err != nil {
-		return nil, true, err
-	}
-	if _, err := validatePeerCredentialQuarantines(quarantines); err != nil {
-		return nil, true, err
-	}
-	return quarantines, true, nil
-}
-
-func mergePeerCredentialQuarantines(
-	base []PeerCredentialQuarantine,
-	additional []PeerCredentialQuarantine,
-) ([]PeerCredentialQuarantine, error) {
-	if _, err := validatePeerCredentialQuarantines(base); err != nil {
-		return nil, err
-	}
-	if _, err := validatePeerCredentialQuarantines(additional); err != nil {
-		return nil, err
-	}
-	type mergedRecord struct {
-		reason  string
-		peerIDs map[string]struct{}
-	}
-	records := make(map[string]*mergedRecord, len(base)+len(additional))
-	for _, quarantine := range append(append([]PeerCredentialQuarantine(nil), base...), additional...) {
-		record := records[quarantine.CredentialFingerprint]
-		if record == nil {
-			record = &mergedRecord{reason: quarantine.Reason, peerIDs: map[string]struct{}{}}
-			records[quarantine.CredentialFingerprint] = record
-		}
-		if record.reason != quarantine.Reason {
-			return nil, configErrorf("config.peer_credential_quarantine_reason_conflict")
-		}
-		for _, nodeID := range quarantine.PeerNodeIDs {
-			record.peerIDs[nodeID] = struct{}{}
-		}
-	}
-	if len(records) == 0 {
-		return nil, nil
-	}
-	result := make([]PeerCredentialQuarantine, 0, len(records))
-	for fingerprint, record := range records {
-		peerIDs := make([]string, 0, len(record.peerIDs))
-		for nodeID := range record.peerIDs {
-			peerIDs = append(peerIDs, nodeID)
-		}
-		sort.Strings(peerIDs)
-		result = append(result, PeerCredentialQuarantine{
-			CredentialFingerprint: fingerprint,
-			PeerNodeIDs:           peerIDs,
-			Reason:                record.reason,
-		})
-	}
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].CredentialFingerprint < result[j].CredentialFingerprint
-	})
-	return result, nil
-}
-
 func SaveLastKnownGood(configPath string, cfg Config) error {
 	canonical, err := CanonicalPath(configPath)
 	if err != nil {
@@ -414,20 +292,6 @@ func saveLastKnownGoodUnlocked(configPath string, cfg Config) error {
 	normalize(&cfg)
 	if err := Validate(cfg); err != nil {
 		return configErrorf("config.last_good_validate: %w", err)
-	}
-	ledger, ledgerExists, err := loadPathPeerCredentialLedger(configPath)
-	if err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
-	}
-	if err := requireConfigCoversCredentialLedger(cfg, ledger, ledgerExists); err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
-	}
-	persistedLedger, err := persistPathPeerCredentialLedger(configPath, cfg.PeerCredentialQuarantines)
-	if err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
-	}
-	if err := validateConfigMatchesCredentialLedger(cfg, persistedLedger, true); err != nil {
-		return configErrorf("config.last_good_credential_ledger: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(LastKnownGoodPath(configPath)), 0o700); err != nil {
 		return configErrorf("config.last_good_directory: %w", err)
@@ -467,30 +331,14 @@ func LoadPinnedLastKnownGoodForRecovery(configPath, canonicalKey string) (Config
 		if err != nil {
 			return err
 		}
-		ledger, ledgerExists, err := loadPathPeerCredentialLedger(lockedPath)
-		if err != nil {
+		if err := checkRestoreIdentity(checkpoint, activePayload, nil); err != nil {
 			return err
 		}
-		var authority []PeerCredentialQuarantine
-		recovered, authority, err = prepareLastKnownGoodRestore(
-			checkpoint,
-			activePayload,
-			nil,
-			ledger,
-			ledgerExists,
-		)
-		if err != nil {
-			return err
-		}
-		persisted, err := persistPathPeerCredentialLedger(lockedPath, authority)
-		if err != nil {
-			return err
-		}
-		return validateConfigMatchesCredentialLedger(recovered, persisted, true)
+		recovered = checkpoint
+		return nil
 	})
 	return recovered, err
 }
-
 func decodeLastKnownGood(payload []byte) (Config, error) {
 	schemaVersion, versioned, err := configSchemaFromJSON(payload)
 	if err != nil {
@@ -505,15 +353,14 @@ func decodeLastKnownGood(payload []byte) (Config, error) {
 	}
 	var cfg Config
 	if versioned && schemaVersion == CurrentSchemaVersion {
-		cfg, err = decodeRepairableConfig(payload)
+		cfg, err = decodeConfig(payload)
 	} else {
+		// A checkpoint written by an older binary migrates exactly like the
+		// active document would.
 		cfg, err = decodeMigratableConfig(payload, schemaVersion, versioned)
 	}
 	if err != nil {
 		return Config{}, configErrorf("config.last_good_decode: %w", err)
-	}
-	if _, quarantineErr := quarantinePeerCredentialCollisions(&cfg); quarantineErr != nil {
-		return Config{}, configErrorf("config.last_good_decode: %w", markContentError(quarantineErr))
 	}
 	if err := Validate(cfg); err != nil {
 		return Config{}, configErrorf("config.last_good_decode: %w", markContentError(err))

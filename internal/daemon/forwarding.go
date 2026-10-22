@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
@@ -51,7 +50,7 @@ const forwardUnavailableDetail = "forwarding intents are not authorized: port ma
 func (d *Daemon) authorizeForward(context.Context, forwarding.Spec, forwarding.Phase) (forwarding.Evidence, error) {
 	return forwarding.Evidence{}, errForwardAuthorizationUnavailable
 }
-func (d *Daemon) startForward(ctx context.Context, cfg configstore.Config) error {
+func (d *Daemon) startForward(ctx context.Context, _ configstore.Config) error {
 	d.forward.mu.Lock()
 	defer d.forward.mu.Unlock()
 	if d.forward.owner != nil {
@@ -78,18 +77,8 @@ func (d *Daemon) startForward(ctx context.Context, cfg configstore.Config) error
 			return err
 		}
 	}
-	// No intent can be authorized; each enabled one is reported, not
-	// created, so it cannot hold back the rest of a configuration apply.
-	for id, intent := range cfg.Forwarding {
-		if !intent.Enabled {
-			continue
-		}
-		if !intent.Spec.ExpiresAt.After(time.Now()) {
-			d.forward.failures[id] = "expired"
-			continue
-		}
-		d.forward.failures[id] = "authorization_unavailable"
-	}
+	// Pasted forwarding intents are gone from the configuration; leases
+	// still in the journal are recovered above and then reclaimed.
 	return nil
 }
 func (d *Daemon) stopForward(ctx context.Context) error {

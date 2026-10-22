@@ -100,7 +100,7 @@ func TestNativeIPRangesAndIndependentSelectors(t *testing.T) {
 		}
 	}
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{{ID: "entry", Purpose: "user"}}
+	cfg.Inbounds = []configstore.InboundConfig{{ID: "entry", Purpose: "user"}}
 	cfg.Users = map[string]configstore.User{"alice": {ID: "alice"}}
 	selected := rule("specific", "domain", "full:example.com")
 	selected.Ingress = []string{"entry"}

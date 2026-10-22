@@ -170,7 +170,7 @@ func knownFields(value map[string]json.RawMessage, names ...string) error {
 }
 
 func inboundFor(cfg configstore.Config, id string) (configstore.InboundConfig, string, error) {
-	for _, inbound := range cfg.NodeInbound {
+	for _, inbound := range cfg.Inbounds {
 		if configstore.EffectiveInboundID(inbound) != id {
 			continue
 		}

@@ -18,7 +18,7 @@ func nativeLifetimePlane(t *testing.T) (*Plane, configstore.Config, string) {
 	t.Helper()
 	address := reserveAddress(t)
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{nativeTestInbound("native-lifetime", "socks", address, map[string]any{"auth": "noauth"})}
+	cfg.Inbounds = []configstore.InboundConfig{nativeTestInbound("native-lifetime", "socks", address, map[string]any{"auth": "noauth"})}
 	plane, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -51,13 +51,13 @@ func TestNativeDirectApplyRevokesChangedInboundAndJoinsRequest(t *testing.T) {
 			cfg.Revision++
 			switch change {
 			case "disable":
-				cfg.NodeInbound[0].Enabled = false
+				cfg.Inbounds[0].Enabled = false
 			case "remove":
-				cfg.NodeInbound = nil
+				cfg.Inbounds = nil
 			case "auth":
-				cfg.NodeInbound[0].Native.Settings, _ = json.Marshal(map[string]any{"auth": "password", "accounts": []map[string]string{{"user": "new-user", "pass": "synthetic-test-password"}}})
+				cfg.Inbounds[0].Native.Settings, _ = json.Marshal(map[string]any{"auth": "password", "accounts": []map[string]string{{"user": "new-user", "pass": "synthetic-test-password"}}})
 			case "listen":
-				cfg.NodeInbound[0].Listen = reserveAddress(t)
+				cfg.Inbounds[0].Listen = reserveAddress(t)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -80,7 +80,7 @@ func TestNativeDirectRouteModeChangeRevokesExistingRequest(t *testing.T) {
 	conn := dialNativeSOCKSTCP(t, address, startEchoOrigin(t))
 	defer conn.Close()
 	assertConnEcho(t, conn, []byte("before-route-mode"))
-	tag := configstore.InboundRuntimeTag(cfg.NodeInbound[0])
+	tag := configstore.InboundRuntimeTag(cfg.Inbounds[0])
 	previous := plane.routes.Load()
 	next := &routeTable{kinds: map[string]xrayconfig.RouteKind{tag: xrayconfig.RouteNativePeer}, nativeInbounds: previous.nativeInbounds}
 	plane.applyMu.Lock()
@@ -133,14 +133,14 @@ func TestNativeAdmittedReceiptCannotReviveAcrossRouteABA(t *testing.T) {
 
 func TestNativeApplyWaitsForRequestCleanupOutsideApplyLock(t *testing.T) {
 	plane, cfg, _ := nativeLifetimePlane(t)
-	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: configstore.InboundRuntimeTag(cfg.NodeInbound[0])})
+	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: configstore.InboundRuntimeTag(cfg.Inbounds[0])})
 	admitted, finish, err := plane.admitNativeDirect(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer finish()
 	cfg.Revision++
-	cfg.NodeInbound[0].Enabled = false
+	cfg.Inbounds[0].Enabled = false
 	applied := make(chan error, 1)
 	go func() { applied <- plane.Apply(context.Background(), cfg) }()
 	select {
@@ -173,7 +173,7 @@ func TestNativeApplyWaitsForRequestCleanupOutsideApplyLock(t *testing.T) {
 
 func TestNativeIncompleteApplyFailsClosedAndRetainsJoin(t *testing.T) {
 	plane, cfg, _ := nativeLifetimePlane(t)
-	tag := configstore.InboundRuntimeTag(cfg.NodeInbound[0])
+	tag := configstore.InboundRuntimeTag(cfg.Inbounds[0])
 	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: tag})
 	admitted, finish, err := plane.admitNativeDirect(ctx)
 	if err != nil {
@@ -181,7 +181,7 @@ func TestNativeIncompleteApplyFailsClosedAndRetainsJoin(t *testing.T) {
 	}
 	defer finish()
 	cfg.Revision++
-	cfg.NodeInbound[0].Enabled = false
+	cfg.Inbounds[0].Enabled = false
 	wait, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	err = plane.Apply(wait, cfg)

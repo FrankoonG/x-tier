@@ -2,7 +2,6 @@ package configstore
 
 import (
 	"encoding/json"
-	"net/netip"
 	"slices"
 	"strings"
 	"unicode"
@@ -10,173 +9,142 @@ import (
 
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/route"
+	"github.com/FrankoonG/x-tier/internal/settings"
 )
 
-const RouteIntentVersion uint32 = 1
-const RouteIntentPathsVersion uint32 = 2
 const MaxRoutePaths = 16
-const MaxRouteHops = 8
 
+// RouteHop names one node of a path. How the hop is reached (inbound,
+// address, direct, mapped or nested) is derived at runtime, never configured.
 type RouteHop struct {
-	NodeID    string `json:"node_id"`
-	InboundID string `json:"inbound_id"`
-	Locator   string `json:"locator"`
-	SourceIP  string `json:"source_ip,omitempty"`
+	NodeID string `json:"node_id"`
 }
+
+// RoutePath is an ordered node sequence that ends at the route's terminal.
 type RoutePath struct {
-	ID              string     `json:"id"`
-	Hops            []RouteHop `json:"hops"`
-	ExpectedRuntime string     `json:"expected_runtime_instance_id"`
+	ID   string     `json:"id"`
+	Hops []RouteHop `json:"hops"`
 }
 
 const RouteIntentDisabledInboundCause = "disabled because route intent is disabled"
 const RouteIntentUnboundInboundCause = "disabled after route intent was unbound; select an exit before enabling"
 
-// RouteIntent v1 is one explicitly addressed direct path. It contains no
-// observed Runtime ID, discovered child path, or implicit network fallback.
+// RouteIntent selects a remote exit: one or more node sequences to its
+// terminal node and the strategy that combines them. It carries no observed
+// runtime identity, locator or per-hop inbound.
 type RouteIntent struct {
-	Version        uint32         `json:"version"`
 	ID             string         `json:"id"`
 	Name           string         `json:"name"`
 	Enabled        bool           `json:"enabled"`
 	TerminalNodeID string         `json:"terminal_node_id"`
-	Locator        string         `json:"locator"`
-	SourceIP       string         `json:"source_ip,omitempty"`
 	Networks       []string       `json:"networks"`
 	Strategy       route.Strategy `json:"strategy"`
-	Paths          []RoutePath    `json:"paths,omitempty"`
-	PeakTargets    []string       `json:"peak_targets,omitempty"`
+	Paths          []RoutePath    `json:"paths"`
 }
 
-func routeIntentPeer(cfg Config, intent RouteIntent) (PeerConfig, error) {
-	if intent.Version == RouteIntentPathsVersion {
-		return routePathsPeer(cfg, intent)
+// RouteStrategies are the strategies a route intent may use.
+var RouteStrategies = []route.Strategy{route.StrategySelector, route.StrategyRace, route.StrategyBond}
+
+func cloneRoutePaths(paths []RoutePath) []RoutePath {
+	copy := slices.Clone(paths)
+	for i := range copy {
+		copy[i].Hops = slices.Clone(copy[i].Hops)
 	}
-	if len(intent.Paths) != 0 || len(intent.PeakTargets) != 0 {
-		return PeerConfig{}, configErrorf("config.route_version_fields_invalid")
+	return copy
+}
+
+func validRouteName(name string) bool {
+	if name == "" || !utf8.ValidString(name) || strings.TrimSpace(name) != name || utf8.RuneCountInString(name) > 128 {
+		return false
 	}
-	if intent.Version != RouteIntentVersion || !ValidInboundID(intent.ID) {
-		return PeerConfig{}, configErrorf("config.route_intent_invalid")
-	}
-	if intent.Name == "" || !utf8.ValidString(intent.Name) || strings.TrimSpace(intent.Name) != intent.Name || utf8.RuneCountInString(intent.Name) > 128 {
-		return PeerConfig{}, configErrorf("config.route_name_invalid")
-	}
-	for _, r := range intent.Name {
+	for _, r := range name {
 		if unicode.IsControl(r) {
-			return PeerConfig{}, configErrorf("config.route_name_invalid")
+			return false
 		}
 	}
-	if intent.Strategy != route.StrategySelector {
-		return PeerConfig{}, configErrorf("config.route_strategy_unsupported")
+	return true
+}
+
+// validateRouteIntent checks one intent against the local identity and the
+// configured path hop limit.
+func validateRouteIntent(cfg Config, intent RouteIntent) error {
+	if !ValidInboundID(intent.ID) {
+		return configErrorf("config.route_intent_invalid")
+	}
+	if !validRouteName(intent.Name) {
+		return configErrorf("config.route_name_invalid")
+	}
+	if !slices.Contains(RouteStrategies, intent.Strategy) {
+		return configErrorf("config.route_strategy_unsupported")
 	}
 	if len(intent.Networks) < 1 || len(intent.Networks) > 2 {
-		return PeerConfig{}, configErrorf("config.route_networks_invalid")
+		return configErrorf("config.route_networks_invalid")
 	}
 	previous := ""
 	for _, network := range intent.Networks {
 		if network != "tcp" && network != "udp" || network <= previous {
-			return PeerConfig{}, configErrorf("config.route_networks_invalid")
+			return configErrorf("config.route_networks_invalid")
 		}
 		previous = network
 	}
 	if _, err := identity.ParseNodeID(cfg.Node.NodeID); err != nil || validateNodeIdentity(cfg.Node) != nil {
-		return PeerConfig{}, configErrorf("config.route_local_identity_required")
+		return configErrorf("config.route_local_identity_required")
 	}
 	if _, err := identity.ParseNodeID(intent.TerminalNodeID); err != nil || intent.TerminalNodeID == cfg.Node.NodeID {
-		return PeerConfig{}, configErrorf("config.route_terminal_invalid")
+		return configErrorf("config.route_terminal_invalid")
 	}
-	locator, err := netip.ParseAddrPort(intent.Locator)
-	if err != nil || locator.Port() == 0 || locator.String() != intent.Locator || !routeLiteral(locator.Addr()) {
-		return PeerConfig{}, configErrorf("config.route_locator_invalid")
+	if len(intent.Paths) < 1 || len(intent.Paths) > MaxRoutePaths {
+		return configErrorf("config.route_paths_invalid")
 	}
-	if intent.SourceIP != "" {
-		source, err := netip.ParseAddr(intent.SourceIP)
-		if err != nil || source.String() != intent.SourceIP || !routeLiteral(source) || source.Is4() != locator.Addr().Is4() {
-			return PeerConfig{}, configErrorf("config.route_source_invalid")
+	maxHops := settingsMaxPathHops(cfg)
+	ids := map[string]bool{}
+	for _, path := range intent.Paths {
+		if !ValidInboundID(path.ID) || ids[path.ID] || len(path.Hops) < 1 || len(path.Hops) > maxHops {
+			return configErrorf("config.route_paths_invalid")
+		}
+		ids[path.ID] = true
+		seen := map[string]bool{cfg.Node.NodeID: true}
+		for _, hop := range path.Hops {
+			if _, err := identity.ParseNodeID(hop.NodeID); err != nil || seen[hop.NodeID] {
+				return configErrorf("config.route_paths_invalid")
+			}
+			seen[hop.NodeID] = true
+		}
+		if path.Hops[len(path.Hops)-1].NodeID != intent.TerminalNodeID {
+			return configErrorf("config.route_paths_invalid")
 		}
 	}
-	var found PeerConfig
-	count := 0
-	for _, peer := range cfg.Peers {
-		if peer.NodeID == intent.TerminalNodeID {
-			found = peer
-			count++
-		}
-	}
-	if count != 1 {
-		return PeerConfig{}, configErrorf("config.route_terminal_peer_required")
-	}
-	if !found.Direction.CanDialOutbound() {
-		return PeerConfig{}, configErrorf("config.route_peer_outbound_required")
-	}
-	return found, nil
-}
-func routeLiteral(ip netip.Addr) bool {
-	return ip.IsValid() && ip.Zone() == "" && !ip.Is4In6() && !ip.IsUnspecified() && !ip.IsMulticast()
+	return nil
 }
 
-func resolveRouteIntent(cfg Config, id string) (RouteIntent, PeerConfig, error) {
+func settingsMaxPathHops(cfg Config) int {
+	return settings.ApplyDefaults(cfg.System).MaxPathHops
+}
+
+func resolveRouteIntent(cfg Config, id string) (RouteIntent, error) {
 	intent, ok := cfg.RouteIntents[id]
 	if !ok || intent.ID != id {
-		return RouteIntent{}, PeerConfig{}, configErrorf("config.route_intent_unknown")
+		return RouteIntent{}, configErrorf("config.route_intent_unknown")
 	}
-	peer, err := routeIntentPeer(cfg, intent)
-	if err != nil {
-		return RouteIntent{}, PeerConfig{}, err
+	if err := validateRouteIntent(cfg, intent); err != nil {
+		return RouteIntent{}, err
 	}
 	if !intent.Enabled {
-		return RouteIntent{}, PeerConfig{}, configErrorf("config.route_intent_disabled")
+		return RouteIntent{}, configErrorf("config.route_intent_disabled")
 	}
-	if !peer.Enabled || IsPeerCredentialQuarantined(peer) {
-		return RouteIntent{}, PeerConfig{}, configErrorf("config.route_peer_unavailable")
-	}
-	profile, ok := cfg.XrayProfiles[peer.XrayProfileID]
-	if !ok || profile.Kind != "vless" || profile.VLESS == nil || validateXrayProfile(profile) != nil || IsVLESSCredentialQuarantined(cfg, profile.VLESS.UUID) {
-		return RouteIntent{}, PeerConfig{}, configErrorf("config.route_profile_unavailable")
-	}
-	if profile.VLESS.Security == "none" {
-		if intent.Version == RouteIntentVersion && ValidateIsolatedPlaintextEndpoint(intent.Locator) != nil {
-			return RouteIntent{}, PeerConfig{}, configErrorf("config.route_plaintext_scope_invalid")
-		}
-	}
-	if intent.Version == RouteIntentPathsVersion {
-		for _, path := range intent.Paths {
-			first := path.Hops[0]
-			p, _, ok := FindPeer(cfg.Peers, first.NodeID)
-			if !ok || !p.Enabled || IsPeerCredentialQuarantined(p) {
-				return RouteIntent{}, PeerConfig{}, configErrorf("config.route_peer_unavailable")
-			}
-			profile, ok := cfg.XrayProfiles[p.XrayProfileID]
-			if !ok || profile.VLESS == nil || validateXrayProfile(profile) != nil {
-				return RouteIntent{}, PeerConfig{}, configErrorf("config.route_profile_unavailable")
-			}
-			if profile.VLESS.Security == "none" && ValidateIsolatedPlaintextEndpoint(first.Locator) != nil {
-				return RouteIntent{}, PeerConfig{}, configErrorf("config.route_plaintext_scope_invalid")
-			}
-		}
-	}
-	return intent, peer, nil
+	return intent, nil
 }
 
-// ResolveRouteIntent accepts only a unique top-level outbound peer and returns
-// detached values. Source IP ownership is checked by the compiler/runtime.
-func ResolveRouteIntent(cfg Config, id string) (RouteIntent, PeerConfig, error) {
-	intent, peer, err := resolveRouteIntent(cfg, id)
+// ResolveRouteIntent returns a detached copy of one enabled, valid intent.
+// Which inbound and address each hop uses is decided at runtime.
+func ResolveRouteIntent(cfg Config, id string) (RouteIntent, error) {
+	intent, err := resolveRouteIntent(cfg, id)
 	if err != nil {
-		return RouteIntent{}, PeerConfig{}, err
+		return RouteIntent{}, err
 	}
 	intent.Networks = slices.Clone(intent.Networks)
 	intent.Paths = cloneRoutePaths(intent.Paths)
-	intent.PeakTargets = slices.Clone(intent.PeakTargets)
-	raw, err := json.Marshal(peer)
-	if err != nil {
-		return RouteIntent{}, PeerConfig{}, configErrorf("config.route_peer_invalid")
-	}
-	var detached PeerConfig
-	if json.Unmarshal(raw, &detached) != nil {
-		return RouteIntent{}, PeerConfig{}, configErrorf("config.route_peer_invalid")
-	}
-	return intent, detached, nil
+	return intent, nil
 }
 
 func validateRouteIntents(cfg Config) error {
@@ -184,15 +152,15 @@ func validateRouteIntents(cfg Config) error {
 		if id != intent.ID {
 			return configErrorf("config.route_intent_id_mismatch")
 		}
-		if _, err := routeIntentPeer(cfg, intent); err != nil {
+		if err := validateRouteIntent(cfg, intent); err != nil {
 			return err
 		}
 	}
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		if in.RouteIntentID == "" {
 			continue
 		}
-		if in.Purpose != "user" || in.ExitPeer != "" {
+		if in.Purpose != "user" && in.Purpose != "both" {
 			return configErrorf("config.inbound_route_conflict")
 		}
 		if !ValidInboundID(in.RouteIntentID) {
@@ -202,7 +170,7 @@ func validateRouteIntents(cfg Config) error {
 			return configErrorf("config.route_intent_unknown")
 		}
 		if in.Enabled {
-			if _, _, err := resolveRouteIntent(cfg, in.RouteIntentID); err != nil {
+			if _, err := resolveRouteIntent(cfg, in.RouteIntentID); err != nil {
 				return err
 			}
 		}
@@ -222,18 +190,6 @@ func cloneRouteConfig(source Config) (Config, error) {
 	var cloned Config
 	if json.Unmarshal(raw, &cloned) != nil {
 		return Config{}, configErrorf("config.route_config_invalid")
-	}
-	// omitempty drops empty maps in the round trip. DefaultConfig and
-	// normalize guarantee these maps are non-nil, and callers mutate them in
-	// place, so a clone must not hand back a nil map the source did not have.
-	if source.XrayProfiles != nil && cloned.XrayProfiles == nil {
-		cloned.XrayProfiles = map[string]XrayProfile{}
-	}
-	if source.PeerTrust != nil && cloned.PeerTrust == nil {
-		cloned.PeerTrust = map[string]PeerTrustGrant{}
-	}
-	if source.NodeEgressGrants != nil && cloned.NodeEgressGrants == nil {
-		cloned.NodeEgressGrants = map[string]NodeEgressGrant{}
 	}
 	return cloned, nil
 }
@@ -255,7 +211,6 @@ func PutRouteIntent(source Config, intent RouteIntent) (Config, error) {
 	}
 	intent.Networks = slices.Clone(intent.Networks)
 	intent.Paths = cloneRoutePaths(intent.Paths)
-	intent.PeakTargets = slices.Clone(intent.PeakTargets)
 	candidate.RouteIntents[intent.ID] = intent
 	if exists && old.Enabled != intent.Enabled {
 		if err := setRouteEnabled(&candidate, intent.ID, intent.Enabled); err != nil {
@@ -268,7 +223,7 @@ func RemoveRouteIntent(source Config, id string) (Config, error) {
 	if _, ok := source.RouteIntents[id]; !ok {
 		return Config{}, configErrorf("config.route_intent_unknown")
 	}
-	for _, in := range source.NodeInbound {
+	for _, in := range source.Inbounds {
 		if in.RouteIntentID == id {
 			return Config{}, configErrorf("config.route_intent_in_use")
 		}
@@ -288,12 +243,12 @@ func setRouteEnabled(cfg *Config, id string, enabled bool) error {
 	intent.Enabled = enabled
 	cfg.RouteIntents[id] = intent
 	if enabled {
-		if _, _, err := resolveRouteIntent(*cfg, id); err != nil {
+		if _, err := resolveRouteIntent(*cfg, id); err != nil {
 			return err
 		}
 	}
-	for index := range cfg.NodeInbound {
-		in := &cfg.NodeInbound[index]
+	for index := range cfg.Inbounds {
+		in := &cfg.Inbounds[index]
 		if in.RouteIntentID != id {
 			continue
 		}
@@ -302,7 +257,7 @@ func setRouteEnabled(cfg *Config, id string, enabled bool) error {
 				in.Enabled = true
 				in.DisabledCause = ""
 			}
-		} else if in.Enabled || in.DisabledCause == ExitPeerDisabledInboundCause {
+		} else if in.Enabled {
 			in.Enabled = false
 			in.DisabledCause = RouteIntentDisabledInboundCause
 		}
@@ -324,11 +279,11 @@ func BindRouteIntent(source Config, inboundID, routeID string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	in, index, ok := FindInbound(candidate.NodeInbound, inboundID)
+	in, index, ok := FindInbound(candidate.Inbounds, inboundID)
 	if !ok {
 		return Config{}, configErrorf("config.inbound_unknown")
 	}
-	if in.Purpose != "user" {
+	if in.Purpose != "user" && in.Purpose != "both" {
 		return Config{}, configErrorf("config.inbound_route_conflict")
 	}
 	if routeID == "" {
@@ -342,8 +297,7 @@ func BindRouteIntent(source Config, inboundID, routeID string) (Config, error) {
 			return Config{}, configErrorf("config.route_intent_unknown")
 		}
 		in.RouteIntentID = routeID
-		in.ExitPeer = ""
 	}
-	candidate.NodeInbound[index] = in
+	candidate.Inbounds[index] = in
 	return routeCandidate(candidate)
 }

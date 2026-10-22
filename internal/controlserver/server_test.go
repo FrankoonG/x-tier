@@ -360,7 +360,7 @@ func TestCLIExecuteReloadReportsPublishedConfigurationDespiteCleanupFailure(t *t
 func TestServerExecutesCLIInsideDaemon(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	cfg := configstore.DefaultConfig()
-	cfg.Node = configstore.NodeConfig{NodeID: "node-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DisplayName: "A", Role: "thin", RendrCapable: true}
+	cfg.Node = configstore.NodeConfig{NodeID: "node-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DisplayName: "A", RendrCapable: true}
 	if err := configstore.Save(path, cfg); err != nil {
 		t.Fatal(err)
 	}

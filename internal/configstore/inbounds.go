@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -31,9 +32,7 @@ type PublicInbound struct {
 	Purpose       string               `json:"purpose"`
 	Listen        string               `json:"listen"`
 	Enabled       bool                 `json:"enabled"`
-	XrayProfileID string               `json:"xray_profile_id,omitempty"`
 	CertificateID string               `json:"certificate_id,omitempty"`
-	ExitPeer      string               `json:"exit_peer,omitempty"`
 	RouteIntentID string               `json:"route_intent_id,omitempty"`
 	ManagedUsers  bool                 `json:"managed_users"`
 	DisabledCause string               `json:"disabled_cause,omitempty"`
@@ -58,9 +57,6 @@ func EffectiveInboundProtocol(in InboundConfig) string {
 }
 func InboundRuntimeTag(in InboundConfig) string {
 	if in.ID == "" {
-		if in.Kind == "socks" {
-			return "xtier-user-socks"
-		}
 		if in.Kind == "node-vless" {
 			return "xtier-node-vless"
 		}
@@ -72,7 +68,7 @@ func PublicInboundView(in InboundConfig) PublicInbound {
 	if name == "" {
 		name = EffectiveInboundID(in)
 	}
-	view := PublicInbound{ID: EffectiveInboundID(in), Name: name, Protocol: EffectiveInboundProtocol(in), Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, XrayProfileID: in.XrayProfileID, CertificateID: in.CertificateID, ExitPeer: in.ExitPeer, RouteIntentID: in.RouteIntentID, DisabledCause: in.DisabledCause, RuntimeTag: InboundRuntimeTag(in)}
+	view := PublicInbound{ID: EffectiveInboundID(in), Name: name, Protocol: EffectiveInboundProtocol(in), Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, CertificateID: in.CertificateID, RouteIntentID: in.RouteIntentID, DisabledCause: in.DisabledCause, RuntimeTag: InboundRuntimeTag(in)}
 	view.ManagedUsers = in.ManagedUsers
 	if in.Native != nil {
 		view.Native = &PublicNativeInbound{SettingsConfigured: len(in.Native.Settings) > 0, StreamSettingsConfigured: len(in.Native.StreamSettings) > 0, SniffingConfigured: len(in.Native.Sniffing) > 0}
@@ -103,8 +99,8 @@ var inboundIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 func ValidInboundID(id string) bool { return inboundIDPattern.MatchString(id) }
 
 type InboundPatch struct {
-	Name, Protocol, Purpose, Listen, CertificateID, ExitPeer, RouteIntentID *string
-	Native                                                                  *NativeInbound
+	Name, Protocol, Purpose, Listen, CertificateID, RouteIntentID *string
+	Native                                                        *NativeInbound
 }
 
 // Every native block is an atomic replacement; an omitted block keeps its
@@ -129,13 +125,10 @@ func PatchInbound(in InboundConfig, patch InboundPatch) (InboundConfig, error) {
 	if patch.CertificateID != nil {
 		in.CertificateID = *patch.CertificateID
 	}
-	if patch.ExitPeer != nil {
-		in.ExitPeer = *patch.ExitPeer
-	}
 	if patch.RouteIntentID != nil {
 		wasBound := in.RouteIntentID != ""
 		in.RouteIntentID = *patch.RouteIntentID
-		if wasBound && in.RouteIntentID == "" && in.ExitPeer == "" {
+		if wasBound && in.RouteIntentID == "" {
 			in.Enabled = false
 			in.DisabledCause = RouteIntentUnboundInboundCause
 		}
@@ -161,7 +154,7 @@ func PatchInbound(in InboundConfig, patch InboundPatch) (InboundConfig, error) {
 	return in, nil
 }
 
-func validateExplicitInbound(in InboundConfig, profiles map[string]XrayProfile, peers []PeerConfig) error {
+func validateExplicitInbound(in InboundConfig) error {
 	if !ValidInboundID(in.ID) {
 		return configErrorf("config.inbound_id_invalid")
 	}
@@ -177,22 +170,12 @@ func validateExplicitInbound(in InboundConfig, profiles map[string]XrayProfile, 
 	if in.CertificateID != "" && !ValidCertificateID(in.CertificateID) {
 		return configErrorf("config.certificate_id_invalid")
 	}
-	if in.Purpose == "node" {
-		if in.Protocol != "vless" || in.Native != nil {
-			return configErrorf("config.inbound_node_protocol_invalid")
-		}
-		legacy := in
-		legacy.ID = ""
-		legacy.Name = ""
-		legacy.Protocol = ""
-		legacy.Kind = "node-vless"
-		return validateInbound(legacy, profiles, peers)
-	}
-	if in.Purpose != "user" {
+	switch in.Purpose {
+	case "node", "both":
+		return validateNodePurposeInbound(in)
+	case "user":
+	default:
 		return configErrorf("config.inbound_purpose_invalid")
-	}
-	if in.XrayProfileID != "" {
-		return configErrorf("config.inbound_profile_forbidden")
 	}
 	if in.Native == nil {
 		return configErrorf("config.inbound_native_required")
@@ -218,15 +201,63 @@ func validateExplicitInbound(in InboundConfig, profiles map[string]XrayProfile, 
 	if needsCertificate && in.CertificateID == "" {
 		return configErrorf("config.inbound_certificate_required")
 	}
-	if in.Enabled && in.ExitPeer != "" {
-		peer, _, ok := FindPeer(peers, in.ExitPeer)
-		if !ok || !peer.Enabled || !peer.Direction.CanDialOutbound() {
-			return configErrorf("config.inbound_exit_peer_unavailable")
-		}
-	}
 	return nil
 }
 
+// NodeInboundProtocols are the protocols a node or both inbound may use.
+// Shadowsocks 2022 is excluded: it has no forward secrecy and every member
+// could impersonate the server.
+var NodeInboundProtocols = []string{"vless", "trojan", "vmess", "hysteria"}
+
+// nodeReservedSettings are generated by x-tier for node accounts. A user
+// value would add accounts outside realm control; a fallback would hand an
+// unauthenticated connection to another service.
+var nodeReservedSettings = []string{"clients", "users", "accounts", "email", "fallbacks", "fallback"}
+
+// validateNodePurposeInbound checks the shape of a node or both inbound. Its
+// node accounts are derived from realm keys at compile time (M2); its user
+// half, if any, follows the managed-user rules.
+func validateNodePurposeInbound(in InboundConfig) error {
+	if !slices.Contains(NodeInboundProtocols, in.Protocol) {
+		return configErrorf("config.inbound_node_protocol_invalid")
+	}
+	if in.Purpose == "node" && (in.ManagedUsers || in.RouteIntentID != "") {
+		return configErrorf("config.inbound_node_routing_forbidden")
+	}
+	if in.Purpose == "both" && !in.ManagedUsers {
+		return configErrorf("config.inbound_user_management_required")
+	}
+	if in.Native != nil {
+		for _, block := range []json.RawMessage{in.Native.Settings, in.Native.StreamSettings, in.Native.Sniffing} {
+			if len(block) > 0 {
+				if err := ValidateNativeInboundBlock(block); err != nil {
+					return err
+				}
+			}
+		}
+		if len(in.Native.Settings) > 0 {
+			var settings map[string]json.RawMessage
+			if json.Unmarshal(in.Native.Settings, &settings) != nil {
+				return configErrorf("config.inbound_native_invalid")
+			}
+			for _, field := range nodeReservedSettings {
+				if _, exists := settings[field]; exists {
+					return configErrorf("config.inbound_node_account_fields_reserved")
+				}
+			}
+		}
+		if len(in.Native.StreamSettings) > 0 {
+			needsCertificate, err := xraynative.RequiresCertificate(in.Protocol, in.Native.StreamSettings)
+			if err != nil {
+				return configErrorf("config.inbound_native_invalid")
+			}
+			if needsCertificate && in.CertificateID == "" {
+				return configErrorf("config.inbound_certificate_required")
+			}
+		}
+	}
+	return validateNodeListener(in)
+}
 func ValidateNativeInboundBlock(block json.RawMessage) error {
 	if len(block) > 256<<10 {
 		return configErrorf("config.inbound_native_invalid")

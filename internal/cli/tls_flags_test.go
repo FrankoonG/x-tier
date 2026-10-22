@@ -14,7 +14,7 @@ func TestCLICertificateReferenceFailsClosedWhenMissing(t *testing.T) {
 		t.Fatal("missing TLS certificate was accepted")
 	}
 	cfg, err := configstore.Load(path)
-	if err != nil || cfg.Revision != 0 || len(cfg.NodeInbound) != 0 {
+	if err != nil || cfg.Revision != 0 || len(cfg.Inbounds) != 0 {
 		t.Fatal("rejected TLS reference changed the config")
 	}
 }

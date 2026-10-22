@@ -59,7 +59,7 @@ func ValidateRoutingPolicy(cfg Config) error {
 		return configErrorf("config.rules_limit")
 	}
 	inbounds := map[string]bool{}
-	for _, in := range cfg.NodeInbound {
+	for _, in := range cfg.Inbounds {
 		if in.Purpose == "user" {
 			inbounds[EffectiveInboundID(in)] = true
 		}
@@ -274,4 +274,8 @@ func SetDNSPolicy(cfg Config, policy *DNSPolicy) (Config, error) {
 	}
 	next.DNS = &copy
 	return next, nil
+}
+
+func routeLiteral(ip netip.Addr) bool {
+	return ip.IsValid() && ip.Zone() == "" && !ip.Is4In6() && !ip.IsUnspecified() && !ip.IsMulticast()
 }

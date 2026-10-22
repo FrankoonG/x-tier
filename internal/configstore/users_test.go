@@ -2,7 +2,6 @@ package configstore
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,7 +12,7 @@ import (
 func managedUsersFixture() Config {
 	cfg := DefaultConfig()
 	cfg.Revision = 40
-	cfg.NodeInbound = []InboundConfig{{ID: "managed-socks", Protocol: "socks", Purpose: "user", Listen: "127.0.0.1:18100", Enabled: true, ManagedUsers: true, Native: &NativeInbound{Settings: json.RawMessage(`{"auth":"password","udp":false}`)}}}
+	cfg.Inbounds = []InboundConfig{{ID: "managed-socks", Protocol: "socks", Purpose: "user", Listen: "127.0.0.1:18100", Enabled: true, ManagedUsers: true, Native: &NativeInbound{Settings: json.RawMessage(`{"auth":"password","udp":false}`)}}}
 	cfg.Users = map[string]User{"alice": {Version: UserVersion, ID: "alice", Username: "Alice", Enabled: true, Comment: "Private account metadata", InboundIDs: []string{"managed-socks"}, Credentials: map[string]UserCredential{"socks": {Enabled: true, Kind: "password", Secret: "synthetic-alice-password"}}}}
 	return cfg
 }
@@ -65,9 +64,9 @@ func TestManagedUserValidationRejectsAmbiguousResources(t *testing.T) {
 			case "duplicate-inbound":
 				u.InboundIDs = append(u.InboundIDs, "managed-socks")
 			case "unmanaged-inbound":
-				cfg.NodeInbound[0].ManagedUsers = false
+				cfg.Inbounds[0].ManagedUsers = false
 			case "node-inbound":
-				cfg.NodeInbound[0].Purpose = "node"
+				cfg.Inbounds[0].Purpose = "node"
 			case "credential-missing":
 				u.Credentials = nil
 			case "route-missing":
@@ -95,60 +94,6 @@ func TestManagedUserValidationRejectsAmbiguousResources(t *testing.T) {
 				t.Fatal("credential value leaked in validation error")
 			}
 		})
-	}
-}
-
-func TestManagedUserCredentialConflictsUseActualXrayIdentity(t *testing.T) {
-	for _, protocol := range []string{"vless", "vmess", "trojan", "hysteria", "shadowsocks", "shadowsocks-2022"} {
-		t.Run(protocol, func(t *testing.T) {
-			cfg := managedUsersFixture()
-			cfg.NodeInbound = nil
-			u := cfg.Users["alice"]
-			u.InboundIDs = nil
-			c := UserCredential{Enabled: true, Kind: userCredentialKind(protocol), Secret: "synthetic-bearer"}
-			if protocol == "vless" || protocol == "vmess" {
-				c.Secret = "66ad4540-b58c-4ad2-9926-ea63445a9b57"
-			}
-			if protocol == "shadowsocks" {
-				c.Method = "chacha20-ietf-poly1305"
-			}
-			if protocol == "shadowsocks-2022" {
-				c.Method = "2022-blake3-aes-128-gcm"
-				c.Secret = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 16))
-			}
-			u.Credentials = map[string]UserCredential{protocol: c}
-			cfg.Users["alice"] = u
-			other := cloneUser(u)
-			other.ID = "bob"
-			other.Username = "Bob"
-			other.Enabled = false
-			if protocol == "vless" {
-				alias := other.Credentials[protocol]
-				alias.Secret = "66ad4540-b58c-4ead-9926-ea63445a9b57"
-				other.Credentials[protocol] = alias
-			}
-			cfg.Users["bob"] = other
-			if ValidateUsers(cfg) == nil {
-				t.Fatal("equivalent credential assigned to distinct users")
-			}
-		})
-	}
-	cfg := managedUsersFixture()
-	u := cfg.Users["alice"]
-	u.InboundIDs = nil
-	u.Credentials = map[string]UserCredential{"vless": {Enabled: true, Kind: "uuid", Secret: "66ad4540-b58c-4ad2-9926-ea63445a9b57"}}
-	cfg.Users["alice"] = u
-	cfg.XrayProfiles["node"] = XrayProfile{ID: "node", Kind: "vless", VLESS: &VLESSProfile{UUID: "66ad4540-b58c-4ead-9926-ea63445a9b57", Transport: "tcp", Security: "none", AllowInsecurePlaintext: true}}
-	if ValidateUsers(cfg) == nil {
-		t.Fatal("product user reused equivalent node carrier credential")
-	}
-	for _, family := range []string{"socks", "vmess", "trojan", "hysteria"} {
-		other := u
-		other.Credentials = map[string]UserCredential{family: {Enabled: true, Kind: userCredentialKind(family), Secret: "66ad4540-b58c-4ad2-9926-ea63445a9b57"}}
-		cfg.Users["alice"] = other
-		if ValidateUsers(cfg) == nil {
-			t.Fatal("protocol switch copied node carrier credential into product user", family)
-		}
 	}
 }
 
@@ -232,7 +177,7 @@ func TestUserTrafficResetUsesConfigurationGenerationAndCannotBeSmuggled(t *testi
 func TestManagedMarkerRejectsIdentityGapsAndMixedAccountSources(t *testing.T) {
 	for _, variant := range []string{"socks-udp-non-boolean", "raw-accounts", "raw-users", "raw-clients", "unknown-template", "transparent", "wireguard", "tun", "tunnel", "dokodemo-door", "ss2022-chacha"} {
 		t.Run(variant, func(t *testing.T) {
-			in := managedUsersFixture().NodeInbound[0]
+			in := managedUsersFixture().Inbounds[0]
 			switch variant {
 			case "socks-udp-non-boolean":
 				// Managed SOCKS UDP is a supported mode (one authenticated
@@ -261,12 +206,12 @@ func TestManagedMarkerRejectsIdentityGapsAndMixedAccountSources(t *testing.T) {
 			}
 		})
 	}
-	in := managedUsersFixture().NodeInbound[0]
+	in := managedUsersFixture().Inbounds[0]
 	in.Native.Settings = json.RawMessage(`{"auth":"password","udp":true}`)
 	if err := ValidateManagedInbound(in); err != nil {
 		t.Fatal("managed SOCKS UDP association was rejected", err)
 	}
-	in = managedUsersFixture().NodeInbound[0]
+	in = managedUsersFixture().Inbounds[0]
 	in.ManagedUsers = false
 	in.Native.Settings = json.RawMessage(`{"auth":"password","accounts":[{"user":"raw","pass":"raw-secret"}],"udp":true}`)
 	if ValidateManagedInbound(in) != nil {

@@ -2,14 +2,12 @@ package configstore
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,59 +17,41 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/connectivity"
-	"github.com/FrankoonG/x-tier/internal/egresspolicy"
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/remotecontrol"
-	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/settings"
 	"github.com/FrankoonG/x-tier/internal/stablelock"
-	"github.com/FrankoonG/x-tier/internal/xraycarrierprofile"
-	"github.com/FrankoonG/x-tier/internal/xraycredential"
 )
 
+// Config is the node-local configuration, schema 3. Realm keys, realm state
+// and the directory never enter this document: it is copied into
+// last-known-good checkpoints, backups and /v1/domain/local.
 type Config struct {
-	SchemaVersion             int                                   `json:"schema_version"`
-	Revision                  int64                                 `json:"revision"`
-	Node                      NodeConfig                            `json:"node"`
-	System                    settings.Config                       `json:"system"`
-	NodeInbound               []InboundConfig                       `json:"node_inbound,omitempty"`
-	Peers                     []PeerConfig                          `json:"peers,omitempty"`
-	XrayProfiles              map[string]XrayProfile                `json:"xray_profiles,omitempty"`
-	CarrierProfiles           map[string]xraycarrierprofile.Profile `json:"carrier_profiles,omitempty"`
-	PeerTrust                 map[string]PeerTrustGrant             `json:"peer_trust,omitempty"`
-	NodeEgressGrants          map[string]NodeEgressGrant            `json:"node_egress_grants,omitempty"`
-	RouteIntents              map[string]RouteIntent                `json:"route_intents,omitempty"`
-	Users                     map[string]User                       `json:"users,omitempty"`
-	Rules                     map[string]RoutingRule                `json:"rules,omitempty"`
-	DNS                       *DNSPolicy                            `json:"dns,omitempty"`
-	GeoData                   map[string]string                     `json:"geo_data,omitempty"`
-	RemoteNodes               map[string]remotecontrol.Profile      `json:"remote_nodes,omitempty"`
-	Connectivity              map[string]connectivity.Profile       `json:"connectivity,omitempty"`
-	NodeSecurity              map[string]NodeSecurityBinding        `json:"node_security,omitempty"`
-	VPN                       map[string]VPNService                 `json:"vpn,omitempty"`
-	Forwarding                map[string]ForwardIntent              `json:"forwarding,omitempty"`
-	PeerCredentialQuarantines []PeerCredentialQuarantine            `json:"peer_credential_quarantines,omitempty"`
+	SchemaVersion int                              `json:"schema_version"`
+	Revision      int64                            `json:"revision"`
+	Node          NodeConfig                       `json:"node"`
+	System        settings.Config                  `json:"system"`
+	Inbounds      []InboundConfig                  `json:"inbounds,omitempty"`
+	RouteIntents  map[string]RouteIntent           `json:"route_intents,omitempty"`
+	Users         map[string]User                  `json:"users,omitempty"`
+	Rules         map[string]RoutingRule           `json:"rules,omitempty"`
+	DNS           *DNSPolicy                       `json:"dns,omitempty"`
+	GeoData       map[string]string                `json:"geo_data,omitempty"`
+	RemoteNodes   map[string]remotecontrol.Profile `json:"remote_nodes,omitempty"`
+	Connectivity  map[string]connectivity.Profile  `json:"connectivity,omitempty"`
+	VPN           map[string]VPNService            `json:"vpn,omitempty"`
 }
 
 const (
-	CurrentSchemaVersion                         = 2
-	maxConfigBackups                             = 5
-	preMigrationConfigSuffix                     = ".pre-migration"
-	rejectedConfigSuffix                         = ".rejected"
-	PeerCredentialQuarantineCause                = "disabled during migration: shared VLESS credential quarantined; assign a new unique profile before enabling"
-	PeerCredentialQuarantineInboundCause         = "disabled during migration: exit peer credential was quarantined"
-	PeerCredentialEvidenceUnverifiedCause        = "disabled during recovery: VLESS credential evidence is unverified; assign a new unique profile before enabling"
-	PeerCredentialEvidenceUnverifiedInboundCause = "disabled during recovery: exit peer credential evidence is unverified; rotate the peer credential before enabling"
-	PeerCredentialRotatedDisabled                = "disabled after credential rotation; enable explicitly"
-	ExitPeerDisabledInboundCause                 = "disabled because exit peer is disabled"
-	PeerCredentialCollisionReason                = "shared_vless_credential"
-	PeerCredentialEvidenceUnverifiedReason       = "credential_evidence_unverified"
+	CurrentSchemaVersion     = 3
+	maxConfigBackups         = 5
+	preMigrationConfigSuffix = ".pre-migration"
+	rejectedConfigSuffix     = ".rejected"
 )
 
 type NodeConfig struct {
 	NodeID            string `json:"node_id,omitempty"`
 	DisplayName       string `json:"display_name,omitempty"`
-	Role              string `json:"role,omitempty"`
 	PublicKey         string `json:"public_key,omitempty"`
 	RendrPersistentID string `json:"rendr_persistent_id,omitempty"`
 	RendrInstanceID   string `json:"rendr_instance_id,omitempty"`
@@ -80,108 +60,23 @@ type NodeConfig struct {
 	DisabledCause     string `json:"disabled_cause,omitempty"`
 }
 
+// InboundConfig is one listener. Purpose is "user", "node" or "both". The
+// only shape without an ID is the historical node-vless listener; every other
+// inbound carries its protocol and native settings itself. Node accounts are
+// never stored here: they are derived from realm keys at compile time.
 type InboundConfig struct {
-	CarrierProfileID string         `json:"carrier_profile_id,omitempty"`
-	Kind             string         `json:"kind,omitempty"`
-	Purpose          string         `json:"purpose,omitempty"`
-	Listen           string         `json:"listen"`
-	Enabled          bool           `json:"enabled"`
-	XrayProfileID    string         `json:"xray_profile_id,omitempty"`
-	CertificateID    string         `json:"certificate_id,omitempty"`
-	ExitPeer         string         `json:"exit_peer,omitempty"`
-	RouteIntentID    string         `json:"route_intent_id,omitempty"`
-	ManagedUsers     bool           `json:"managed_users,omitempty"`
-	DisabledCause    string         `json:"disabled_cause,omitempty"`
-	ID               string         `json:"id,omitempty"`
-	Name             string         `json:"name,omitempty"`
-	Protocol         string         `json:"protocol,omitempty"`
-	Native           *NativeInbound `json:"native,omitempty"`
-}
-
-type PeerConfig struct {
-	Name          string          `json:"name"`
-	NodeID        string          `json:"node_id"`
-	DisplayName   string          `json:"display_name,omitempty"`
-	Addr          string          `json:"addr,omitempty"`
-	Direction     route.Direction `json:"direction"`
-	XrayProfileID string          `json:"xray_profile_id,omitempty"`
-	GatewayAddr   string          `json:"gateway_addr,omitempty"`
-	NestedEnabled bool            `json:"nested_enabled"`
-	Enabled       bool            `json:"enabled"`
-	DisabledCause string          `json:"disabled_cause,omitempty"`
-	RendrCapable  bool            `json:"rendr_capable"`
-	InstanceID    string          `json:"rendr_instance_id,omitempty"`
-	Children      []PeerConfig    `json:"children,omitempty"`
-}
-
-func IsPeerCredentialQuarantined(peer PeerConfig) bool {
-	return peer.DisabledCause == PeerCredentialQuarantineCause ||
-		peer.DisabledCause == PeerCredentialEvidenceUnverifiedCause
-}
-
-type PeerCredentialQuarantine struct {
-	CredentialFingerprint string   `json:"credential_fingerprint"`
-	PeerNodeIDs           []string `json:"peer_node_ids"`
-	Reason                string   `json:"reason"`
-}
-
-func IsVLESSCredentialQuarantined(cfg Config, rawCredential string) bool {
-	fingerprint, err := xraycredential.VLESSFingerprint(rawCredential)
-	if err != nil {
-		return false
-	}
-	for _, quarantine := range cfg.PeerCredentialQuarantines {
-		if quarantine.CredentialFingerprint == fingerprint {
-			return true
-		}
-	}
-	return false
-}
-
-type XrayProfile struct {
-	ID      string            `json:"id"`
-	Kind    string            `json:"kind"`
-	VLESS   *VLESSProfile     `json:"vless,omitempty"`
-	SOCKS   *SOCKSProfile     `json:"socks,omitempty"`
-	Options map[string]string `json:"options,omitempty"` // Legacy reference; never compiled into a runtime.
-}
-
-type VLESSProfile struct {
-	CredentialMode         string `json:"credential_mode,omitempty"`
-	UUID                   string `json:"uuid"`
-	Flow                   string `json:"flow,omitempty"`
-	Transport              string `json:"transport"`
-	Security               string `json:"security"`
-	ServerName             string `json:"server_name,omitempty"`
-	CACertificateID        string `json:"ca_certificate_id,omitempty"`
-	AllowInsecurePlaintext bool   `json:"allow_insecure_plaintext,omitempty"`
-}
-
-type SOCKSProfile struct {
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
-}
-
-type PeerTrustGrant struct {
-	PeerNodeID string   `json:"peer_node_id"`
-	Allow      []string `json:"allow"`
-	ExpiresAt  string   `json:"expires_at,omitempty"`
-	Audit      bool     `json:"audit"`
-}
-
-type NodeEgressGrant struct {
-	BookID            string            `json:"book_id,omitempty"`
-	SourceNodeID      string            `json:"source_node_id"`
-	Network           string            `json:"network"`
-	AllowCIDRs        []string          `json:"allow_cidrs,omitempty"`
-	AllowPrivateCIDRs []string          `json:"allow_private_cidrs,omitempty"`
-	DenyCIDRs         []string          `json:"deny_cidrs,omitempty"`
-	AllowPorts        []EgressPortRange `json:"allow_ports"`
-}
-
-type EgressPortRange struct {
-	From uint16 `json:"from"`
-	To   uint16 `json:"to"`
+	Kind          string         `json:"kind,omitempty"`
+	Purpose       string         `json:"purpose,omitempty"`
+	Listen        string         `json:"listen"`
+	Enabled       bool           `json:"enabled"`
+	CertificateID string         `json:"certificate_id,omitempty"`
+	RouteIntentID string         `json:"route_intent_id,omitempty"`
+	ManagedUsers  bool           `json:"managed_users,omitempty"`
+	DisabledCause string         `json:"disabled_cause,omitempty"`
+	ID            string         `json:"id,omitempty"`
+	Name          string         `json:"name,omitempty"`
+	Protocol      string         `json:"protocol,omitempty"`
+	Native        *NativeInbound `json:"native,omitempty"`
 }
 
 // UpdateResult identifies the committed revision transition of one CAS update.
@@ -253,11 +148,8 @@ func CommitVisible(err error) bool {
 
 func DefaultConfig() Config {
 	return Config{
-		SchemaVersion:    CurrentSchemaVersion,
-		System:           settings.Defaults(),
-		XrayProfiles:     map[string]XrayProfile{},
-		PeerTrust:        map[string]PeerTrustGrant{},
-		NodeEgressGrants: map[string]NodeEgressGrant{},
+		SchemaVersion: CurrentSchemaVersion,
+		System:        settings.Defaults(),
 	}
 }
 
@@ -322,44 +214,11 @@ func loadOrMigrateWithLock(path string, persistMissing bool, withLock func(func(
 			return configErrorf("config.schema_newer: have %d support %d", schemaVersion, CurrentSchemaVersion)
 		}
 		if versioned && schemaVersion == CurrentSchemaVersion {
-			current, currentErr := decodeRepairableConfig(payload)
+			current, currentErr := decodeConfig(payload)
 			if currentErr != nil {
 				return currentErr
 			}
 			cfg = current
-			ledger, ledgerExists, ledgerErr := loadPathPeerCredentialLedger(lockedPath)
-			if ledgerErr != nil {
-				return ledgerErr
-			}
-			if !ledgerExists {
-				return peerCredentialLedgerMissingError()
-			}
-			changed, quarantineErr := mergeCredentialLedgerIntoConfig(&cfg, ledger)
-			if quarantineErr != nil {
-				return markContentError(quarantineErr)
-			}
-			ledgerCurrent := ledgerExists && reflect.DeepEqual(ledger, cfg.PeerCredentialQuarantines)
-			if !changed {
-				if !ledgerCurrent {
-					if _, err := persistPathPeerCredentialLedger(lockedPath, cfg.PeerCredentialQuarantines); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-			if cfg.Revision == math.MaxInt64 {
-				return configErrorf("config.revision_exhausted")
-			}
-			cfg.Revision++
-			saveErr := savePathUnlocked(lockedPath, cfg)
-			if saveErr = confirmMigrationWrite(cfg, saveErr, func() (Config, error) {
-				return loadExisting(lockedPath)
-			}, func() error {
-				return syncParentDirectory(filepath.Dir(lockedPath))
-			}); saveErr != nil {
-				return configErrorf("config.peer_credential_quarantine_write: %w", saveErr)
-			}
-			migrated = true
 			return nil
 		}
 		legacy, legacyErr := decodeMigratableConfig(payload, schemaVersion, versioned)
@@ -368,17 +227,6 @@ func loadOrMigrateWithLock(path string, persistMissing bool, withLock func(func(
 		}
 		if legacy.Revision == math.MaxInt64 {
 			return configErrorf("config.revision_exhausted")
-		}
-		legacy.SchemaVersion = CurrentSchemaVersion
-		ledger, ledgerExists, ledgerErr := loadPathPeerCredentialLedger(lockedPath)
-		if ledgerErr != nil {
-			return ledgerErr
-		}
-		if !ledgerExists {
-			return peerCredentialLedgerMissingError()
-		}
-		if _, quarantineErr := mergeCredentialLedgerIntoConfig(&legacy, ledger); quarantineErr != nil {
-			return markContentError(quarantineErr)
 		}
 		legacy.Revision++
 		saveErr := saveMigratedPath(lockedPath, legacy, payload)
@@ -398,52 +246,57 @@ func loadOrMigrateWithLock(path string, persistMissing bool, withLock func(func(
 	}
 	return cfg, migrated, nil
 }
-
+// decodeMigratableConfig decodes a document of an older schema with its
+// frozen decoder and migrates it to the current schema. The report lists what
+// the migration dropped or changed; MigrationReportFor recomputes it.
 func decodeMigratableConfig(payload []byte, schemaVersion int, versioned bool) (Config, error) {
-	if versioned {
-		if schemaVersion == 1 {
-			return decodeConfigV1(payload)
+	cfg, _, err := decodeMigratableConfigWithReport(payload, schemaVersion, versioned)
+	return cfg, err
+}
+
+func decodeMigratableConfigWithReport(payload []byte, schemaVersion int, versioned bool) (Config, MigrationReport, error) {
+	var legacy configV2
+	switch {
+	case versioned && schemaVersion == 1:
+		var v1 configV1
+		if err := decodeFrozen(payload, &v1); err != nil {
+			return Config{}, MigrationReport{}, err
 		}
-		return Config{}, markContentError(configErrorf(
+		if v1.SchemaVersion != 1 {
+			return Config{}, MigrationReport{}, markContentError(configErrorf("config.schema_invalid"))
+		}
+		legacy = migrateV1ToV2(v1)
+	case versioned && schemaVersion == 2, !versioned:
+		// An unversioned document normally predates the schema marker and has
+		// the version 2 shape; a field-strict decode proves that no field this
+		// binary does not know is silently discarded. One written by hand in
+		// the current shape only gains its marker.
+		if err := decodeFrozen(payload, &legacy); err != nil {
+			if !versioned {
+				if current, currentErr := decodeConfig(payload); currentErr == nil {
+					return current, MigrationReport{ToSchemaVersion: CurrentSchemaVersion, Items: []MigrationItem{}}, nil
+				}
+			}
+			return Config{}, MigrationReport{}, err
+		}
+		if versioned && legacy.SchemaVersion != 2 {
+			return Config{}, MigrationReport{}, markContentError(configErrorf("config.schema_invalid"))
+		}
+	default:
+		return Config{}, MigrationReport{}, markContentError(configErrorf(
 			"config.schema_migration_unavailable: have %d support %d",
 			schemaVersion, CurrentSchemaVersion,
 		))
 	}
-	// A field-strict current-shape decode proves an unversioned file contains no
-	// field this binary would silently discard before the schema marker is added.
-	// Runtime-invalid historical credential sharing remains available only so
-	// this migration path can quarantine it before publication.
-	return decodeRepairableConfig(payload)
-}
-
-func decodeConfigV1(payload []byte) (Config, error) {
-	var legacy configV1
-	if err := decodeFrozen(payload, &legacy); err != nil {
-		return Config{}, err
+	from := schemaVersion
+	if !versioned {
+		from = 0
 	}
-	if legacy.SchemaVersion != 1 {
-		return Config{}, markContentError(configErrorf(
-			"config.schema_migration_unavailable: have %d support %d",
-			legacy.SchemaVersion, CurrentSchemaVersion,
-		))
-	}
-	return currentFromV2(migrateV1ToV2(legacy))
-}
-
-// currentFromV2 converts the frozen v2 shape into the live configuration.
-// While the live schema is still 2 the shapes agree field for field.
-func currentFromV2(legacy configV2) (Config, error) {
-	legacy.SchemaVersion = CurrentSchemaVersion
-	raw, err := json.Marshal(legacy)
+	cfg, report, err := migrateV2ToV3(legacy, from)
 	if err != nil {
-		return Config{}, markContentError(err)
+		return Config{}, MigrationReport{}, markContentError(err)
 	}
-	defer clear(raw)
-	cfg, err := decodeRepairableConfig(raw)
-	if err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
+	return cfg, report, nil
 }
 
 func configSchemaFromJSON(payload []byte) (int, bool, error) {
@@ -489,32 +342,9 @@ func loadExisting(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg, err := decodeConfig(b)
-	if err != nil {
-		return Config{}, err
-	}
-	ledger, exists, err := loadPathPeerCredentialLedger(path)
-	if err != nil {
-		return Config{}, err
-	}
-	if err := validateConfigMatchesCredentialLedger(cfg, ledger, exists); err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
+	return decodeConfig(b)
 }
-
 func decodeConfig(b []byte) (Config, error) {
-	return decodeConfigWithValidation(b, Validate)
-}
-
-// decodeRepairableConfig accepts only the historical peer-credential states
-// that the dedicated migration and recovery flows can quarantine before the
-// configuration reaches a runtime reader.
-func decodeRepairableConfig(b []byte) (Config, error) {
-	return decodeConfigWithValidation(b, validateLoadableConfig)
-}
-
-func decodeConfigWithValidation(b []byte, validate func(Config) error) (Config, error) {
 	if err := preflightConfigJSON(b); err != nil {
 		return Config{}, err
 	}
@@ -531,7 +361,7 @@ func decodeConfigWithValidation(b []byte, validate func(Config) error) (Config, 
 		return Config{}, markContentError(err)
 	}
 	normalize(&cfg)
-	if err := validate(cfg); err != nil {
+	if err := Validate(cfg); err != nil {
 		return Config{}, markContentError(err)
 	}
 	return cfg, nil
@@ -840,14 +670,6 @@ func updateCASWithLock(
 }
 
 func Validate(cfg Config) error {
-	return validateConfig(cfg, true)
-}
-
-func validateLoadableConfig(cfg Config) error {
-	return validateConfig(cfg, false)
-}
-
-func validateConfig(cfg Config, enforceAllPeerCredentials bool) error {
 	if cfg.SchemaVersion != CurrentSchemaVersion {
 		return configErrorf("config.schema_unsupported: have %d support %d", cfg.SchemaVersion, CurrentSchemaVersion)
 	}
@@ -860,38 +682,6 @@ func validateConfig(cfg Config, enforceAllPeerCredentials bool) error {
 	if err := validateNodeIdentity(cfg.Node); err != nil {
 		return err
 	}
-	seenProfiles := map[string]bool{}
-	for id, p := range cfg.XrayProfiles {
-		if id == "" || p.ID == "" || id != p.ID {
-			return configErrorf("config.profile_id_mismatch: %s", id)
-		}
-		if p.Kind == "" {
-			return configErrorf("config.profile_kind_required: %s", id)
-		}
-		if err := validateXrayProfile(p); err != nil {
-			return configErrorf("config.profile_invalid: %s: %w", id, err)
-		}
-		seenProfiles[id] = true
-	}
-	if err := validateCredentialSeparation(cfg.XrayProfiles); err != nil {
-		return err
-	}
-	if err := ValidateCarrierProfiles(cfg); err != nil {
-		return err
-	}
-	quarantinedCredentials, err := validatePeerCredentialQuarantines(cfg.PeerCredentialQuarantines)
-	if err != nil {
-		return err
-	}
-	if cfg.Node.Role != "" && cfg.Node.Role != "fat" && cfg.Node.Role != "thin" {
-		return configErrorf("config.role_invalid: %s", cfg.Node.Role)
-	}
-	if err := validatePeers(cfg.Peers, cfg.XrayProfiles, quarantinedCredentials, enforceAllPeerCredentials, cfg.CarrierProfiles); err != nil {
-		return err
-	}
-	if err := validateNodeEgressGrants(cfg.NodeEgressGrants, cfg.Peers); err != nil {
-		return err
-	}
 	if err := validateRouteIntents(cfg); err != nil {
 		return err
 	}
@@ -899,12 +689,6 @@ func validateConfig(cfg Config, enforceAllPeerCredentials bool) error {
 		return err
 	}
 	if err := ValidateVPN(cfg); err != nil {
-		return err
-	}
-	if err := ValidateForwarding(cfg); err != nil {
-		return err
-	}
-	if err := ValidateNodeSecurity(cfg); err != nil {
 		return err
 	}
 	if err := ValidateRoutingPolicy(cfg); err != nil {
@@ -924,9 +708,9 @@ func validateConfig(cfg Config, enforceAllPeerCredentials bool) error {
 			return configErrorf("config.connectivity_profile_invalid")
 		}
 	}
-	seenInboundKinds := make(map[string]struct{}, len(cfg.NodeInbound))
-	seenInboundListeners := make(map[string]string, len(cfg.NodeInbound))
-	for _, in := range cfg.NodeInbound {
+	seenInboundKinds := make(map[string]struct{}, len(cfg.Inbounds))
+	seenInboundListeners := make(map[string]string, len(cfg.Inbounds))
+	for _, in := range cfg.Inbounds {
 		id := EffectiveInboundID(in)
 		if id == "" {
 			return configErrorf("config.inbound_kind_required")
@@ -936,18 +720,15 @@ func validateConfig(cfg Config, enforceAllPeerCredentials bool) error {
 		}
 		seenInboundKinds[id] = struct{}{}
 		if in.Enabled && in.Listen == "" && EffectiveInboundProtocol(in) != "tun" {
-			return configErrorf("config.inbound_listen_required: %s", in.Kind)
+			return configErrorf("config.inbound_listen_required: %s", id)
 		}
-		if in.XrayProfileID != "" && !seenProfiles[in.XrayProfileID] {
-			return configErrorf("config.profile_unknown: %s", in.XrayProfileID)
-		}
-		if err := validateInbound(in, cfg.XrayProfiles, cfg.Peers, cfg.CarrierProfiles); err != nil {
+		if err := validateInbound(in); err != nil {
 			return err
 		}
 		if in.Enabled && in.Listen != "" {
 			listener, err := canonicalListenEndpoint(in.Listen)
 			if err != nil {
-				return configErrorf("config.inbound_listen_invalid: %s: %w", in.Kind, err)
+				return configErrorf("config.inbound_listen_invalid: %s: %w", id, err)
 			}
 			if previous, conflict := seenInboundListeners[listener]; conflict {
 				return configErrorf("config.inbound_listen_conflict: %s %s", previous, id)
@@ -976,569 +757,65 @@ func ValidateRevision(cfg Config, want int64) error {
 	return nil
 }
 
-func FindPeer(peers []PeerConfig, name string) (PeerConfig, int, bool) {
-	for i, p := range peers {
-		if p.Name == name || p.NodeID == name {
-			return p, i, true
-		}
-	}
-	return PeerConfig{}, -1, false
-}
-
-// LocalProfileInUse reports references owned by this node. Observed children
-// describe remote topology and never pin a profile from the local store.
-func LocalProfileInUse(cfg Config, id string) bool {
-	for _, inbound := range cfg.NodeInbound {
-		if inbound.XrayProfileID == id || inbound.CarrierProfileID == id {
-			return true
-		}
-	}
-	for _, peer := range cfg.Peers {
-		if peer.XrayProfileID == id {
-			return true
-		}
-	}
-	return false
-}
-
 func SortStable(cfg *Config) {
-	sort.SliceStable(cfg.Peers, func(i, j int) bool { return cfg.Peers[i].Name < cfg.Peers[j].Name })
-	sort.SliceStable(cfg.NodeInbound, func(i, j int) bool {
-		return EffectiveInboundID(cfg.NodeInbound[i]) < EffectiveInboundID(cfg.NodeInbound[j])
-	})
-	for index := range cfg.PeerCredentialQuarantines {
-		sort.Strings(cfg.PeerCredentialQuarantines[index].PeerNodeIDs)
-	}
-	sort.SliceStable(cfg.PeerCredentialQuarantines, func(i, j int) bool {
-		return cfg.PeerCredentialQuarantines[i].CredentialFingerprint < cfg.PeerCredentialQuarantines[j].CredentialFingerprint
+	sort.SliceStable(cfg.Inbounds, func(i, j int) bool {
+		return EffectiveInboundID(cfg.Inbounds[i]) < EffectiveInboundID(cfg.Inbounds[j])
 	})
 }
-
 func normalize(cfg *Config) {
 	if cfg.SchemaVersion == 0 {
 		cfg.SchemaVersion = CurrentSchemaVersion
 	}
 	cfg.System = settings.ApplyDefaults(cfg.System)
-	if cfg.XrayProfiles == nil {
-		cfg.XrayProfiles = map[string]XrayProfile{}
-	}
-	if cfg.PeerTrust == nil {
-		cfg.PeerTrust = map[string]PeerTrustGrant{}
-	}
-	if cfg.NodeEgressGrants == nil {
-		cfg.NodeEgressGrants = map[string]NodeEgressGrant{}
-	} else {
-		cfg.NodeEgressGrants = cloneNodeEgressGrants(cfg.NodeEgressGrants)
-	}
-	normalizePeers(cfg.Peers)
-	normalizeNodeEgressGrants(cfg.NodeEgressGrants)
-	for index := range cfg.NodeInbound {
-		if cfg.NodeInbound[index].Purpose == "" {
-			switch cfg.NodeInbound[index].Kind {
-			case "socks", "http", "mixed":
-				cfg.NodeInbound[index].Purpose = "user"
-			case "node-vless":
-				cfg.NodeInbound[index].Purpose = "node"
-			}
+	for index := range cfg.Inbounds {
+		if cfg.Inbounds[index].Purpose == "" && cfg.Inbounds[index].Kind == "node-vless" {
+			cfg.Inbounds[index].Purpose = "node"
 		}
 	}
 	SortStable(cfg)
 }
-
-func cloneNodeEgressGrants(grants map[string]NodeEgressGrant) map[string]NodeEgressGrant {
-	cloned := make(map[string]NodeEgressGrant, len(grants))
-	for key, grant := range grants {
-		grant.AllowCIDRs = append([]string(nil), grant.AllowCIDRs...)
-		grant.AllowPrivateCIDRs = append([]string(nil), grant.AllowPrivateCIDRs...)
-		grant.DenyCIDRs = append([]string(nil), grant.DenyCIDRs...)
-		grant.AllowPorts = append([]EgressPortRange(nil), grant.AllowPorts...)
-		cloned[key] = grant
-	}
-	return cloned
-}
-
-func normalizeNodeEgressGrants(grants map[string]NodeEgressGrant) {
-	for key, grant := range grants {
-		sort.Strings(grant.AllowCIDRs)
-		sort.Strings(grant.AllowPrivateCIDRs)
-		sort.Strings(grant.DenyCIDRs)
-		sort.SliceStable(grant.AllowPorts, func(i, j int) bool {
-			if grant.AllowPorts[i].From != grant.AllowPorts[j].From {
-				return grant.AllowPorts[i].From < grant.AllowPorts[j].From
-			}
-			return grant.AllowPorts[i].To < grant.AllowPorts[j].To
-		})
-		grants[key] = grant
-	}
-}
-
-func validateNodeEgressGrants(grants map[string]NodeEgressGrant, peers []PeerConfig) error {
-	directPeers := make(map[string]PeerConfig, len(peers))
-	for _, peer := range peers {
-		directPeers[peer.NodeID] = peer
-	}
-	keys := make([]string, 0, len(grants))
-	for key := range grants {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		grant := grants[key]
-		canonical, err := NodeEgressGrantKey(grant.SourceNodeID, grant.Network)
-		if err != nil {
-			return err
-		}
-		if key != canonical {
-			return configErrorf("config.node_egress_grant_source_mismatch: %s", key)
-		}
-		peer, exists := directPeers[grant.SourceNodeID]
-		if !exists && grant.BookID == "" {
-			return configErrorf("config.node_egress_grant_peer_unknown: %s", key)
-		}
-		if grant.BookID != "" {
-			if !canonicalNodeSecurityHex(grant.BookID, 32) {
-				return configErrorf("config.node_egress_book_invalid")
-			}
-			if _, err := identity.ParseNodeID(grant.SourceNodeID); err != nil {
-				return configErrorf("config.node_egress_book_invalid")
-			}
-		}
-		if grant.BookID == "" && !peer.Direction.CanAcceptInbound() {
-			return configErrorf("config.node_egress_grant_peer_inbound_required: %s", key)
-		}
-		publicAllowed, err := parseCanonicalGrantPrefixes(key, "allow_cidrs", grant.AllowCIDRs)
-		if err != nil {
-			return err
-		}
-		privateAllowed, err := parseCanonicalGrantPrefixes(key, "allow_private_cidrs", grant.AllowPrivateCIDRs)
-		if err != nil {
-			return err
-		}
-		denied, err := parseCanonicalGrantPrefixes(key, "deny_cidrs", grant.DenyCIDRs)
-		if err != nil {
-			return err
-		}
-		ports := make([]egresspolicy.PortRange, len(grant.AllowPorts))
-		for index, portRange := range grant.AllowPorts {
-			ports[index] = egresspolicy.PortRange{From: portRange.From, To: portRange.To}
-		}
-		if _, err := egresspolicy.NewPolicy(publicAllowed, privateAllowed, denied, ports); err != nil {
-			return configErrorf("config.node_egress_grant_invalid: %s: %w", key, err)
-		}
-	}
-	return nil
-}
-
-func parseCanonicalGrantPrefixes(nodeID, field string, values []string) ([]netip.Prefix, error) {
-	prefixes, err := egresspolicy.ParseCanonicalPrefixes(values)
-	if errors.Is(err, egresspolicy.ErrDuplicatePrefix) {
-		return nil, configErrorf("config.node_egress_grant_cidr_duplicate: %s %s", nodeID, field)
-	}
-	if err != nil {
-		return nil, configErrorf("config.node_egress_grant_cidr_invalid: %s %s", nodeID, field)
-	}
-	return prefixes, nil
-}
-
-func validateXrayProfile(profile XrayProfile) error {
-	switch profile.Kind {
-	case "vless":
-		if profile.VLESS == nil || profile.SOCKS != nil {
-			return fmt.Errorf("vless profile shape")
-		}
-		if profile.VLESS.CredentialMode == "pairwise" {
-			if profile.VLESS.UUID != "" {
-				return fmt.Errorf("pairwise transport profile must not contain a static credential")
-			}
-		} else {
-			if profile.VLESS.CredentialMode != "" {
-				return fmt.Errorf("unsupported VLESS credential mode")
-			}
-			if _, err := xraycredential.VLESSKey(profile.VLESS.UUID); err != nil {
-				return fmt.Errorf("vless credential format: %w", err)
-			}
-		}
-		if profile.VLESS.Transport != "tcp" {
-			return fmt.Errorf("vless transport %q unsupported", profile.VLESS.Transport)
-		}
-		if err := ValidateVLESSTransport(*profile.VLESS); err != nil {
-			return err
-		}
-		if len(profile.Options) != 0 {
-			return fmt.Errorf("legacy options cannot accompany a typed vless profile")
-		}
-	case "socks":
-		if profile.SOCKS == nil || profile.VLESS != nil {
-			return fmt.Errorf("socks profile shape")
-		}
-		if (profile.SOCKS.Username == "") != (profile.SOCKS.Password == "") {
-			return fmt.Errorf("socks username and password must be set together")
-		}
-		if len(profile.SOCKS.Username) > 255 || len(profile.SOCKS.Password) > 255 {
-			return fmt.Errorf("socks credential exceeds protocol limit")
-		}
-		if len(profile.Options) != 0 {
-			return fmt.Errorf("legacy options cannot accompany a typed socks profile")
-		}
-	default:
-		// Historical profiles remain loadable as reference data, but the runtime
-		// compiler rejects every unsupported kind.
-	}
-	return nil
-}
-
-func validateInbound(in InboundConfig, profiles map[string]XrayProfile, peers []PeerConfig, carrierMaps ...map[string]xraycarrierprofile.Profile) error {
-	if in.CarrierProfileID != "" {
-		if len(carrierMaps) != 1 {
-			return configErrorf("config.carrier_profile_unknown")
-		}
-		return validateCarrierInbound(in, carrierMaps[0], peers)
-	}
+func validateInbound(in InboundConfig) error {
 	if in.ID != "" {
-		return validateExplicitInbound(in, profiles, peers)
+		return validateExplicitInbound(in)
 	}
+	// The only inbound without an ID is the historical node-vless listener.
+	// The historical user SOCKS listener kept its credentials in an Xray
+	// profile; schema 3 migration turns it into an explicit inbound.
 	if in.Protocol != "" || in.Name != "" || in.Native != nil {
 		return configErrorf("config.inbound_id_required")
 	}
-	if in.CertificateID != "" {
-		if in.Kind != "node-vless" || in.Purpose != "node" {
-			return configErrorf("config.inbound_certificate_forbidden: %s", in.Kind)
-		}
-		if !ValidCertificateID(in.CertificateID) {
-			return configErrorf("config.certificate_id_invalid")
-		}
+	if in.Kind != "node-vless" {
+		return configErrorf("config.inbound_kind_unsupported: %s", in.Kind)
 	}
-	if in.Purpose != "" && in.Purpose != "user" && in.Purpose != "node" {
+	if in.Purpose != "node" {
 		return configErrorf("config.inbound_purpose_invalid: %s", in.Purpose)
 	}
-	if in.Purpose == "node" && in.XrayProfileID != "" {
-		return configErrorf("config.inbound_profile_forbidden: %s", in.Kind)
+	if in.RouteIntentID != "" || in.ManagedUsers {
+		return configErrorf("config.inbound_node_routing_forbidden")
+	}
+	return validateNodeListener(in)
+}
+
+// validateNodeListener applies the transport rule of node listeners: without
+// a managed TLS certificate a node listener may only bind an isolated test
+// endpoint, because Xray authentication alone must never become public
+// plaintext.
+func validateNodeListener(in InboundConfig) error {
+	if in.CertificateID != "" && !ValidCertificateID(in.CertificateID) {
+		return configErrorf("config.certificate_id_invalid")
 	}
 	if !in.Enabled {
 		return nil
 	}
-	switch in.Purpose {
-	case "user":
-		profile, hasProfile := profiles[in.XrayProfileID]
-		if in.Kind != "socks" {
-			return configErrorf("config.inbound_kind_unsupported: %s", in.Kind)
-		}
+	if in.CertificateID == "" {
 		if err := ValidateIsolatedPlaintextEndpoint(in.Listen); err != nil {
-			return configErrorf("config.inbound_plaintext_scope_invalid: %s: %w", in.Kind, err)
+			return configErrorf("config.inbound_plaintext_scope_invalid: %s: %w", EffectiveInboundID(in), err)
 		}
-		if !hasProfile || profile.Kind != "socks" || profile.SOCKS == nil {
-			return configErrorf("config.inbound_profile_incompatible: %s", in.Kind)
-		}
-		if in.ExitPeer == "" && in.RouteIntentID == "" {
-			return configErrorf("config.inbound_exit_peer_required: %s", in.Kind)
-		}
-		if in.ExitPeer != "" {
-			exitPeer, _, found := FindPeer(peers, in.ExitPeer)
-			if !found || !exitPeer.Enabled || !exitPeer.Direction.CanDialOutbound() {
-				return configErrorf("config.inbound_exit_peer_unavailable: %s", in.ExitPeer)
-			}
-		}
-		if profile.SOCKS.Username == "" || profile.SOCKS.Password == "" {
-			return configErrorf("config.inbound_auth_required: %s", in.Listen)
-		}
-	case "node":
-		if in.Kind != "node-vless" {
-			return configErrorf("config.inbound_kind_unsupported: %s", in.Kind)
-		}
-		if in.ExitPeer != "" {
-			return configErrorf("config.inbound_exit_peer_forbidden: %s", in.Kind)
-		}
-		if in.CertificateID == "" {
-			if err := ValidateIsolatedPlaintextEndpoint(in.Listen); err != nil {
-				return configErrorf("config.inbound_plaintext_scope_invalid: %s: %w", in.Kind, err)
-			}
-		} else if err := ValidateTLSListenEndpoint(in.Listen); err != nil {
-			return configErrorf("config.inbound_tls_listen_invalid: %w", err)
-		}
-	default:
-		return configErrorf("config.inbound_purpose_required: %s", in.Kind)
+	} else if err := ValidateTLSListenEndpoint(in.Listen); err != nil {
+		return configErrorf("config.inbound_tls_listen_invalid: %w", err)
 	}
 	return nil
 }
-
-func normalizePeers(peers []PeerConfig) {
-	for i := range peers {
-		if peers[i].DisplayName == "" {
-			peers[i].DisplayName = peers[i].Name
-		}
-	}
-}
-
-func validatePeerCredentialQuarantines(quarantines []PeerCredentialQuarantine) (map[string]struct{}, error) {
-	fingerprints := make(map[string]struct{}, len(quarantines))
-	for _, quarantine := range quarantines {
-		fingerprint := quarantine.CredentialFingerprint
-		decoded, err := hex.DecodeString(fingerprint)
-		if err != nil || len(decoded) != 32 || fingerprint != strings.ToLower(fingerprint) {
-			return nil, configErrorf("config.peer_credential_quarantine_fingerprint_invalid")
-		}
-		if _, duplicate := fingerprints[fingerprint]; duplicate {
-			return nil, configErrorf("config.peer_credential_quarantine_duplicate: %s", fingerprint)
-		}
-		if quarantine.Reason != PeerCredentialCollisionReason &&
-			quarantine.Reason != PeerCredentialEvidenceUnverifiedReason {
-			return nil, configErrorf("config.peer_credential_quarantine_reason_invalid: %s", quarantine.Reason)
-		}
-		if len(quarantine.PeerNodeIDs) == 0 && quarantine.Reason != PeerCredentialEvidenceUnverifiedReason {
-			return nil, configErrorf("config.peer_credential_quarantine_peers_required: %s", fingerprint)
-		}
-		seenNodeIDs := make(map[string]struct{}, len(quarantine.PeerNodeIDs))
-		for _, nodeID := range quarantine.PeerNodeIDs {
-			if nodeID == "" || strings.TrimSpace(nodeID) != nodeID {
-				return nil, configErrorf("config.peer_credential_quarantine_peer_invalid: %s", fingerprint)
-			}
-			if _, duplicate := seenNodeIDs[nodeID]; duplicate {
-				return nil, configErrorf("config.peer_credential_quarantine_peer_duplicate: %s %s", fingerprint, nodeID)
-			}
-			seenNodeIDs[nodeID] = struct{}{}
-		}
-		fingerprints[fingerprint] = struct{}{}
-	}
-	return fingerprints, nil
-}
-
-func validatePeers(
-	peers []PeerConfig,
-	profiles map[string]XrayProfile,
-	quarantinedCredentials map[string]struct{},
-	enforceAllPeerCredentials bool,
-	carrierMaps ...map[string]xraycarrierprofile.Profile,
-) error {
-	seenNames := map[string]bool{}
-	seenNodeIDs := map[string]bool{}
-	peerCredentials := map[string]string{}
-	var walk func([]PeerConfig, bool) error
-	walk = func(level []PeerConfig, directlyManaged bool) error {
-		for _, p := range level {
-			if p.Name == "" {
-				return configErrorf("config.peer_name_required")
-			}
-			if p.NodeID == "" {
-				return configErrorf("config.peer_node_id_required: %s", p.Name)
-			}
-			if seenNames[p.Name] {
-				return configErrorf("config.peer_duplicate: %s", p.Name)
-			}
-			if seenNodeIDs[p.NodeID] {
-				return configErrorf("config.peer_node_id_duplicate: %s", p.NodeID)
-			}
-			if seenNodeIDs[p.Name] || seenNames[p.NodeID] || p.Name == p.NodeID {
-				return configErrorf("config.peer_identifier_collision: %s", p.Name)
-			}
-			seenNames[p.Name] = true
-			seenNodeIDs[p.NodeID] = true
-
-			if p.Direction != route.DirectionInbound && p.Direction != route.DirectionOutbound && p.Direction != route.DirectionBidirectional {
-				return configErrorf("config.peer_direction_invalid: %s", p.Direction)
-			}
-			if p.Direction.CanDialOutbound() && p.GatewayAddr == "" && p.Addr == "" {
-				return configErrorf("config.peer_gateway_required: %s", p.Name)
-			}
-			if directlyManaged {
-				profile, hasProfile := profiles[p.XrayProfileID]
-				var carrier xraycarrierprofile.Profile
-				hasCarrier := false
-				if len(carrierMaps) == 1 {
-					carrier, hasCarrier = carrierMaps[0][p.XrayProfileID]
-				}
-				if hasCarrier {
-					if hasProfile {
-						return configErrorf("config.carrier_profile_namespace_conflict")
-					}
-					if err := validateCarrierPeer(p, carrier); err != nil {
-						return err
-					}
-				}
-				if p.XrayProfileID != "" && !hasProfile && !hasCarrier {
-					return configErrorf("config.profile_unknown: %s", p.XrayProfileID)
-				}
-				if !hasCarrier && p.Enabled && p.Direction.CanDialOutbound() && (!hasProfile || profile.Kind != "vless" || profile.VLESS == nil) {
-					return configErrorf("config.peer_profile_incompatible: %s", p.Name)
-				}
-				if !hasCarrier && p.Enabled && p.Direction.CanAcceptInbound() && (!hasProfile || profile.Kind != "vless" || profile.VLESS == nil) {
-					return configErrorf("config.peer_inbound_profile_incompatible: %s", p.Name)
-				}
-				if IsPeerCredentialQuarantined(p) && enforceAllPeerCredentials && hasProfile && profile.Kind == "vless" && profile.VLESS != nil && profile.VLESS.CredentialMode != "pairwise" {
-					fingerprint, err := xraycredential.VLESSFingerprint(profile.VLESS.UUID)
-					if err != nil {
-						return configErrorf("config.peer_credential_invalid: %s", p.Name)
-					}
-					if _, recorded := quarantinedCredentials[fingerprint]; !recorded {
-						return configErrorf("config.peer_credential_quarantine_record_missing: %s", p.Name)
-					}
-				}
-				if p.Enabled && hasProfile && profile.Kind == "vless" && profile.VLESS != nil && enforceAllPeerCredentials && profile.VLESS.CredentialMode != "pairwise" {
-					credentialKey, err := xraycredential.VLESSKey(profile.VLESS.UUID)
-					if err != nil {
-						return configErrorf("config.peer_credential_invalid: %s", p.Name)
-					}
-					fingerprint, err := xraycredential.VLESSFingerprint(profile.VLESS.UUID)
-					if err != nil {
-						return configErrorf("config.peer_credential_invalid: %s", p.Name)
-					}
-					if _, quarantined := quarantinedCredentials[fingerprint]; quarantined {
-						return configErrorf("config.peer_credential_quarantined: %s", p.Name)
-					}
-					if previous := peerCredentials[credentialKey]; previous != "" && previous != p.NodeID {
-						return configErrorf("config.peer_credential_duplicate: %s %s", previous, p.NodeID)
-					}
-					peerCredentials[credentialKey] = p.NodeID
-				}
-				if p.Enabled && p.Direction.CanDialOutbound() && hasProfile && profile.Kind == "vless" && profile.VLESS != nil {
-					address := p.GatewayAddr
-					if address == "" {
-						address = p.Addr
-					}
-					if profile.VLESS.Security == "tls" {
-						if err := ValidateTLSRemoteEndpoint(address); err != nil {
-							return configErrorf("config.peer_tls_endpoint_invalid: %s: %w", p.Name, err)
-						}
-					} else if err := ValidateIsolatedPlaintextEndpoint(address); err != nil {
-						return configErrorf("config.peer_plaintext_scope_invalid: %s: %w", p.Name, err)
-					}
-				}
-			}
-			if err := walk(p.Children, false); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	return walk(peers, true)
-}
-
-func quarantinePeerCredentialCollisions(cfg *Config) (bool, error) {
-	type credentialGroup struct {
-		bound   []int
-		enabled int
-		marked  bool
-		revoked bool
-		reason  string
-		nodeIDs map[string]struct{}
-	}
-	groups := make(map[string]*credentialGroup, len(cfg.Peers)+len(cfg.PeerCredentialQuarantines))
-	recordIndexes := make(map[string]int, len(cfg.PeerCredentialQuarantines))
-	for index, quarantine := range cfg.PeerCredentialQuarantines {
-		group := &credentialGroup{
-			revoked: true,
-			reason:  quarantine.Reason,
-			nodeIDs: make(map[string]struct{}, len(quarantine.PeerNodeIDs)),
-		}
-		for _, nodeID := range quarantine.PeerNodeIDs {
-			group.nodeIDs[nodeID] = struct{}{}
-		}
-		groups[quarantine.CredentialFingerprint] = group
-		recordIndexes[quarantine.CredentialFingerprint] = index
-	}
-	for index := range cfg.Peers {
-		peer := cfg.Peers[index]
-		profile, ok := cfg.XrayProfiles[peer.XrayProfileID]
-		if !ok || profile.Kind != "vless" || profile.VLESS == nil || profile.VLESS.CredentialMode == "pairwise" {
-			continue
-		}
-		fingerprint, err := xraycredential.VLESSFingerprint(profile.VLESS.UUID)
-		if err != nil {
-			continue
-		}
-		group := groups[fingerprint]
-		if group == nil {
-			group = &credentialGroup{reason: PeerCredentialCollisionReason, nodeIDs: map[string]struct{}{}}
-			groups[fingerprint] = group
-		}
-		group.bound = append(group.bound, index)
-		if peer.Enabled {
-			group.enabled++
-		}
-		if IsPeerCredentialQuarantined(peer) {
-			group.marked = true
-		}
-	}
-
-	quarantinedNodeIDs := make(map[string]string, len(cfg.Peers))
-	quarantinedNames := make(map[string]string, len(cfg.Peers))
-	changed := false
-	for fingerprint, group := range groups {
-		if !group.revoked && !group.marked && group.enabled < 2 {
-			continue
-		}
-		for _, index := range group.bound {
-			peer := &cfg.Peers[index]
-			group.nodeIDs[peer.NodeID] = struct{}{}
-			disabledCause := PeerCredentialQuarantineCause
-			inboundDisabledCause := PeerCredentialQuarantineInboundCause
-			if group.reason == PeerCredentialEvidenceUnverifiedReason {
-				disabledCause = PeerCredentialEvidenceUnverifiedCause
-				inboundDisabledCause = PeerCredentialEvidenceUnverifiedInboundCause
-			}
-			quarantinedNodeIDs[peer.NodeID] = inboundDisabledCause
-			quarantinedNames[peer.Name] = inboundDisabledCause
-			if peer.Enabled || peer.DisabledCause != disabledCause {
-				peer.Enabled = false
-				peer.DisabledCause = disabledCause
-				changed = true
-			}
-		}
-
-		nodeIDs := make([]string, 0, len(group.nodeIDs))
-		for nodeID := range group.nodeIDs {
-			nodeIDs = append(nodeIDs, nodeID)
-		}
-		sort.Strings(nodeIDs)
-		if recordIndex, exists := recordIndexes[fingerprint]; exists {
-			record := &cfg.PeerCredentialQuarantines[recordIndex]
-			if !reflect.DeepEqual(record.PeerNodeIDs, nodeIDs) {
-				record.PeerNodeIDs = nodeIDs
-				changed = true
-			}
-		} else {
-			cfg.PeerCredentialQuarantines = append(cfg.PeerCredentialQuarantines, PeerCredentialQuarantine{
-				CredentialFingerprint: fingerprint,
-				PeerNodeIDs:           nodeIDs,
-				Reason:                group.reason,
-			})
-			changed = true
-		}
-	}
-
-	for index := range cfg.NodeInbound {
-		inbound := &cfg.NodeInbound[index]
-		peerRef := inbound.ExitPeer
-		if inbound.RouteIntentID != "" {
-			if intent, ok := cfg.RouteIntents[inbound.RouteIntentID]; ok {
-				peerRef = intent.TerminalNodeID
-			}
-		}
-		if peerRef == "" {
-			continue
-		}
-		disabledCause, byNodeID := quarantinedNodeIDs[peerRef]
-		byName := false
-		if !byNodeID {
-			disabledCause, byName = quarantinedNames[peerRef]
-		}
-		if byNodeID || byName {
-			quarantineOwnedCause := inbound.DisabledCause == PeerCredentialQuarantineInboundCause ||
-				inbound.DisabledCause == PeerCredentialEvidenceUnverifiedInboundCause
-			if inbound.Enabled || quarantineOwnedCause {
-				if inbound.Enabled || inbound.DisabledCause != disabledCause {
-					inbound.Enabled = false
-					inbound.DisabledCause = disabledCause
-					changed = true
-				}
-			}
-		}
-	}
-	if err := Validate(*cfg); err != nil {
-		return false, configErrorf("config.peer_credential_quarantine_invalid: %w", err)
-	}
-	return changed, nil
-}
-
 // ValidateIsolatedPlaintextEndpoint confines the initial VLESS/TCP plaintext
 // carrier to explicitly isolated networks. Public deployment requires a
 // cryptographically protected Xray transport, which is not implemented yet.
@@ -1580,43 +857,3 @@ func canonicalListenEndpoint(address string) (string, error) {
 	return net.JoinHostPort(ip.String(), strconv.FormatUint(port, 10)), nil
 }
 
-func validateCredentialSeparation(profiles map[string]XrayProfile) error {
-	vlessCredentials := make(map[string]string)
-	for id, profile := range profiles {
-		if profile.Kind == "vless" && profile.VLESS != nil && profile.VLESS.CredentialMode != "pairwise" {
-			vlessCredentials[credentialSeparationKey(profile.VLESS.UUID)] = id
-		}
-	}
-	for id, profile := range profiles {
-		if profile.Kind != "socks" || profile.SOCKS == nil {
-			continue
-		}
-		for _, candidate := range []struct {
-			field string
-			value string
-		}{
-			{field: "username", value: profile.SOCKS.Username},
-			{field: "password", value: profile.SOCKS.Password},
-		} {
-			if candidate.value == "" {
-				continue
-			}
-			if vlessID, reused := vlessCredentials[credentialSeparationKey(candidate.value)]; reused {
-				return configErrorf(
-					"config.credential_reuse_forbidden: socks=%s field=%s vless=%s",
-					id,
-					candidate.field,
-					vlessID,
-				)
-			}
-		}
-	}
-	return nil
-}
-
-func credentialSeparationKey(value string) string {
-	if key, err := xraycredential.VLESSLookupKey(value); err == nil {
-		return "vless:" + key
-	}
-	return "raw:" + value
-}

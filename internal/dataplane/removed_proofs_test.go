@@ -3,8 +3,10 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
@@ -70,5 +72,32 @@ func TestMultiHopRouteLaneFailsClosed(t *testing.T) {
 	}
 	if released != 1 {
 		t.Fatalf("route lease released %d times, want 1", released)
+	}
+}
+
+// A node listener has no account before realm keys exist: it opens no
+// socket and its status says it waits for a realm.
+func TestNodeListenerWaitsForRealm(t *testing.T) {
+	address := reserveAddress(t)
+	plane, err := Start(context.Background(), terminalConfig(address))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closePlane(t, plane) })
+	found := false
+	for _, listener := range plane.Status().Listeners {
+		if listener.Tag == xrayconfig.NodeVLESSTag {
+			found = true
+			if listener.State != ListenerWaitingForRealm || listener.Listen != address {
+				t.Fatalf("node listener status = %+v", listener)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("node listener missing from status")
+	}
+	if conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("a node listener without accounts accepted a connection")
 	}
 }

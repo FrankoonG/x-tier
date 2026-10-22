@@ -7,15 +7,15 @@ func TestDefaultsValidate(t *testing.T) {
 		t.Fatalf("defaults should validate: %v", err)
 	}
 	got := ApplyDefaults(Config{})
-	if got.MaxNestedDepth != DefaultMaxNestedDepth {
-		t.Fatalf("max nested depth = %d", got.MaxNestedDepth)
+	if got.MaxPathHops != DefaultMaxPathHops {
+		t.Fatalf("max path hops = %d", got.MaxPathHops)
 	}
 }
 
 func TestHardLimitRejectsOutOfRange(t *testing.T) {
 	cfg := Defaults()
-	cfg.MaxNestedDepth = HardMaxNestedDepth + 1
+	cfg.MaxPathHops = HardMaxPathHops + 1
 	if err := Validate(cfg); err == nil {
-		t.Fatal("expected max nested depth error")
+		t.Fatal("expected max path hops error")
 	}
 }

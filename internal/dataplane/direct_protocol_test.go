@@ -33,12 +33,11 @@ func TestNativeDirectSocketProtocolMatrix(t *testing.T) {
 			// by tunnel/dokodemo-door's fixed TCP/UDP destination configuration.
 			origin, packets := startMeshProtocolOrigins(t)
 			fixture := meshProtocolConfig(t, protocol, "direct", "127.0.0.1:1", origin, []byte(record.CertificatePEM))
-			fixture.inbound.ExitPeer = ""
 			cfg := configstore.DefaultConfig()
 			var plane *Plane
 			_, err := installMeshProtocolListeners(t, 1, func(addresses []string) error {
 				fixture.inbound.Listen = addresses[0]
-				cfg.NodeInbound = []configstore.InboundConfig{fixture.inbound}
+				cfg.Inbounds = []configstore.InboundConfig{fixture.inbound}
 				var err error
 				plane, err = StartWithCertificates(context.Background(), cfg, certificates)
 				return err

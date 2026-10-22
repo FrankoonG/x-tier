@@ -22,7 +22,7 @@ type configV1 struct {
 	Revision      int64                       `json:"revision"`
 	Node          nodeConfigV1                `json:"node"`
 	System        systemConfigV1              `json:"system"`
-	NodeInbound   []inboundConfigV1           `json:"node_inbound,omitempty"`
+	Inbounds      []inboundConfigV1           `json:"node_inbound,omitempty"`
 	Peers         []peerConfigV1              `json:"peers,omitempty"`
 	XrayProfiles  map[string]xrayProfileV1    `json:"xray_profiles,omitempty"`
 	PeerTrust     map[string]peerTrustGrantV1 `json:"peer_trust,omitempty"`
@@ -35,7 +35,7 @@ type configV2 struct {
 	Revision                  int64                            `json:"revision"`
 	Node                      nodeConfigV1                     `json:"node"`
 	System                    systemConfigV1                   `json:"system"`
-	NodeInbound               []inboundConfigV2                `json:"node_inbound,omitempty"`
+	Inbounds                  []inboundConfigV2                `json:"node_inbound,omitempty"`
 	Peers                     []peerConfigV1                   `json:"peers,omitempty"`
 	XrayProfiles              map[string]xrayProfileV1         `json:"xray_profiles,omitempty"`
 	CarrierProfiles           map[string]carrierProfileV2      `json:"carrier_profiles,omitempty"`
@@ -234,10 +234,10 @@ func migrateV1ToV2(legacy configV1) configV2 {
 		XrayProfiles:  legacy.XrayProfiles,
 		PeerTrust:     legacy.PeerTrust,
 	}
-	if legacy.NodeInbound != nil {
-		result.NodeInbound = make([]inboundConfigV2, len(legacy.NodeInbound))
-		for i, in := range legacy.NodeInbound {
-			result.NodeInbound[i] = inboundConfigV2{Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, XrayProfileID: in.XrayProfileID, CertificateID: in.CertificateID, ExitPeer: in.ExitPeer, DisabledCause: in.DisabledCause}
+	if legacy.Inbounds != nil {
+		result.Inbounds = make([]inboundConfigV2, len(legacy.Inbounds))
+		for i, in := range legacy.Inbounds {
+			result.Inbounds[i] = inboundConfigV2{Kind: in.Kind, Purpose: in.Purpose, Listen: in.Listen, Enabled: in.Enabled, XrayProfileID: in.XrayProfileID, CertificateID: in.CertificateID, ExitPeer: in.ExitPeer, DisabledCause: in.DisabledCause}
 		}
 	}
 	return result

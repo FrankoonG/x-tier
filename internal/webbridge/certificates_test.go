@@ -187,7 +187,7 @@ func TestCertificateDeleteChecksCurrentAndRecoveryReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := configstore.DefaultConfig()
-	cfg.NodeInbound = []configstore.InboundConfig{{Kind: "node-vless", Listen: "127.0.0.1:23456", Enabled: false, CertificateID: record.ID}}
+	cfg.Inbounds = []configstore.InboundConfig{{Kind: "node-vless", Listen: "127.0.0.1:23456", Enabled: false, CertificateID: record.ID}}
 	payload, _ := json.Marshal(cfg)
 	if err := server.stateStore.ReplaceConfig(payload); err != nil {
 		t.Fatal(err)

@@ -55,15 +55,15 @@ func localRoute(g globals, args []string, out io.Writer) error {
 		if !ok {
 			return commandError{"route.unknown", errors.New("route intent does not exist")}
 		}
-		payload := map[string]any{"ok": true, "revision": cfg.Revision, "route_intent": intent, "binding_assurance": configstore.RouteIntentAssurance(cfg, intent)}
+		payload := map[string]any{"ok": true, "revision": cfg.Revision, "route_intent": intent}
 		if action == "explain" {
-			_, _, resolveErr := configstore.ResolveRouteIntent(cfg, args[1])
+			_, resolveErr := configstore.ResolveRouteIntent(cfg, args[1])
 			payload["configured_candidate_available"] = resolveErr == nil
 			if resolveErr != nil {
 				payload["configured_error"] = sanitizeCommandError(resolveErr)
 			}
 			bound := []string{}
-			for _, in := range cfg.NodeInbound {
+			for _, in := range cfg.Inbounds {
 				if in.RouteIntentID == args[1] {
 					bound = append(bound, configstore.EffectiveInboundID(in))
 				}

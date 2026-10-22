@@ -12,11 +12,8 @@ func validateDraftCertificates(g globals, cfg configstore.Config) error {
 		return configstore.ValidateCertificateReferences(cfg, g.stateStore)
 	}
 	needed := false
-	for _, inbound := range cfg.NodeInbound {
+	for _, inbound := range cfg.Inbounds {
 		needed = needed || inbound.CertificateID != ""
-	}
-	for _, profile := range cfg.XrayProfiles {
-		needed = needed || (profile.VLESS != nil && profile.VLESS.CACertificateID != "")
 	}
 	if !needed {
 		return nil

@@ -12,14 +12,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"runtime/pprof"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
-	"github.com/FrankoonG/x-tier/internal/xraynative"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common/buf"
@@ -66,7 +64,7 @@ func meshProtocolConfig(t *testing.T, protocol, id, listen, origin string, certi
 		username: "matrix-" + id, password: "matrix-password-" + id,
 		uuid:        fmt.Sprintf("%x-%x-%x-%x-%x", identity[:4], identity[4:6], identity[6:8], identity[8:10], identity[10:]),
 		certificate: certificate,
-		inbound:     configstore.InboundConfig{ID: id, Name: id, Protocol: protocol, Purpose: "user", Listen: listen, Enabled: true, ExitPeer: "B", Native: &configstore.NativeInbound{}},
+		inbound:     configstore.InboundConfig{ID: id, Name: id, Protocol: protocol, Purpose: "user", Listen: listen, Enabled: true, Native: &configstore.NativeInbound{}},
 	}
 	var settings any
 	switch protocol {
@@ -281,121 +279,3 @@ func meshProtocolAssertUDPRefusal(t *testing.T, entry *Plane, inbound configstor
 	}
 }
 
-// Each row creates two same-protocol listeners, uses real wire clients, and
-// counts the Rendr sessions at both ends. No terminal resolver/dialer is mocked.
-// Origin sockets use this machine's non-loopback IPv4; no other host is used.
-func TestSocketProtocolsThroughRendrMatrix(t *testing.T) {
-	var protocols []string
-	for _, protocol := range xraynative.Protocols() {
-		if protocol.ListenRequired {
-			protocols = append(protocols, protocol.Name)
-		}
-	}
-	if len(protocols) != 11 {
-		t.Fatalf("socket protocol coverage changed: %d", len(protocols))
-	}
-	for _, protocol := range protocols {
-		t.Run(protocol, func(t *testing.T) {
-			origin, directPackets := startMeshProtocolOrigins(t)
-			var terminal *Plane
-			carrierAddresses, err := installMeshProtocolListeners(t, 1, func(addresses []string) error {
-				var err error
-				terminal, err = Start(context.Background(), terminalConfig(addresses[0]))
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			carrier := carrierAddresses[0]
-			t.Cleanup(func() { closePlane(t, terminal) })
-			record := newTLSRecord(t, "mesh-matrix")
-			certificates := tlsTestSource{"mesh-matrix": record}
-			// Generate credentials once. A listener bind collision changes only
-			// its reserved endpoints, never replays the row's traffic checks.
-			first := meshProtocolConfig(t, protocol, "first", "127.0.0.1:1", origin, []byte(record.CertificatePEM))
-			second := meshProtocolConfig(t, protocol, "second", "127.0.0.1:1", origin, []byte(record.CertificatePEM))
-			cfg := entryConfig("127.0.0.1:1", carrier)
-			var entry *Plane
-			_, err = installMeshProtocolListeners(t, 2, func(addresses []string) error {
-				first.inbound.Listen, second.inbound.Listen = addresses[0], addresses[1]
-				cfg.NodeInbound = []configstore.InboundConfig{first.inbound, second.inbound}
-				var err error
-				entry, err = StartWithCertificates(context.Background(), cfg, certificates)
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := entry.Close(); err != nil {
-					var dump bytes.Buffer
-					_ = pprof.Lookup("goroutine").WriteTo(&dump, 2)
-					t.Errorf("Close: %v; manager=%+v\n%s", err, entry.xray.Status(), dump.String())
-				}
-			})
-			payload := make([]byte, 128<<10)
-			for i := range payload {
-				payload[i] = byte(i*31 + 17)
-			}
-			check := func(fixture meshProtocolFixture, stage string, wrongAuth, success bool) {
-				t.Helper()
-				beforeA, beforeB := entry.Status().Rendr.TotalClient, terminal.Status().Rendr.TotalAccepted
-				timeout := 8 * time.Second
-				if !success {
-					timeout = 1200 * time.Millisecond
-				}
-				err := meshProtocolExchange(t, fixture, "tcp", origin, wrongAuth, timeout, payload)
-				if success && err != nil {
-					t.Fatalf("%s: real protocol/Rendr checksum exchange failed: %v", stage, err)
-				}
-				if !success && err == nil {
-					t.Fatalf("%s: rejected connection carried payload", stage)
-				}
-				afterA, afterB := entry.Status().Rendr.TotalClient, terminal.Status().Rendr.TotalAccepted
-				if success && (afterA != beforeA+1 || afterB != beforeB+1) {
-					t.Fatalf("%s: missing exact Rendr hop evidence client=%d->%d accepted=%d->%d", stage, beforeA, afterA, beforeB, afterB)
-				}
-				if !success && (afterA != beforeA || afterB != beforeB) {
-					t.Fatalf("%s: rejection entered Rendr client=%d->%d accepted=%d->%d", stage, beforeA, afterA, beforeB, afterB)
-				}
-			}
-			check(first, "first listener", false, true)
-			check(second, "second listener", false, true)
-			if protocol != "tunnel" && protocol != "dokodemo-door" {
-				check(first, "wrong authentication", true, false)
-			}
-			cfg.Revision++
-			cfg.NodeInbound[0].Enabled = false
-			if err := entry.Apply(context.Background(), cfg); err != nil {
-				t.Fatal(err)
-			}
-			check(first, "disabled listener", false, false)
-			check(second, "unrelated listener while first disabled", false, true)
-			oldFirst := first
-			cfg.Revision++
-			_, err = installMeshProtocolListeners(t, 1, func(addresses []string) error {
-				first.inbound.Listen = addresses[0]
-				cfg.NodeInbound[0] = first.inbound
-				return entry.Apply(context.Background(), cfg)
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			check(oldFirst, "old listen address", false, false)
-			check(first, "restored at new listen address", false, true)
-			check(second, "unrelated listener after restoration", false, true)
-			beforeA, beforeB := entry.Status().Rendr.TotalClient, terminal.Status().Rendr.TotalAccepted
-			meshProtocolAssertUDPRefusal(t, entry, first.inbound, origin)
-			if err := meshProtocolExchange(t, first, "udp", origin, false, 900*time.Millisecond, []byte("udp-requires-an-independent-grant")); err == nil {
-				t.Fatal("UDP was incorrectly authorized by a TCP grant")
-			}
-			if entry.Status().Rendr.TotalClient != beforeA || terminal.Status().Rendr.TotalAccepted <= beforeB {
-				t.Fatal("missing denied UDP OPEN evidence or unauthorized client session admitted")
-			}
-			if directPackets.Load() != 0 {
-				t.Fatal("rejected mesh UDP fell back to a direct origin socket")
-			}
-			t.Logf("%s: five 128-KiB checksum exchanges crossed real Rendr; auth/lifecycle/UDP boundaries verified", protocol)
-		})
-	}
-}
