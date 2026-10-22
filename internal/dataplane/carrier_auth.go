@@ -9,8 +9,8 @@ import (
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
-// Materialization owns only short protected-book reads before compilation.
-// The compiler consumes detached credentials and never acquires ConfigLock.
+// Credentials are prepared before compilation; the compiler consumes them
+// detached and never acquires ConfigLock.
 func compileAuthenticated(ctx context.Context, cfg configstore.Config, certificates xrayconfig.CertificateSource) (xrayconfig.Compiled, error) {
 	store, _ := certificates.(*statestore.Store)
 	credentials, err := carrierauth.Prepare(ctx, cfg, store)

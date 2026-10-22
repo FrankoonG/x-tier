@@ -1,5 +1,6 @@
-// Package carrierauth materializes local, directional carrier leaves for one
-// immutable compiler generation. No secret is written to saved peer profiles.
+// Package carrierauth describes the directional pairwise carrier credentials
+// of one immutable compiler generation. Since address books are removed none
+// can be materialized: every pairwise binding is reported unavailable.
 package carrierauth
 
 import (
@@ -12,9 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/FrankoonG/x-tier/internal/bookstore"
 	"github.com/FrankoonG/x-tier/internal/configstore"
-	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
 
@@ -22,19 +21,17 @@ var ErrUnavailable = errors.New("carrierauth: current directional carrier creden
 var ErrPrivate = errors.New("carrierauth: prepared carrier credentials are private")
 
 type Status struct {
-	BindingID  string                           `json:"binding_id"`
-	Direction  string                           `json:"direction"`
-	PeerNodeID string                           `json:"peer_node_id"`
-	InboundTag string                           `json:"inbound_tag,omitempty"`
-	State      string                           `json:"state"`
-	Reason     string                           `json:"reason,omitempty"`
-	Info       *bookstore.CarrierCredentialInfo `json:"credential_binding,omitempty"`
+	BindingID  string `json:"binding_id"`
+	Direction  string `json:"direction"`
+	PeerNodeID string `json:"peer_node_id"`
+	InboundTag string `json:"inbound_tag,omitempty"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type incomingKey struct{ tag, peer string }
 type prepared struct {
 	status Status
-	uuid   string
 }
 
 type CompilationCredentials struct {
@@ -94,13 +91,6 @@ func (c *CompilationCredentials) Status() []Status {
 	result := make([]Status, 0, len(c.incoming)+len(c.outgoing))
 	copyStatus := func(p prepared) {
 		s := p.status
-		if s.Info != nil {
-			info := *s.Info
-			s.Info = &info
-			if !info.ValidUntil.After(time.Now()) {
-				s.State, s.Reason = "unavailable", "credential_expired"
-			}
-		}
 		if c.closed {
 			s.State, s.Reason = "unavailable", "generation_closed"
 		}
@@ -125,9 +115,11 @@ func (c *CompilationCredentials) Status() []Status {
 	return result
 }
 
-// Prepare may read the protected books and must be called outside ConfigLock.
-// Readiness failure is retained as a deny entry; cancellation and malformed
-// durable configuration return errors instead of a partly prepared generation.
+// Prepare records every enabled pairwise binding of cfg as unavailable.
+// Pairwise leaves were materialized from an address book, and books are
+// removed, so no pairwise credential exists: the compiler gives those peers
+// no account until realm credentials replace this package. store is not read.
+// Cancellation and malformed configuration return errors.
 func Prepare(ctx context.Context, cfg configstore.Config, store *statestore.Store) (*CompilationCredentials, error) {
 	if ctx == nil {
 		return nil, ErrUnavailable
@@ -143,54 +135,15 @@ func Prepare(ctx context.Context, cfg configstore.Config, store *statestore.Stor
 		return nil, err
 	}
 	result := &CompilationCredentials{sourceDigest: digest, incoming: map[incomingKey]prepared{}, outgoing: map[string]prepared{}}
-	bindings := map[string]configstore.NodeSecurityBinding{}
 	ids := make([]string, 0, len(cfg.NodeSecurity))
 	for id, binding := range cfg.NodeSecurity {
 		if binding.CredentialMode == "pairwise" {
-			bindings[id] = binding
 			ids = append(ids, id)
 		}
 	}
 	slices.Sort(ids)
-	if len(ids) == 0 {
-		result.finishDigest()
-		return result, nil
-	}
-	var manager *bookstore.Manager
-	if store != nil {
-		var root *identity.Identity
-		err = configstore.WithStoreLock(store, func() error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			actual, err := configstore.LoadStoreExisting(store)
-			if err != nil {
-				return err
-			}
-			actualDigest, err := configstore.ContentDigest(actual)
-			if err != nil || actualDigest != digest {
-				return ErrUnavailable
-			}
-			root, err = identity.LoadStore(store)
-			if err != nil {
-				return err
-			}
-			if actual.Node.NodeID != root.NodeID().String() || actual.Node.PublicKey != root.Public().PublicKey {
-				return ErrUnavailable
-			}
-			return nil
-		})
-		if err == nil {
-			manager, _ = bookstore.NewManager(store, root)
-		}
-	}
-	local, localErr := identity.ParseNodeID(cfg.Node.NodeID)
 	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			result.Close()
-			return nil, err
-		}
-		binding := bindings[id]
+		binding := cfg.NodeSecurity[id]
 		var peer configstore.PeerConfig
 		for _, candidate := range cfg.Peers {
 			if candidate.Name == binding.PeerName {
@@ -198,46 +151,15 @@ func Prepare(ctx context.Context, cfg configstore.Config, store *statestore.Stor
 				break
 			}
 		}
-		peerID, peerErr := identity.ParseNodeID(peer.NodeID)
-		baseReason := ""
+		reason := "book_unavailable"
 		if cfg.Node.Disabled || !binding.Enabled || !peer.Enabled || configstore.IsPeerCredentialQuarantined(peer) {
-			baseReason = "disabled"
-		} else if manager == nil || localErr != nil || peerErr != nil {
-			baseReason = "book_unavailable"
+			reason = "disabled"
 		}
-		build := func(direction, tag, inbound string, source, target identity.NodeID) prepared {
-			p := prepared{status: Status{BindingID: id, Direction: direction, PeerNodeID: peer.NodeID, InboundTag: tag, State: "unavailable", Reason: baseReason}}
-			if p.status.Reason != "" {
-				return p
-			}
-			p.status.Reason = "authorization_unavailable"
-			// Every permitted protocol service uses the same direction/inbound
-			// leaf. At least one explicit currently authorized use is mandatory;
-			// the subsequent NodeSession still enforces its exact service grant.
-			for _, service := range []string{"rendr", "relay", "forward", "address-sync", "credentials"} {
-				credential, err := manager.MaterializeCarrier(ctx, binding.BookID, source, target, inbound, service, time.Now().UTC())
-				if err != nil {
-					continue
-				}
-				if err := credential.WithVLESSUUID(func(uuid string) error {
-					if configstore.IsVLESSCredentialQuarantined(cfg, uuid) {
-						return ErrUnavailable
-					}
-					p.uuid = uuid
-					return nil
-				}); err != nil {
-					p.uuid = ""
-					continue
-				}
-				info := credential.Info()
-				p.status.Info = &info
-				p.status.State, p.status.Reason = "prepared", ""
-				break
-			}
-			return p
+		entry := func(direction, tag string) prepared {
+			return prepared{status: Status{BindingID: id, Direction: direction, PeerNodeID: peer.NodeID, InboundTag: tag, State: "unavailable", Reason: reason}}
 		}
 		if peer.Direction.CanDialOutbound() {
-			result.outgoing[peer.NodeID] = build("outgoing", "", binding.RemoteInboundID, local, peerID)
+			result.outgoing[peer.NodeID] = entry("outgoing", "")
 		}
 		if peer.Direction.CanAcceptInbound() {
 			inbound, err := configstore.ResolveNodeSecurityLocalInbound(cfg, binding.LocalInboundID)
@@ -245,93 +167,32 @@ func Prepare(ctx context.Context, cfg configstore.Config, store *statestore.Stor
 				result.Close()
 				return nil, err
 			}
-			tag := configstore.InboundRuntimeTag(inbound)
-			p := build("incoming", tag, binding.LocalInboundID, peerID, local)
+			p := entry("incoming", configstore.InboundRuntimeTag(inbound))
 			if !inbound.Enabled {
-				p.uuid = ""
-				p.status.State, p.status.Reason = "unavailable", "inbound_disabled"
-				p.status.Info = nil
+				p.status.Reason = "inbound_disabled"
 			}
-			result.incoming[incomingKey{tag, peer.NodeID}] = p
+			result.incoming[incomingKey{p.status.InboundTag, peer.NodeID}] = p
 		}
-	}
-	if err := ctx.Err(); err != nil {
-		result.Close()
-		return nil, err
 	}
 	result.finishDigest()
 	return result, nil
 }
 
 func (c *CompilationCredentials) finishDigest() {
-	statuses := c.Status()
-	for i := range statuses {
-		if statuses[i].Info != nil {
-			info := *statuses[i].Info
-			info.NotBefore = time.Time{}
-			statuses[i].Info = &info
-			if c.deadline.IsZero() || info.ValidUntil.Before(c.deadline) {
-				c.deadline = info.ValidUntil
-			}
-		}
-	}
 	raw, _ := json.Marshal(struct {
 		Config  [32]byte
 		Entries []Status
-	}{c.sourceDigest, statuses})
+	}{c.sourceDigest, c.Status()})
 	digest := sha256.Sum256(append([]byte("xtier/carrier-auth-compilation/v1\x00"), raw...))
 	c.digest = hex.EncodeToString(digest[:])
 }
 
-func privateProfile(base configstore.XrayProfile, uuid string) (configstore.XrayProfile, error) {
-	if base.Kind != "vless" || base.VLESS == nil || uuid == "" {
-		return configstore.XrayProfile{}, ErrUnavailable
-	}
-	copy := base
-	copy.Options = map[string]string{}
-	for key, value := range base.Options {
-		copy.Options[key] = value
-	}
-	vless := *base.VLESS
-	vless.UUID = uuid
-	vless.CredentialMode = ""
-	copy.VLESS = &vless
-	return copy, nil
+// WithOutboundProfile never yields a profile: no pairwise leaf exists.
+func (c *CompilationCredentials) WithOutboundProfile(peer string, base configstore.XrayProfile, consumer func(configstore.XrayProfile) error) error {
+	return ErrUnavailable
 }
 
-func (c *CompilationCredentials) withProfile(p prepared, base configstore.XrayProfile, consumer func(configstore.XrayProfile) error) error {
-	if consumer == nil || p.uuid == "" || p.status.Info == nil || time.Now().Before(p.status.Info.NotBefore) || !p.status.Info.ValidUntil.After(time.Now()) {
-		return ErrUnavailable
-	}
-	profile, err := privateProfile(base, p.uuid)
-	if err != nil {
-		return err
-	}
-	return consumer(profile)
-}
-func (c *CompilationCredentials) WithOutboundProfile(peer string, base configstore.XrayProfile, consumer func(configstore.XrayProfile) error) error {
-	if c == nil {
-		return ErrUnavailable
-	}
-	c.mu.RLock()
-	p, ok := c.outgoing[peer]
-	closed := c.closed
-	c.mu.RUnlock()
-	if closed || !ok {
-		return ErrUnavailable
-	}
-	return c.withProfile(p, base, consumer)
-}
+// WithInboundProfile never yields a profile: no pairwise leaf exists.
 func (c *CompilationCredentials) WithInboundProfile(tag, peer string, base configstore.XrayProfile, consumer func(configstore.XrayProfile) error) error {
-	if c == nil {
-		return ErrUnavailable
-	}
-	c.mu.RLock()
-	p, ok := c.incoming[incomingKey{tag, peer}]
-	closed := c.closed
-	c.mu.RUnlock()
-	if closed || !ok {
-		return ErrUnavailable
-	}
-	return c.withProfile(p, base, consumer)
+	return ErrUnavailable
 }
