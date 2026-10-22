@@ -11,6 +11,10 @@ import (
 	"github.com/FrankoonG/x-tier/internal/xrayrt"
 )
 
+// errMultiHopLane refuses a route path through intermediate nodes: relay
+// circuits are removed and transit paths are not implemented yet.
+var errMultiHopLane = errors.New("dataplane: multi-hop route paths are unavailable")
+
 func releaseCarrierTree(b *rendradapter.CarrierBinding) {
 	if b == nil {
 		return
@@ -33,7 +37,17 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 			}
 			return first.Dial(attempt, "127.0.0.1:1")
 		}, Release: release}
-		return p.wrapSecureCarrierLocked(ctx, routes, binding.OutboundTag, network, raw), nil
+		return raw, nil
+	}
+	for _, lane := range binding.Lanes {
+		if len(lane.Path.Hops) > 1 {
+			// A multi-hop lane was a relay circuit. Without it the lane would
+			// end at its first hop and exit there, so it fails closed.
+			if release != nil {
+				_ = release()
+			}
+			return nil, errMultiHopLane
+		}
 	}
 	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, PeakTargets: slices.Clone(binding.PeakTargets), Release: release, Authority: ctx}
 	for index, lane := range binding.Lanes {
@@ -55,18 +69,11 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 				return nil, net.ErrClosed
 			}
 			return pin.Dial(attempt, "127.0.0.1:1")
-		}, Release: done}
-		if len(lane.Path.Hops) > 1 { // Circuit wrapper is installed by the secure generation.
-			raw = p.wrapCircuitCarrierLocked(ctx, routes, lane, network, raw)
-		} else {
-			raw = p.wrapSecureCarrierLocked(ctx, routes, lane.OutboundTag, network, raw)
-		}
-		raw.Name = lane.ID
-		if raw.ExpectedRuntime == ([16]byte{}) {
-			releaseCarrierTree(raw)
-			releaseCarrierTree(group)
-			return nil, errors.New("dataplane: every group lane requires a verified terminal runtime")
-		}
+		}, Release: done, Name: lane.ID}
+		// Every lane of one group must reach the same terminal. That is not
+		// pinned here: Rendr v2 binds the session to the instance that
+		// answered its OPEN and refuses a lane that reaches another one
+		// (instance_mismatch), so a mis-pointed lane carries nothing.
 		group.Children = append(group.Children, raw)
 	}
 	return group, nil

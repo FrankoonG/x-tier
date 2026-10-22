@@ -230,9 +230,6 @@ func (p *Plane) prepareUserFlow(parent context.Context, request xraybridge.UserR
 			return flow, userruntime.ErrDenied
 		}
 	}
-	if flow.carrier != nil && routeID == "" {
-		flow.carrier = p.wrapSecureCarrierLocked(flow.ctx, routes, flow.peer, network, flow.carrier)
-	}
 	return flow, nil
 }
 func finishUserFlow(flow preparedUserFlow) {

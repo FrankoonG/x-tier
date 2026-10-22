@@ -242,7 +242,7 @@ func (p *Plane) dispatchNative(ctx context.Context, link *transport.Link) error 
 func nativeInboundOptions(compiled *xrayconfig.Compiled, configs []*core.InboundHandlerConfig) xrayrt.InboundOptions {
 	var options xrayrt.InboundOptions
 	for _, config := range configs {
-		if config != nil && (compiled.Routes[config.Tag].Kind == xrayconfig.RouteNativeDirect || compiled.Routes[config.Tag].Kind == xrayconfig.RouteManagedUser || compiled.Routes[config.Tag].RouteIntentID != "" || compiled.NodeSecurity != nil && compiled.NodeSecurity.Inbounds[config.Tag]) {
+		if config != nil && (compiled.Routes[config.Tag].Kind == xrayconfig.RouteNativeDirect || compiled.Routes[config.Tag].Kind == xrayconfig.RouteManagedUser || compiled.Routes[config.Tag].RouteIntentID != "") {
 			options.InstanceTags = append(options.InstanceTags, config.Tag)
 		}
 	}

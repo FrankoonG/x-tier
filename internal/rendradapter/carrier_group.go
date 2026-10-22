@@ -22,8 +22,8 @@ const MaxGroupDepth = 1
 var ErrUnsupportedGroup = errors.New("rendradapter: path group shape is unsupported by rendr v2")
 
 // cloneCarrierGroup freezes shape, runtime expectations and callbacks before
-// any factory executes. Cycles, aliases, duplicate path names and unverified
-// mixed terminals cannot be interpreted as a best-effort group. Shapes that
+// any factory executes. Cycles, aliases, duplicate path names and mixed
+// terminal expectations cannot be interpreted as a best-effort group. Shapes that
 // Rendr v2 cannot schedule faithfully (nested groups, peak transfer targets)
 // fail closed instead of degrading to a different scheduling policy.
 func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
@@ -49,15 +49,20 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 				return nil, ErrSessionCapacity
 			}
 			if depth > 0 {
-				if b.Name == "" || len(b.Name) > 128 || names[b.Name] || b.ExpectedRuntime == ([16]byte{}) {
-					return nil, errors.New("rendradapter: group leaf lacks a unique verified terminal")
+				if b.Name == "" || len(b.Name) > 128 || names[b.Name] {
+					return nil, errors.New("rendradapter: group leaf lacks a unique name")
 				}
 				names[b.Name] = true
-				if expected == ([16]byte{}) {
-					expected = b.ExpectedRuntime
-				}
-				if expected != b.ExpectedRuntime {
-					return nil, errors.New("rendradapter: group terminal runtimes differ")
+				// Leaves need no pinned terminal: Rendr v2 binds the session
+				// to the instance that answered its OPEN and refuses a lane
+				// that reaches another one (instance_mismatch).
+				if b.ExpectedRuntime != ([16]byte{}) {
+					if expected == ([16]byte{}) {
+						expected = b.ExpectedRuntime
+					}
+					if expected != b.ExpectedRuntime {
+						return nil, errors.New("rendradapter: group terminal runtimes differ")
+					}
 				}
 			}
 			if b.Strategy != "" || len(b.PeakTargets) != 0 {

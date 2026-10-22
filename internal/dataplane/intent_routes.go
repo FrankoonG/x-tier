@@ -61,16 +61,6 @@ func (p *Plane) bindIntentInbound(ctx context.Context, request xraybridge.UserRe
 }
 
 func sameManagedInboundMode(previous, next *xrayconfig.Compiled, tag string) bool {
-	oldSecure, newSecure := false, false
-	if previous.NodeSecurity != nil {
-		oldSecure = previous.NodeSecurity.Inbounds[tag]
-	}
-	if next.NodeSecurity != nil {
-		newSecure = next.NodeSecurity.Inbounds[tag]
-	}
-	if oldSecure != newSecure {
-		return false
-	}
 	a, b := previous.Routes[tag], next.Routes[tag]
 	if a.Kind != b.Kind {
 		return false
@@ -192,7 +182,7 @@ func (p *Plane) pinIntentLocked(parent context.Context, routes *routeTable, tag,
 	binding, explicit := routes.intents[tag]
 	if !explicit {
 		raw := &rendradapter.CarrierBinding{Dial: func(ctx context.Context) (net.Conn, error) { return lease.Dial(ctx, "127.0.0.1:1") }, Release: lease.Close}
-		return parent, p.wrapSecureCarrierLocked(parent, routes, routes.users[tag], network, raw), nil
+		return parent, raw, nil
 	}
 	life := routes.intentLifetimes[tag]
 	if life == nil || life.ctx.Err() != nil || !slices.Contains(binding.Networks, network) || parent == nil || parent.Err() != nil {

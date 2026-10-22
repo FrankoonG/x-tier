@@ -45,7 +45,7 @@ func (p *Plane) prepareVPNFlow(ctx context.Context, session vpn.Session, target 
 	if routes == nil || users == nil || user.ID != session.UserID {
 		return flow, vpn.ErrDenied
 	}
-	if pinned, ok := ctx.Value(vpnPolicyKey{}).([32]byte); ok && (routes.nodeSecurity == nil || routes.nodeSecurity.SourceDigest != pinned) {
+	if pinned, ok := ctx.Value(vpnPolicyKey{}).([32]byte); ok && routes.sourceDigest != pinned {
 		return flow, vpn.ErrDenied
 	}
 	lease, err := users.Acquire(ctx, session.UserID, userruntime.SessionInfo{InboundID: session.ServiceID, Network: network, Source: session.Address.String(), Target: target.String()})
