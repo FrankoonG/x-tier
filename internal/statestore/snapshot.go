@@ -53,7 +53,27 @@ func (s *ProtectedSnapshot) Destroy() {
 
 // Fixed objects are explicit. Future enum additions require this format's
 // source inventory to be reviewed, rather than silently omitted from backup.
-var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, ForwardingJournal, ForwardingEnrollment}
+var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, ForwardingJournal, ForwardingEnrollment, RealmKeyring, RealmDirectory}
+
+// unexportedSnapshotObjects are durable objects deliberately left out of the
+// snapshot. The realm fences witness this store's own commits; a restore
+// without them is how a restored keyring and directory are recognised, so a
+// restored node starts behind and catches up (11 §13.1, 14 §10).
+var unexportedSnapshotObjects = []Object{RealmKeyringFence, RealmDirectoryFence}
+
+func unexportedSnapshotObjectName(name string) bool {
+	for _, object := range unexportedSnapshotObjects {
+		if objectNameOrEmpty(object) == name {
+			return true
+		}
+	}
+	return false
+}
+
+func objectNameOrEmpty(object Object) string {
+	name, _ := objectName(object)
+	return name
+}
 
 func snapshotObjectNames() map[string]bool {
 	result := map[string]bool{}
@@ -138,6 +158,9 @@ func (s *Store) ExportProtectedSnapshot() (snapshot ProtectedSnapshot, resultErr
 		// Retired objects set aside are never exported. This is the only
 		// directory the state root may hold.
 		if name == LegacyDirectory && entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		if unexportedSnapshotObjectName(name) && !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 			continue
 		}
 		if !snapshotFileName(name) || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || len(snapshot.Objects)+3 > MaxSnapshotFiles {
