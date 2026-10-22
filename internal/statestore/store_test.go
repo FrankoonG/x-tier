@@ -71,14 +71,10 @@ func TestObjectNamesPreserveEnumerationAndMapToOwnedFiles(t *testing.T) {
 		{GeodataBlob, 23, "geodata-blobs.v1.json"},
 		{ConnectivityJournal, 24, "connectivity-leases.v1.json"},
 		{ConnectivityEnrollment, 25, "connectivity-enrollment.v1"},
-		{CircuitReplay, 26, "circuit-replay.v1.json"},
-		{CircuitReplayEnrollment, 27, "circuit-replay-enrollment.v1"},
-		{ForwardingJournal, 28, "forwarding-leases.v1.json"},
-		{ForwardingEnrollment, 29, "forwarding-enrollment.v1"},
-		{CircuitReplayFence, 30, "circuit-replay-fence.v1.json"},
-		{CircuitReplayPending, 31, "circuit-replay-pending.v1.json"},
-		{TraversalJournal, 32, "traversal-replay.v1.json"},
-		{TraversalEnrollment, 33, "traversal-replay-enrollment.v1"},
+		{ForwardingJournal, 26, "forwarding-leases.v1.json"},
+		{ForwardingEnrollment, 27, "forwarding-enrollment.v1"},
+		{TraversalJournal, 28, "traversal-replay.v1.json"},
+		{TraversalEnrollment, 29, "traversal-replay-enrollment.v1"},
 	}
 	for _, test := range tests {
 		if test.object != test.value {

@@ -207,7 +207,7 @@ func archiveFiles(s statestore.ProtectedSnapshot) map[string][]byte {
 	return files
 }
 func validArchiveName(name string) bool {
-	return name == "config.json" || name == "state/manifest.v2.json" || strings.HasPrefix(name, "state/") && statestore.SnapshotObjectName(strings.TrimPrefix(name, "state/"))
+	return name == "config.json" || name == "state/manifest.v2.json" || strings.HasPrefix(name, "state/") && (statestore.SnapshotObjectName(strings.TrimPrefix(name, "state/")) || statestore.RetiredObjectName(strings.TrimPrefix(name, "state/")))
 }
 func encryptArchive(ctx context.Context, a archive, pass string) ([]byte, error) {
 	recipient, err := age.NewScryptRecipient(pass)
@@ -364,6 +364,7 @@ func decodeArchive(raw []byte) (result archive, err error) {
 	}
 	return result, nil
 }
+
 const tarBlockSize = int64(512)
 
 func tarPaddedSize(size int64) int64 {

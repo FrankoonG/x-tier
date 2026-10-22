@@ -28,6 +28,8 @@ const (
 	tempAttempts    = 10_000
 )
 
+// Object names one state file. Values are not persisted: a new object is
+// appended, and a retired one is removed here and listed in retired.go.
 type Object uint8
 
 const (
@@ -56,12 +58,8 @@ const (
 	GeodataBlob
 	ConnectivityJournal
 	ConnectivityEnrollment
-	CircuitReplay
-	CircuitReplayEnrollment
 	ForwardingJournal
 	ForwardingEnrollment
-	CircuitReplayFence
-	CircuitReplayPending
 	TraversalJournal
 	TraversalEnrollment
 )
@@ -765,18 +763,10 @@ func objectName(object Object) (string, error) {
 		return "connectivity-leases.v1.json", nil
 	case ConnectivityEnrollment:
 		return "connectivity-enrollment.v1", nil
-	case CircuitReplay:
-		return "circuit-replay.v1.json", nil
-	case CircuitReplayEnrollment:
-		return "circuit-replay-enrollment.v1", nil
 	case ForwardingJournal:
 		return "forwarding-leases.v1.json", nil
 	case ForwardingEnrollment:
 		return "forwarding-enrollment.v1", nil
-	case CircuitReplayFence:
-		return "circuit-replay-fence.v1.json", nil
-	case CircuitReplayPending:
-		return "circuit-replay-pending.v1.json", nil
 	case TraversalJournal:
 		return "traversal-replay.v1.json", nil
 	case TraversalEnrollment:

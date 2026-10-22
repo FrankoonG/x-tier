@@ -199,6 +199,12 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	}()
 	runtimeConfigPath := lease.ConfigPath()
 	stateStore := lease.Store()
+	// Objects of removed features are set aside before anything reads state;
+	// the configuration status names them once for this run.
+	retiredState, err := stateStore.RetireLegacyObjects()
+	if err != nil {
+		return nil, fmt.Errorf("daemon.state_retire_legacy: %w", err)
+	}
 	assertedIdentity, err := legacyMigrationIdentity(stateStore)
 	if err != nil {
 		return nil, fmt.Errorf("daemon.state_migration_identity: %w", err)
@@ -239,6 +245,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 		configuration: controlapi.ConfigurationStatus{
 			SchemaVersion:         cfg.SchemaVersion,
 			MigratedAtStartup:     migrated,
+			RetiredStateObjects:   retiredState,
 			LastKnownGoodRevision: -1,
 		},
 		done:                       make(chan struct{}),

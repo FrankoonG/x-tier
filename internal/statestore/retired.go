@@ -1,0 +1,90 @@
+package statestore
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+)
+
+// LegacyDirectory holds retired state objects. A retired object is moved
+// there at daemon start, never loaded again, and skipped by snapshot export;
+// its file name is never reused for another object.
+const LegacyDirectory = "legacy-v2"
+
+// retiredObjectNames lists the files of objects removed from the Object
+// enumeration, in the order they were retired.
+var retiredObjectNames = []string{
+	// Relay circuit replay admission, removed with relay circuits.
+	"circuit-replay.v1.json",
+	"circuit-replay-enrollment.v1",
+	"circuit-replay-fence.v1.json",
+	"circuit-replay-pending.v1.json",
+}
+
+// RetiredObjectName reports a file name of a retired object.
+func RetiredObjectName(name string) bool {
+	return slices.Contains(retiredObjectNames, name)
+}
+
+// RetireLegacyObjects moves every retired object found in the state
+// directory into LegacyDirectory and returns the names it moved. The data is
+// kept, not deleted. The caller must own the store (the daemon lease or
+// maintenance ownership). A move interrupted after the copy completes on the
+// next call; a different object already under the same legacy name is an
+// error, never overwritten.
+func (s *Store) RetireLegacyObjects() ([]string, error) {
+	if s == nil || s.state == nil {
+		return nil, fmt.Errorf("statestore.closed")
+	}
+	present := []string{}
+	for _, name := range retiredObjectNames {
+		info, err := s.state.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: retired object %q is not a regular file", ErrInsecureState, name)
+		}
+		present = append(present, name)
+	}
+	if len(present) == 0 {
+		return nil, nil
+	}
+	legacy, err := ensureDirectory(s.state, LegacyDirectory, filepath.Join(s.statePath, LegacyDirectory))
+	if err != nil {
+		return nil, err
+	}
+	defer legacy.Close()
+	legacyDir, err := legacy.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer legacyDir.Close()
+	moved := []string{}
+	for _, name := range present {
+		payload, err := readFromRoot(s.state, name, MaxSnapshotObjectBytes)
+		if err != nil {
+			return moved, err
+		}
+		if err := createExclusiveInRoot(legacy, legacyDir, name, payload); errors.Is(err, fs.ErrExist) {
+			existing, readErr := readFromRoot(legacy, name, MaxSnapshotObjectBytes)
+			if readErr != nil || !bytes.Equal(existing, payload) {
+				return moved, fmt.Errorf("%w: a different retired %q is already set aside", ErrInsecureState, name)
+			}
+		} else if err != nil {
+			return moved, err
+		}
+		if err := s.state.Remove(name); err != nil {
+			return moved, err
+		}
+		moved = append(moved, name)
+	}
+	return moved, syncDirectory(s.stateDir)
+}
