@@ -18,7 +18,8 @@ export function ChangeSummary({ operation, preview }: { operation: DomainMutatio
         <Table
           data={summary.rows}
           columns={columns}
-          rowKey={(row) => row.label}
+          // A batch repeats its labels (one 'Delete inbound' per row), so the position keys the row.
+          rowKey={(row, index) => `${index}:${row.label}`}
           layout="fixed"
           aria-label={t('chg.aria')}
           style={{ fontSize: 'var(--stratum-text-md)', color: 'var(--stratum-text)' }}
