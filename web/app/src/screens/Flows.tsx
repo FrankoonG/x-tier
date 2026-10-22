@@ -124,7 +124,7 @@ export function Flows() {
       {/* The daemon pages flows, so the table shows one page as read and the
         * page controls below move the read, not a slice of it. */}
       <DataTable data={page?.items ?? []} columns={columns} rowKey={(flow) => `${flow.direction}:${flow.id}`} {...prefs} stackBelow={720}
-        pagination={false} density="compact" loading={read.pristine && read.loading} aria-label={t('flows.table')}
+        pagination={false} loading={read.pristine && read.loading} aria-label={t('flows.table')}
         emptyState={<EmptyState headingLevel={3} size="sm"
           title={t(page ? 'flows.empty.none' : 'flows.notObserved')}
           description={page ? t('flows.empty.nothing')

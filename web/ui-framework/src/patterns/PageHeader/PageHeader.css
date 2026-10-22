@@ -23,6 +23,13 @@
     --_title: var(--stratum-text-xl);
   }
 
+  /* A section header sits in the page's content, whose gutter it shares;
+   * only the page's own header carries one. */
+  .stratum-page-header:not([data-level='1']) {
+    padding-inline: 0;
+    background: transparent;
+  }
+
   .stratum-page-header[data-sticky] {
     position: sticky;
     top: 0;

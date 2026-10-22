@@ -53,6 +53,7 @@ export const PageHeader = forwardRef<HTMLElement, PageHeaderProps>(function Page
       ref={ref}
       data-stratum="page-header"
       data-size={size}
+      data-level={level}
       data-sticky={sticky || undefined}
       className={clsx('stratum-page-header', className)}
     >

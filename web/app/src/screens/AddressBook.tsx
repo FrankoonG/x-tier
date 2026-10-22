@@ -214,7 +214,7 @@ export function AddressBook() {
       <Card variant="outlined" padding="none">
         <CardHeader title={t('book.requests')} headingLevel={2} padding="sm" description={t('book.requestsDesc')} />
         <CardBody padding="none" scroll scrollOrientation="both">
-          <Table data={requests ?? []} columns={requestColumns} rowKey={(request) => request.request_id} density="compact"
+          <Table data={requests ?? []} columns={requestColumns} rowKey={(request) => request.request_id}
             loading={enrollments.pristine && enrollments.loading} captionHidden caption={t('book.requests')}
             emptyState={<EmptyState headingLevel={3} size="sm" title={t(requests === null ? 'book.requestsNotRead' : 'book.noRequests')}
               description={requests === null ? (unreadableReason(enrollments.failure) ? t(unreadableReason(enrollments.failure)!) : enrollments.failure?.title ?? t('net.unknown')) : t('book.noRequestsBody')} />} />

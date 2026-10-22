@@ -3,7 +3,7 @@
  * foot, whose panel lists its sections. */
 import {
   IconArrowBoth, IconBook, IconDaemon, IconDiagnostics, IconFilter, IconForward, IconGlobe, IconIdentity, IconInbound,
-  IconLink, IconLock, IconOverview, IconPeers, IconPlug, IconRelay, IconSettings, IconShield, IconSignal, IconTunnel, IconUsers,
+  IconLink, IconLock, IconOverview, IconPath, IconPeers, IconPlug, IconRelay, IconSettings, IconShield, IconSignal, IconTunnel, IconUsers,
 } from '@stratum/ui';
 import { useControl } from '../state/store';
 import { useT } from '../i18n';
@@ -43,7 +43,13 @@ export function useRailPages(): RailPage[] {
 
   return [
     { key: 'dashboard', title: t('console.domain.dashboard'), icon: <IconOverview />, screens: ['overview'] },
-    { key: 'topology', title: t('console.topology'), icon: <IconPeers />, screens: ['peers', 'paths'] },
+    {
+      key: 'topology', title: t('console.topology'), icon: <IconPeers />, screens: ['peers', 'paths'],
+      nav: [{ key: 'topology', entries: [
+        e('peers', t('nav.peers'), 'peers', <IconPeers />),
+        e('paths', t('nav.paths'), 'paths', <IconPath />),
+      ] }],
+    },
     {
       key: 'services', title: t('console.domain.services'), icon: <IconInbound />, screens: ['inbounds', 'users'],
       nav: [{ key: 'services', entries: [
@@ -52,7 +58,10 @@ export function useRailPages(): RailPage[] {
         e('sessions', t('console.users.sessions'), 'users', <IconPlug />, { view: 'sessions' }),
       ] }],
     },
-    { key: 'insights', title: t('console.insights'), icon: <IconArrowBoth />, screens: ['flows'] },
+    {
+      key: 'insights', title: t('console.insights'), icon: <IconArrowBoth />, screens: ['flows'],
+      nav: [{ key: 'insights', entries: [e('flows', t('nav.flows'), 'flows', <IconArrowBoth />)] }],
+    },
     {
       key: 'settings', title: t('nav.settings'), icon: <IconSettings />, foot: true,
       screens: ['config', 'vpn', 'rules', 'routes', 'dns', 'addressBook', 'nodeSecurity', 'profiles', 'forwarding', 'connectivity', 'identity', 'certificates', 'settings'],
