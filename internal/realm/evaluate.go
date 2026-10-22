@@ -1,6 +1,11 @@
 package realm
 
-import "github.com/FrankoonG/x-tier/internal/identity"
+import (
+	"encoding/json"
+	"errors"
+
+	"github.com/FrankoonG/x-tier/internal/identity"
+)
 
 // TreeSnapshot is an immutable view of one realm tree as this node knows it:
 // each realm's parent, last-layer mark and roster. It is built from the
@@ -34,16 +39,25 @@ func (t TreeSnapshot) RealmOf(node identity.NodeID) (RealmID, bool) { return "",
 // Decision is the evaluator's verdict for one (self, target) pair: the tier,
 // whether both sides share a realm, the first-hop realm for via_forward, and
 // the reason chain the panel shows (16 §1.4).
+//
+// Its JSON form is the API form (14 §11.1): "tier" carries DisplayTier, so a
+// same-realm target reads "member" and no separate flag is sent. Marshaling a
+// decision that must not be listed (TierInvisible or no tier) fails with
+// ErrUnlistedDecision instead of telling a client about a node it cannot see.
 type Decision struct {
-	Tier Tier `json:"tier"`
+	Tier Tier
 	// SameRealm marks a same-realm member; the API shows it as "member".
-	SameRealm bool `json:"same_realm,omitempty"`
+	SameRealm bool
 	// FirstHopRealm is set only for TierViaForward: the last-layer realm
 	// nearest to self between self and target (10 §4.2 rule 4).
-	FirstHopRealm RealmID `json:"first_hop_realm,omitempty"`
+	FirstHopRealm RealmID
 	// Reasons explains the verdict step by step, self side first.
-	Reasons []Reason `json:"reasons,omitempty"`
+	Reasons []Reason
 }
+
+// ErrUnlistedDecision reports an attempt to serialize a decision for a target
+// that must not appear in API output: TierInvisible, or no valid tier.
+var ErrUnlistedDecision = errors.New("realm: decision is not listable")
 
 // DisplayTier returns the tier word for API and panel output: DisplayMember
 // for a same-realm target, otherwise the tier itself.
@@ -52,6 +66,38 @@ func (d Decision) DisplayTier() string {
 		return DisplayMember
 	}
 	return string(d.Tier)
+}
+
+type decisionWire struct {
+	Tier          string   `json:"tier"`
+	FirstHopRealm RealmID  `json:"first_hop_realm,omitempty"`
+	Reasons       []Reason `json:"reasons,omitempty"`
+}
+
+// MarshalJSON writes the API form described on Decision.
+func (d Decision) MarshalJSON() ([]byte, error) {
+	if !d.Tier.Valid() || d.Tier == TierInvisible || (d.SameRealm && d.Tier != TierFullControl) {
+		return nil, ErrUnlistedDecision
+	}
+	return json.Marshal(decisionWire{Tier: d.DisplayTier(), FirstHopRealm: d.FirstHopRealm, Reasons: d.Reasons})
+}
+
+// UnmarshalJSON reads the API form back, mapping "member" to a same-realm
+// full_control decision. Unknown tier words are rejected.
+func (d *Decision) UnmarshalJSON(data []byte) error {
+	var wire decisionWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	next := Decision{Tier: Tier(wire.Tier), FirstHopRealm: wire.FirstHopRealm, Reasons: wire.Reasons}
+	if wire.Tier == DisplayMember {
+		next.Tier, next.SameRealm = TierFullControl, true
+	}
+	if !next.Tier.Valid() || next.Tier == TierInvisible {
+		return ErrUnlistedDecision
+	}
+	*d = next
+	return nil
 }
 
 // ReasonCode names one step of a tier decision.
@@ -89,9 +135,17 @@ type Reason struct {
 }
 
 // Evaluate is the only tier decision in the system (10 §4.2): the panel,
-// route compilation, inbound account compilation and transit consent all call
-// it. self is this node's realm in tree, target the target node's realm.
-// Malformed input fails closed to TierInvisible with ReasonInvalidTree.
+// route compilation, inbound account compilation, key hand-over recipients,
+// the via-forward hand-off check and transit consent all call it.
+//
+// self is usually this node's realm in tree, but any realm in the snapshot
+// may be passed: the hand-off rule (12 §10.2) evaluates from a grantee's
+// realm. visible versus invisible follows the view formula of 12 §4.1
+// computed from the tree itself (a target is visible from self when self or
+// one of its ancestors recognises it), not merely from membership of the
+// snapshot. Ancestor walks are bounded by the snapshot size, so a cycle,
+// duplicate realm or node, unknown self or target fails closed to
+// TierInvisible with ReasonInvalidTree or ReasonNotInView.
 func Evaluate(self, target RealmID, tree TreeSnapshot) Decision {
 	return Decision{Tier: TierInvisible, Reasons: []Reason{{Code: ReasonInvalidTree}}}
 }

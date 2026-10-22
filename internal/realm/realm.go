@@ -57,6 +57,11 @@ const FirstEpoch Epoch = 1
 // realm per tree (10 §3.3), so the tree is keyed by the RealmID of this node's
 // own realm in it; unlike the top-level realm, that key survives adoption,
 // release and detach.
+//
+// The key is local: two nodes in different realms of the same tree hold
+// different TreeIDs for it. Never compare a TreeID with one received from a
+// peer or use it to decide whether two nodes share a tree; compare realms in
+// a TreeSnapshot instead.
 type TreeID string
 
 // TreeOf returns the key of the tree in which this node is a member of r.
@@ -82,6 +87,26 @@ const (
 	TierInvisible Tier = "invisible"
 )
 
+// Valid reports whether t is one of the five tiers.
+func (t Tier) Valid() bool {
+	switch t {
+	case TierFullControl, TierDirectForward, TierViaForward, TierVisible, TierInvisible:
+		return true
+	}
+	return false
+}
+
 // DisplayMember is the tier word the API and panel show for a same-realm
 // target instead of full_control (10 §4.1, 16 §1.4).
 const DisplayMember = "member"
+
+// Shared size limits (12 §6.2, default and changeable; 11, 14 and 16 use the
+// same numbers). Joining or adopting past them is refused, never truncated.
+const (
+	// MaxRealmMembers bounds the roster of one realm.
+	MaxRealmMembers = 64
+	// MaxTreeRealms bounds the realms of one tree.
+	MaxTreeRealms = 64
+	// MaxViewNodes bounds the nodes in one directory view.
+	MaxViewNodes = 256
+)
