@@ -246,8 +246,7 @@ export function Routes() {
           emptyState={<EmptyState headingLevel={2}
             title={t(routes === null ? 'routes.empty.notRead' : routes.length ? 'routes.empty.noMatch' : 'routes.empty.none')}
             description={t(routes === null ? 'routes.empty.unknown' : routes.length ? 'routes.empty.tryOther'
-              : read.data?.peers.some((peer) => peer.can_dial_outbound) ? 'routes.empty.add' : 'routes.empty.needPeer')}
-            actions={routes !== null && !routes.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('routes.add')}</Button> : undefined} />} />
+              : read.data?.peers.some((peer) => peer.can_dial_outbound) ? 'routes.empty.add' : 'routes.empty.needPeer')} />} />
       )}
 
       {/* Beneath the routes, the inbound list names itself; on its own it has the page header. */}

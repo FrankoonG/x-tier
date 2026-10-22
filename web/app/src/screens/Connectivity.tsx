@@ -287,8 +287,7 @@ export function Connectivity() {
           loading={read.pristine && read.loading} aria-label={t('connectivity.caption')}
           emptyState={<EmptyState headingLevel={2}
             title={t(profiles === null ? 'connectivity.notReadTitle' : profiles.length ? 'connectivity.noMatchTitle' : 'connectivity.emptyTitle')}
-            description={t(profiles === null ? 'net.listUnknown' : profiles.length ? 'connectivity.noMatchBody' : 'connectivity.emptyBody')}
-            actions={profiles !== null && !profiles.length ? <Button variant="primary" disabled={!current || !interfaces.data} onClick={() => openEditor(null)}>{t('connectivity.addProfile')}</Button> : undefined} />} />
+            description={t(profiles === null ? 'net.listUnknown' : profiles.length ? 'connectivity.noMatchBody' : 'connectivity.emptyBody')} />} />
       )}
 
       {shows('mappings') && view !== 'mappings' && mappingsHeader(2)}

@@ -287,8 +287,7 @@ export function Users() {
       emptyState={<EmptyState headingLevel={2}
         title={t(users === null ? 'users.empty.notRead' : users.length ? 'users.empty.noMatch' : 'users.empty.none')}
         description={t(users === null ? 'users.empty.unknown' : users.length ? 'users.empty.tryOther'
-          : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')}
-        actions={users !== null && !users.length ? <Button variant="primary" disabled={!current} onClick={() => select('new')}>{t('users.add')}</Button> : undefined} />} />
+          : read.data?.managed_inbounds.length ? 'users.empty.addAccount' : 'users.empty.enableAccounts')} />} />
   );
   // Keyed apart: in one slot, the selectable account table would hand its controlled
   // selection to the session table, which has none.

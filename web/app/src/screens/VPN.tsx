@@ -283,8 +283,7 @@ export function VPN() {
         loading={read.pristine && read.loading} aria-label={t('vpn.caption')}
         emptyState={<EmptyState headingLevel={2}
           title={services === null ? t('vpn.notReadTitle') : services.length ? t('vpn.empty.noMatch') : t('vpn.emptyTitle')}
-          description={services === null ? t('net.listUnknown') : services.length ? t('vpn.empty.tryOther') : t('vpn.emptyBody')}
-          actions={services !== null && !services.length ? <Button variant="primary" disabled={!current} onClick={() => openEditor(null)}>{t('vpn.addService')}</Button> : undefined} />} />
+          description={services === null ? t('net.listUnknown') : services.length ? t('vpn.empty.tryOther') : t('vpn.emptyBody')} />} />
 
       <Drawer open={editing !== null && mutation.spec === null && credential === null} onOpenChange={(open) => !open && closeEditor()} side="right" size="lg"
         title={editing?.existing ? t('net.editTitle', { name: editing.existing.id }) : t('vpn.addTitle')}
