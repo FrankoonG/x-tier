@@ -41,8 +41,7 @@ type carrierIngress struct {
 }
 
 // admitCarrier performs X-Tier's carrier admission (claim capacity and the
-// carrier's own Rendr Listener) before the carrier reaches Rendr and, for a
-// NodeSession carrier, before the terminal proof is transmitted.
+// carrier's own Rendr Listener) before the carrier reaches Rendr.
 func (r *Runtime) admitCarrier(claim OriginClaim) (*carrierIngress, error) {
 	if r == nil || r.rt == nil {
 		return nil, errors.New("rendradapter: runtime unavailable")
