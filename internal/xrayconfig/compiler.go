@@ -36,9 +36,6 @@ type RouteKind string
 
 const (
 	RouteUser RouteKind = "user"
-	// RouteCarrier is the route of the removed per-peer carrier listeners.
-	// Nothing compiles it any more; node and both inbounds are RouteNode.
-	RouteCarrier RouteKind = "carrier"
 	// RouteNode is the route of every node and both inbound (12 §10.1): the
 	// data plane resolves the authenticated handle in NodePrincipals (node
 	// accounts) or ManagedPrincipals (users of a both inbound) and denies
@@ -65,10 +62,6 @@ type Compiled struct {
 	Inbounds     []*core.InboundHandlerConfig
 	Outbound     xrayrt.GenerationConfig
 	Routes       map[string]InboundRoute
-	// CarrierPeers is the removed account -> peer NodeID table. It is always
-	// empty; it stays until its last reader in the data plane moves to
-	// NodePrincipals (14 WP2.5).
-	CarrierPeers map[string]string
 	// NodePrincipals maps CarrierAccountKey(tag, handle) of every node
 	// account on a built node or both listener to its principal (12 §9.3):
 	// realm accounts, and stale accounts of superseded epochs that may only
@@ -133,7 +126,6 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 	result := Compiled{
 		Routes:            make(map[string]InboundRoute),
 		WaitingForRealm:   make(map[string]bool),
-		CarrierPeers:      make(map[string]string),
 		NodePrincipals:    make(map[string]realm.Principal),
 		NodeInbounds:      make(map[string]NodeInbound),
 		Listeners:         make(map[string]string),

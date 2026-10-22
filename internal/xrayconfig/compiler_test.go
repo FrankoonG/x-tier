@@ -32,7 +32,7 @@ func TestCompileNodeInboundWaitsForRealm(t *testing.T) {
 			t.Fatalf("node listener %s route=%+v waiting=%v required=%v", tag, compiled.Routes[tag], compiled.WaitingForRealm[tag], compiled.RequiredListeners[tag])
 		}
 	}
-	if len(compiled.CarrierPeers) != 0 || len(compiled.NodePrincipals) != 0 {
+	if len(compiled.NodePrincipals) != 0 {
 		t.Fatalf("node accounts compiled without a realm: %d", len(compiled.NodePrincipals))
 	}
 	if info, err := compiled.Outbound.Info(); err != nil || info.EncodedBytes == 0 {
