@@ -1,42 +1,19 @@
+// Package route plans user routes over this node's realm directories
+// (13 §7): which inbound and address each hop of a path uses, and whether
+// the path is allowed at all. It never decides a tier itself; every node
+// carries the realm.Decision the single evaluator returned for it.
 package route
 
 import (
-	"crypto/sha256"
-	"encoding/base32"
-	"encoding/binary"
 	"strings"
+
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 type NodeID string
 
 func (id NodeID) String() string {
 	return string(id)
-}
-
-type EndpointKind string
-
-const (
-	EndpointRendrStream EndpointKind = "rendr_stream"
-	EndpointRendrPacket EndpointKind = "rendr_packet"
-	EndpointEgress      EndpointKind = "egress"
-)
-
-type SessionKind string
-
-const (
-	SessionKindStream SessionKind = "stream"
-	SessionKindPacket SessionKind = "packet"
-)
-
-func (k EndpointKind) SessionKind() (SessionKind, bool) {
-	switch k {
-	case EndpointRendrStream, EndpointEgress:
-		return SessionKindStream, true
-	case EndpointRendrPacket:
-		return SessionKindPacket, true
-	default:
-		return "", false
-	}
 }
 
 type Strategy string
@@ -47,13 +24,55 @@ const (
 	StrategyBond     Strategy = "bond"
 )
 
+// Valid reports whether s is one of the three strategies (13 §9.2).
+func (s Strategy) Valid() bool {
+	return s == StrategySelector || s == StrategyRace || s == StrategyBond
+}
+
+// MaxPaths bounds the paths of one route: a rendr group holds at most 16
+// leaves, and the passive side accepts as many carriers per session
+// (13 §9.2).
+const MaxPaths = 16
+
 type Node struct {
 	ID            NodeID `json:"id"`
 	DisplayName   string `json:"display_name,omitempty"`
 	RendrCapable  bool   `json:"rendr_capable"`
-	InstanceID    string `json:"runtime_instance_id,omitempty"`
 	Disabled      bool   `json:"disabled,omitempty"`
 	DisabledCause string `json:"disabled_cause,omitempty"`
+	// Memberships lists the trees in which this node sees the target, one
+	// entry per tree, sorted by tree. A node outside every tree has none
+	// and cannot be part of a path.
+	Memberships []Membership `json:"memberships,omitempty"`
+}
+
+// Membership is what this node knows about a target in one tree (13 §3):
+// the target's realm, the tier this node holds over it and the inbounds
+// the target published there.
+type Membership struct {
+	Tree  realm.TreeID  `json:"tree"`
+	Realm realm.RealmID `json:"realm"`
+	// Decision is realm.Evaluate(this node's realm, Realm) in Tree.
+	Decision realm.Decision `json:"tier"`
+	// Online reports a fresh presence heartbeat. It is shown, never used to
+	// choose: presence does not recompile routes (12 §6.1).
+	Online bool `json:"online"`
+	// Behind marks a member whose records are not at its realm's current
+	// epoch; it publishes no usable inbound.
+	Behind bool `json:"behind,omitempty"`
+	// Relay is the target's transit.serve offer (13 §5.9).
+	Relay    bool      `json:"relay"`
+	Inbounds []Inbound `json:"inbounds,omitempty"`
+}
+
+// Inbound is the part of a published inbound locator that route planning
+// reads: its stable ID, protocol, whether it carries streams, and its
+// dialable addresses in published order.
+type Inbound struct {
+	ID        string   `json:"id"`
+	Protocol  string   `json:"protocol"`
+	Stream    bool     `json:"stream"`
+	Addresses []string `json:"addresses"`
 }
 
 // Edge is one hop a node can dial: From reaches To.
@@ -95,89 +114,16 @@ func (t Topology) Edge(from, to NodeID) (Edge, bool) {
 	return Edge{}, false
 }
 
-type RouteIntent struct {
-	Paths        []string     `json:"paths"`
-	Strategy     Strategy     `json:"strategy"`
-	EndpointKind EndpointKind `json:"endpoint_kind"`
-	PrimaryPath  string       `json:"primary_path,omitempty"`
-}
-
-type ResolvedPath struct {
-	ID                         string       `json:"id"`
-	Expression                 string       `json:"expression"`
-	Hops                       []NodeID     `json:"hops"`
-	FinalPeer                  NodeID       `json:"final_peer"`
-	RendrTerminal              NodeID       `json:"rendr_terminal"`
-	ExpectedTerminalInstanceID string       `json:"expected_terminal_runtime_instance_id,omitempty"`
-	EndpointKind               EndpointKind `json:"endpoint_kind"`
-	SessionKind                SessionKind  `json:"session_kind"`
-	DisabledReason             string       `json:"disabled_reason,omitempty"`
-	Edges                      []Edge       `json:"edges"`
-}
-
-func (p ResolvedPath) Name() string {
-	if p.ID != "" {
-		return p.ID
+// SplitPath parses the CLI path form "B/C/T" (13 §7.1) into node IDs.
+// Empty segments are dropped; IDs are not resolved or checked here.
+func SplitPath(expr string) []NodeID {
+	raw := strings.FieldsFunc(expr, func(r rune) bool { return r == '/' || r == '\\' })
+	out := make([]NodeID, 0, len(raw))
+	for _, part := range raw {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, NodeID(part))
+		}
 	}
-	return PathID(p.Expression)
-}
-
-func PathID(expr string) string {
-	parts := splitPath(expr)
-	if len(parts) == 0 {
-		return ""
-	}
-	// Bind the parsed hop sequence rather than replacing separators: B/C and
-	// the distinct node B-C must never name the same compiled leaf. A descriptor
-	// still separately binds its origin, terminal, authorization and generation.
-	hash := sha256.New()
-	_, _ = hash.Write([]byte("xtier/logical-path-id/v1\x00"))
-	var length [8]byte
-	for _, part := range parts {
-		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
-		_, _ = hash.Write(length[:])
-		_, _ = hash.Write([]byte(part))
-	}
-	return "p1-" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(hash.Sum(nil)))
-}
-
-type TargetKind string
-
-const (
-	TargetPath     TargetKind = "path"
-	TargetSelector TargetKind = "selector"
-	TargetRace     TargetKind = "race"
-	TargetBond     TargetKind = "bond"
-)
-
-// RouteLeafDescriptor is the immutable end-to-end lane handed to a runtime
-// adapter. LogicalPath retains the complete hop and edge realization.
-type RouteLeafDescriptor struct {
-	ID                        string       `json:"id"`
-	Generation                uint64       `json:"generation"`
-	LogicalPathID             string       `json:"logical_path_id"`
-	LogicalPath               ResolvedPath `json:"logical_path"`
-	TerminalNodeID            NodeID       `json:"terminal_node_id"`
-	ExpectedRuntimeInstanceID string       `json:"expected_runtime_instance_id,omitempty"`
-	SessionKind               SessionKind  `json:"session_kind"`
-	AuthPolicyRevision        uint64       `json:"auth_policy_revision,omitempty"`
-}
-
-func (d RouteLeafDescriptor) Name() string {
-	return d.LogicalPath.Name()
-}
-
-type TargetSummary struct {
-	Name       string               `json:"name"`
-	Kind       TargetKind           `json:"kind"`
-	Children   []TargetSummary      `json:"children,omitempty"`
-	Descriptor *RouteLeafDescriptor `json:"descriptor,omitempty"`
-}
-
-type CompiledRoute struct {
-	Intent        RouteIntent           `json:"intent"`
-	ResolvedPaths []ResolvedPath        `json:"resolved_paths"`
-	Leaves        []RouteLeafDescriptor `json:"leaves"`
-	SessionKind   SessionKind           `json:"session_kind"`
-	Target        TargetSummary         `json:"target"`
+	return out
 }
