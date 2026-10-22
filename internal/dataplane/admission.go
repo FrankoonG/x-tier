@@ -71,6 +71,18 @@ func (t *admissionTable) release(conn *closeObservedConn) {
 	}
 }
 
+// classCount reports how many admitted streams were admitted under a
+// principal of class.
+func (t *admissionTable) classCount(class realm.PrincipalClass) int {
+	count := 0
+	for _, admission := range t.active {
+		if admission.principal.Class == class {
+			count++
+		}
+	}
+	return count
+}
+
 func (t *admissionTable) matching(match func(principalAdmission) bool) []*closeObservedConn {
 	conns := make([]*closeObservedConn, 0)
 	for conn, admission := range t.active {

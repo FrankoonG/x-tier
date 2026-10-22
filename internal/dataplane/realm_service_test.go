@@ -200,6 +200,68 @@ func TestRealmChannelAdmissionLimits(t *testing.T) {
 	}
 }
 
+// A kicked node derives every stale handle of the epochs it held. Stale
+// principals together get a bounded share of the realm-channel pool, so
+// they cannot lock current members out of sync and control.
+func TestStalePrincipalsShareABoundedRealmChannelPool(t *testing.T) {
+	member := memberPrincipal(maxActiveStaleRealmConns + 2)
+	stale := make([]realm.Principal, 0, maxActiveStaleRealmConns+1)
+	for epoch := realm.Epoch(1); epoch <= maxActiveStaleRealmConns+1; epoch++ {
+		stale = append(stale, staleOf(memberPrincipal(epoch)))
+	}
+	plane, _, _ := startPrincipalPlane(t, map[int64]map[string]realm.Principal{
+		1: principalTable(t, xrayconfig.NodeVLESSTag, append([]realm.Principal{member}, stale...)...),
+	})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	started := make(chan struct{}, len(stale)+1)
+	plane.SetRealmHandler(func(context.Context, *RealmConn) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	})
+	open := func(principal realm.Principal, index int) chan error {
+		left, right := net.Pipe()
+		t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
+		done := make(chan error, 1)
+		source := netip.AddrFrom4([4]byte{198, 51, 100, byte(index)})
+		go func() {
+			done <- plane.ServeRealm(context.Background(), xraybridge.RealmRequest{
+				InboundTag: xrayconfig.NodeVLESSTag, AuthenticatedUser: mustHandle(t, principal), Service: xraybridge.ServiceSync, Source: source,
+			}, left)
+		}()
+		return done
+	}
+	for index, principal := range stale[:maxActiveStaleRealmConns] {
+		done := open(principal, index)
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("stale connection %d refused: %v", index, err)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("stale connection %d did not start", index)
+		}
+	}
+	select {
+	case err := <-open(stale[maxActiveStaleRealmConns], 200):
+		if !errors.Is(err, ErrRealmAdmissionLimit) {
+			t.Fatalf("stale connection over the pool = %v, want the admission limit", err)
+		}
+	case <-started:
+		t.Fatal("a stale connection over the pool was served")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stale connection over the pool was neither served nor refused")
+	}
+	done := open(member, 201)
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("a current member was refused once stale principals filled their share: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the current member's connection did not start")
+	}
+}
+
 // On a both inbound a managed user's handle is a user principal and a node
 // handle is its node principal; a handle claimed by both is refused. A node
 // inbound without managed users gives nobody a user egress.

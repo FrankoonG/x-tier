@@ -114,7 +114,8 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 	p.lifecycleMu.RLock()
 	closing := p.closing
 	p.serviceMu.Lock()
-	admitted := !closing && p.services.admit(tracked, principalAdmission{
+	staleFull := principal.Class == realm.ClassStale && p.services.classCount(realm.ClassStale) >= maxActiveStaleRealmConns
+	admitted := !closing && !staleFull && p.services.admit(tracked, principalAdmission{
 		inboundTag: tag, handle: request.AuthenticatedUser, principal: principal, fingerprint: fingerprint,
 		service: request.Service, source: sourcePrefix(request.Source),
 	}, maxActiveRealmConns, maxActiveRealmConnsPerPrincipal, maxActiveRealmConnsPerSource)

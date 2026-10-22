@@ -56,6 +56,13 @@ const (
 	maxActiveRealmConnsPerPrincipal = 128
 	// maxActiveRealmConnsPerSource bounds one source prefix.
 	maxActiveRealmConnsPerSource = 64
+	// maxActiveStaleRealmConns bounds stale principals together. A kicked
+	// node still derives every stale handle of the epochs it held (up to
+	// realmkey.CatchupEpochs of them), so per-principal limits alone would
+	// let it fill the whole realm-channel pool from a few addresses and
+	// lock current members out of sync and control. Catch-up needs one
+	// short connection per lagging node.
+	maxActiveStaleRealmConns = maxActiveRealmConns / 8
 )
 
 // serviceAllowed is the receiving end's service table (12 §10.2). Nothing
