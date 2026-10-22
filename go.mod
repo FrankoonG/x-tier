@@ -5,13 +5,9 @@ go 1.26.7
 // Pinned Xray with reviewed concurrency fixes and immutable router matchers.
 replace github.com/xtls/xray-core => ./third_party/xray-core
 
-// Exact upstream pin plus the generic Runtime.InstanceID API, recorded in
-// third_party/rendr.source.json. This is not a published upstream revision.
-replace github.com/FrankoonG/rendr => ./third_party/rendr
-
 require (
 	filippo.io/age v1.3.2
-	github.com/FrankoonG/rendr v0.0.0-20260827055616-85034f14c5e1
+	github.com/FrankoonG/rendr/v2 v2.0.0
 	github.com/apernet/quic-go v0.59.1-0.20260425001925-6c6cc9bcb716
 	github.com/cloudflare/circl v1.6.3
 	github.com/huin/goupnp v1.3.0

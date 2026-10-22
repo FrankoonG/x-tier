@@ -1,3 +1,4 @@
-# Preserve the reviewed module snapshot byte for byte on every checkout.
+# Preserve the reviewed module snapshot and the Rendr notice byte for byte on
+# every checkout.
 third_party/xray-core/** -text
-third_party/rendr/** -text
+third_party/rendr-LICENSE -text

@@ -24,27 +24,10 @@ type sourceFile struct {
 	SHA256 string `json:"sha256"`
 	Bytes  int64  `json:"bytes"`
 }
-type sourceManifest struct {
-	Schema      string       `json:"schema"`
-	Module      string       `json:"module"`
-	Kind        string       `json:"source_kind"`
-	BaseVersion string       `json:"base_version"`
-	BaseCommit  string       `json:"base_commit"`
-	BaseSum     string       `json:"base_sum"`
-	PatchPath   string       `json:"patch_path"`
-	PatchSHA256 string       `json:"patch_sha256"`
-	TreeSHA256  string       `json:"effective_tree_sha256"`
-	Count       int          `json:"effective_tree_files"`
-	Files       []sourceFile `json:"files"`
-}
 
 const xrayVersion = "v0.0.0-20260509173629-1bdb488c9ec0"
 const xraySum = "h1:mbtNbmqqD/QCE2/1yipnlUbZ18NvJnhp5PTjBeUA4kI="
 const xrayTree = "f8008702b68f9a7e74864e4d04b0b96b961588cd362fa766f69b61e816063616"
-const rendrVersion = "v0.0.0-20260827055616-85034f14c5e1"
-const rendrSum = "h1:oG/qZ9wNYlgd10D3dEKCOxlirAvgQjr34L3EhyoBq6E="
-const rendrTree = "15596f6c1e2fd7537c7350fa6dbe5fb53c59c4a3dd53e83d561778f2045b9979"
-const rendrPatch = "573dc953db79f05dba4e175bbbf5a0dc816f8cf282047c31267f9f199544cb92"
 
 func validateModules() error {
 	raw, err := exec.Command("go", "mod", "edit", "-json").Output()
@@ -59,10 +42,12 @@ func validateModules() error {
 		}
 		Replace []struct{ Old, New module }
 	}
-	if json.Unmarshal(raw, &file) != nil || len(file.Replace) != 2 {
+	// Xray is the only in-tree replacement. Every other module, Rendr v2
+	// included, resolves as published and is authenticated by go.sum.
+	if json.Unmarshal(raw, &file) != nil || len(file.Replace) != 1 {
 		return fmt.Errorf("unexpected module replacement set")
 	}
-	approved := map[string]string{"github.com/xtls/xray-core": "./third_party/xray-core", "github.com/FrankoonG/rendr": "./third_party/rendr"}
+	approved := map[string]string{"github.com/xtls/xray-core": "./third_party/xray-core"}
 	seen := map[string]bool{}
 	for _, replacement := range file.Replace {
 		if seen[replacement.Old.Path] || replacement.Old.Version != "" || replacement.New.Version != "" || approved[replacement.Old.Path] != replacement.New.Path {
@@ -70,7 +55,7 @@ func validateModules() error {
 		}
 		seen[replacement.Old.Path] = true
 	}
-	versions := map[string]string{"github.com/xtls/xray-core": xrayVersion, "github.com/FrankoonG/rendr": rendrVersion}
+	versions := map[string]string{"github.com/xtls/xray-core": xrayVersion}
 	for _, requirement := range file.Require {
 		if wanted, ok := versions[requirement.Path]; ok {
 			if requirement.Version != wanted || requirement.Indirect {
@@ -86,7 +71,7 @@ func validateModules() error {
 	if err != nil {
 		return err
 	}
-	for _, line := range []string{"github.com/xtls/xray-core " + xrayVersion + " " + xraySum, "github.com/FrankoonG/rendr " + rendrVersion + " " + rendrSum} {
+	for _, line := range []string{"github.com/xtls/xray-core " + xrayVersion + " " + xraySum} {
 		found := false
 		for _, actual := range strings.Split(string(sums), "\n") {
 			found = found || strings.TrimSpace(actual) == line
@@ -163,36 +148,6 @@ func main() {
 	if !immutable.MatchString(*goImage) || !immutable.MatchString(*runtimeImage) || *targetOS != "linux" || (*arch != "amd64" && *arch != "arm64") || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$`).MatchString(*version) || strings.Contains(*version, "..") || *output == "" {
 		fail(fmt.Errorf("immutable images, explicit Linux architecture and version are required"))
 	}
-	raw, err := os.ReadFile("third_party/rendr.source.json")
-	if err != nil {
-		fail(err)
-	}
-	var manifest sourceManifest
-	if json.Unmarshal(raw, &manifest) != nil || manifest.Schema != "xtier-effective-module-source/v1" || manifest.Module != "github.com/FrankoonG/rendr" || manifest.PatchPath != "third_party/rendr-instance-id.patch" {
-		fail(fmt.Errorf("invalid Rendr source manifest"))
-	}
-	if manifest.Kind != "local-modified-snapshot" || manifest.BaseVersion != rendrVersion || manifest.BaseCommit != "85034f14c5e1dd8c5ab8e5a65276d4472a2a961f" || manifest.BaseSum != rendrSum || manifest.TreeSHA256 != rendrTree || manifest.PatchSHA256 != rendrPatch || manifest.Count != 519 {
-		fail(fmt.Errorf("Rendr manifest differs from the approved source lock"))
-	}
-	patch, _, err := fileHash(manifest.PatchPath)
-	if err != nil || patch != manifest.PatchSHA256 {
-		fail(fmt.Errorf("Rendr patch digest mismatch"))
-	}
-	files, rendrHash, err := tree("third_party/rendr")
-	if err != nil {
-		fail(err)
-	}
-	if len(files) != manifest.Count || len(manifest.Files) != manifest.Count || rendrHash != manifest.TreeSHA256 {
-		fail(fmt.Errorf("Rendr tree inventory mismatch"))
-	}
-	seen := map[string]bool{}
-	for _, record := range manifest.Files {
-		actual, ok := files[record.Path]
-		if !ok || seen[record.Path] || actual != record {
-			fail(fmt.Errorf("Rendr source file mismatch"))
-		}
-		seen[record.Path] = true
-	}
 	xrayFiles, xrayHash, err := tree("third_party/xray-core")
 	if err != nil {
 		fail(err)
@@ -204,7 +159,7 @@ func main() {
 		fail(err)
 	}
 	release := map[string]any{"format": 1, "product": "xtier", "version": *version, "os": "linux", "arch": *arch}
-	provenance := map[string]any{"go_image": *goImage, "runtime_image": *runtimeImage, "rendr_base_version": rendrVersion, "rendr_base_commit": manifest.BaseCommit, "rendr_base_sum": rendrSum, "rendr_source_kind": manifest.Kind, "rendr_tree_sha256": rendrHash, "xray_base_version": xrayVersion, "xray_base_sum": xraySum, "xray_tree_sha256": xrayHash, "rendr_patch_sha256": patch, "release_qualified": false}
+	provenance := map[string]any{"go_image": *goImage, "runtime_image": *runtimeImage, "xray_base_version": xrayVersion, "xray_base_sum": xraySum, "xray_tree_sha256": xrayHash, "release_qualified": false}
 	for name, value := range map[string]any{"release.json": release, "source.json": provenance} {
 		data, err := json.MarshalIndent(value, "", "  ")
 		if err != nil {

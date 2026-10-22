@@ -13,10 +13,7 @@
 !third_party/
 !third_party/xray-core/
 !third_party/xray-core/**
-!third_party/rendr/
-!third_party/rendr/**
-!third_party/rendr.source.json
-!third_party/rendr-instance-id.patch
+!third_party/rendr-LICENSE
 !deploy/
 !deploy/container/
 !deploy/container/verify-source.go

@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/FrankoonG/rendr/v2"
 )
 
 func packetEcho(t *testing.T) net.PacketConn {
@@ -47,6 +49,7 @@ func (c *stalledHandshakePacket) SetDeadline(time.Time) error {
 	c.deadlineCalls.Add(1)
 	return nil // Deliberately ineffective: cancellation must also call Close.
 }
+func (c *stalledHandshakePacket) SetReadDeadline(t time.Time) error { return c.SetDeadline(t) }
 
 func TestPacketHandshakeCancellationAndTimeoutCloseStalledIO(t *testing.T) {
 	for _, cause := range []string{"cancel", "timeout"} {
@@ -216,8 +219,8 @@ func TestRuntimePacketCarrierRecoveryKeepsOriginClaim(t *testing.T) {
 	for {
 		status := packet.(*trackedPacket).packet.Status()
 		attached := false
-		for _, path := range status.Paths {
-			if path.Active {
+		for _, carrier := range status.Carriers {
+			if carrier.State == rendr.CarrierActive && carrier.Gen > 1 {
 				attached = true
 			}
 		}

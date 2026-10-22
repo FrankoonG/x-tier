@@ -138,7 +138,7 @@ def main():
         "usr/share/doc/xtier/README.md": (read_regular(assets / "README.md"), 0o644),
         "usr/share/licenses/xtier/LICENSE": (read_regular(repository / "LICENSE"), 0o644),
         "usr/share/licenses/xtier/Xray-LICENSE": (read_regular(repository / "third_party/xray-core/LICENSE"), 0o644),
-        "usr/share/licenses/xtier/Rendr-LICENSE": (read_regular(repository / "third_party/rendr/LICENSE"), 0o644),
+        "usr/share/licenses/xtier/Rendr-LICENSE": (read_regular(repository / "third_party/rendr-LICENSE"), 0o644),
     }
     if (source / "source.json").exists():
         data["usr/share/xtier/source.json"] = (read_regular(source / "source.json", 16384), 0o644)

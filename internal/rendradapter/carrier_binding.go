@@ -2,11 +2,12 @@ package rendradapter
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
+
+	"github.com/FrankoonG/rendr/v2"
 )
 
 // CarrierBinding is captured before the application session dials. Production
@@ -16,20 +17,30 @@ type CarrierBinding struct {
 	Dial    func(context.Context) (net.Conn, error)
 	Release func() error
 	// ExpectedRuntime is a frozen, verified terminal proof expectation. When
-	// set, the subsequent Rendr HELLO must agree before any business OPEN.
+	// set, the Rendr session's bound peer InstanceID must agree before any
+	// business OPEN is written.
 	ExpectedRuntime [16]byte
 	// Authority owns the complete logical application flow, across all carrier
 	// redials. A permission generation cancellation closes and joins that flow.
 	Authority context.Context
 	// Groups contain complete independently pinned end-to-end lanes. All leaves
 	// must prove the same terminal Runtime before returning factory success.
+	// Rendr v2 schedules one flat set of carriers per session, so a group may
+	// only contain leaves (see cloneCarrierGroup).
 	Name        string
 	Strategy    string
 	Children    []*CarrierBinding
 	PeakTargets []string
 }
 
-const carrierBindingPrefix = "xtier-session:"
+var (
+	// errProbeCarrierRefused keeps Rendr's sessionless probe carriers off
+	// X-Tier lanes: every lane dial is a pinned, authority-bound and, for
+	// NodeSession lanes, terminal-proven carrier that must belong to exactly
+	// one application flow.
+	errProbeCarrierRefused = errors.New("rendradapter: probe carriers are not dialled on X-Tier lanes")
+	errCarrierNil          = errors.New("rendradapter: carrier factory returned no connection")
+)
 
 func carrierRelease(binding *CarrierBinding) func() {
 	releases := []func() error{}
@@ -57,45 +68,109 @@ func carrierRelease(binding *CarrierBinding) func() {
 	}
 }
 
-func (r *Runtime) bindCarrier(peerTag string, binding *CarrierBinding, release func()) (string, func(), error) {
-	if binding == nil {
-		r.dialMu.RLock()
-		dialer := r.streamDialer
-		r.dialMu.RUnlock()
-		if dialer == nil {
-			return "", nil, errors.New("rendradapter: carrier dialer unavailable")
-		}
-		binding = &CarrierBinding{Dial: func(ctx context.Context) (net.Conn, error) { return dialer(ctx, peerTag, carrierTarget) }}
-	}
-	if binding.Dial == nil {
-		return "", nil, errors.New("rendradapter: carrier binding is incomplete")
-	}
-	captured := *binding
-	binding = &captured
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", nil, errors.New("rendradapter: carrier binding entropy unavailable")
-	}
-	token := carrierBindingPrefix + hex.EncodeToString(raw[:])
-	r.bindingsMu.Lock()
-	if r.closing.Load() || len(r.bindings) >= MaxClientSessions*MaxGroupLeaves {
-		r.bindingsMu.Unlock()
-		return "", nil, ErrSessionCapacity
-	}
-	r.bindings[token] = binding
-	r.bindingsMu.Unlock()
-	var once sync.Once
-	return token, func() {
-		once.Do(func() { r.bindingsMu.Lock(); delete(r.bindings, token); r.bindingsMu.Unlock(); release() })
-	}, nil
+// laneGate retires every factory of one logical flow at once: after the flow
+// was released (or its authority ended) no lane may dial a new carrier, so a
+// late redial can neither outlive the pinned generation nor extend authority.
+//
+// While the session is still opening, the gate also fails the dial fast once
+// every lane has failed, as Rendr v1 did: Rendr v2 would otherwise keep
+// redialling until NoPathGrace. After the session opened, lane failures are
+// ordinary carrier losses that Rendr recovers from within the session.
+type laneGate struct {
+	authority context.Context
+	retired   atomic.Bool
+
+	mu       sync.Mutex
+	opening  bool
+	lanes    int
+	failed   map[int]bool
+	failOpen func(error)
 }
 
-func (r *Runtime) dialBoundCarrier(ctx context.Context, token string) (net.Conn, error) {
-	r.bindingsMu.Lock()
-	binding := r.bindings[token]
-	r.bindingsMu.Unlock()
-	if binding == nil {
-		return nil, net.ErrClosed
+func (g *laneGate) laneFailed(index int, err error) {
+	g.mu.Lock()
+	if !g.opening || g.failOpen == nil {
+		g.mu.Unlock()
+		return
 	}
-	return binding.Dial(ctx)
+	g.failed[index] = true
+	all := len(g.failed) >= g.lanes
+	failOpen := g.failOpen
+	g.mu.Unlock()
+	if all {
+		failOpen(err)
+	}
+}
+
+func (g *laneGate) laneOpened(index int) {
+	g.mu.Lock()
+	delete(g.failed, index)
+	g.mu.Unlock()
+}
+
+// opened ends the opening phase: later lane failures never fail the session.
+func (g *laneGate) opened() {
+	g.mu.Lock()
+	g.opening = false
+	g.mu.Unlock()
+}
+
+func (g *laneGate) open() bool {
+	return g != nil && !g.retired.Load() && g.authority.Err() == nil
+}
+
+func (g *laneGate) retire() {
+	if g != nil {
+		g.retired.Store(true)
+	}
+}
+
+// laneCarrier turns one frozen leaf into a Rendr stream carrier factory. The
+// factory's attempt context is additionally bounded by the flow authority.
+func (r *Runtime) laneCarrier(index int, name string, dial func(context.Context) (net.Conn, error), gate *laneGate) rendr.StreamCarrier {
+	return rendr.StreamCarrier{
+		Name: name,
+		// Each X-Tier session owns its carriers: no rendr mux between flows.
+		Props: rendr.Props{CheapSubflow: true},
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			if info, ok := rendr.CarrierDialInfo(ctx); ok && info.Probe {
+				return nil, errProbeCarrierRefused
+			}
+			if !gate.open() || r.closing.Load() {
+				return nil, net.ErrClosed
+			}
+			attempt, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(gate.authority, cancel)
+			conn, err := dial(attempt)
+			stop()
+			cancel()
+			if err != nil {
+				if conn != nil {
+					_ = conn.Close()
+				}
+				gate.laneFailed(index, err)
+				return nil, err
+			}
+			if conn == nil {
+				gate.laneFailed(index, errCarrierNil)
+				return nil, errCarrierNil
+			}
+			if !gate.open() || r.closing.Load() {
+				_ = conn.Close()
+				return nil, net.ErrClosed
+			}
+			gate.laneOpened(index)
+			return conn, nil
+		},
+	}
+}
+
+func (r *Runtime) defaultLaneDial(peerTag string) (func(context.Context) (net.Conn, error), error) {
+	r.dialMu.RLock()
+	dialer := r.streamDialer
+	r.dialMu.RUnlock()
+	if dialer == nil {
+		return nil, errors.New("rendradapter: stream dialer unavailable")
+	}
+	return func(ctx context.Context) (net.Conn, error) { return dialer(ctx, peerTag, carrierTarget) }, nil
 }
