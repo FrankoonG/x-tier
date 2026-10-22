@@ -47,10 +47,6 @@ const (
 	WebAccountEnrollment
 	TLSCertificates
 	TLSEnrollment
-	BookInventory
-	BookInventoryFence
-	BookEnrollment
-	BookPending
 	UserUsage
 	UserUsageFence
 	UserUsageEnrollment
@@ -739,14 +735,6 @@ func objectName(object Object) (string, error) {
 		return "tls-certificates.v1.json", nil
 	case TLSEnrollment:
 		return "tls-enrolled.v1", nil
-	case BookInventory:
-		return "books-inventory.v1.json", nil
-	case BookInventoryFence:
-		return "books-fence.v1.json", nil
-	case BookEnrollment:
-		return "books-enrollment.v1.json", nil
-	case BookPending:
-		return "books-pending.v1.json", nil
 	case UserUsage:
 		return "user-usage.v1.json", nil
 	case UserUsageFence:

@@ -53,7 +53,7 @@ func (s *ProtectedSnapshot) Destroy() {
 
 // Fixed objects are explicit. Future enum additions require this format's
 // source inventory to be reviewed, rather than silently omitted from backup.
-var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, PeerCredentialQuarantineLedger, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, BookInventory, BookInventoryFence, BookEnrollment, BookPending, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, ForwardingJournal, ForwardingEnrollment}
+var snapshotObjects = []Object{ControlToken, WebToken, IdentitySeed, LastKnownGood, PeerCredentialQuarantineLedger, ConfigRevisionHighWater, RejectedConfig, PreMigrationConfig, WebAccount, WebAccountEnrollment, TLSCertificates, TLSEnrollment, UserUsage, UserUsageFence, UserUsageEnrollment, UserUsagePending, GeodataBlob, ConnectivityJournal, ConnectivityEnrollment, ForwardingJournal, ForwardingEnrollment}
 
 func snapshotObjectNames() map[string]bool {
 	result := map[string]bool{}

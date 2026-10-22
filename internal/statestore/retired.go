@@ -26,6 +26,11 @@ var retiredObjectNames = []string{
 	// Traversal ticket replay, removed with the ticketed traversal shell.
 	"traversal-replay.v1.json",
 	"traversal-replay-enrollment.v1",
+	// Address book inventory, removed with books, governance and admission.
+	"books-inventory.v1.json",
+	"books-fence.v1.json",
+	"books-enrollment.v1.json",
+	"books-pending.v1.json",
 }
 
 // RetiredObjectName reports a file name of a retired object.

@@ -362,7 +362,7 @@ func TestAgeRejectsTamperingAndCrossOSRestore(t *testing.T) {
 }
 
 func TestSnapshotFixedAuthorityObjectInventoryIncludesUsageAndGeodata(t *testing.T) {
-	for _, name := range []string{"control-token.v1", "web-token.v1", "identity-seed.v1.json", "last-known-good.json", "peer-credential-quarantines.v1.json", "config-revision-high-water.v1.json", "rejected-config.json", "pre-migration-config.json", "web-account.v1.json", "web-account-enrolled.v1", "tls-certificates.v1.json", "tls-enrolled.v1", "books-inventory.v1.json", "books-fence.v1.json", "books-enrollment.v1.json", "books-pending.v1.json", "user-usage.v1.json", "user-usage-fence.v1.json", "user-usage-enrollment.v1.json", "user-usage-pending.v1.json", "geodata-blobs.v1.json"} {
+	for _, name := range []string{"control-token.v1", "web-token.v1", "identity-seed.v1.json", "last-known-good.json", "peer-credential-quarantines.v1.json", "config-revision-high-water.v1.json", "rejected-config.json", "pre-migration-config.json", "web-account.v1.json", "web-account-enrolled.v1", "tls-certificates.v1.json", "tls-enrolled.v1", "user-usage.v1.json", "user-usage-fence.v1.json", "user-usage-enrollment.v1.json", "user-usage-pending.v1.json", "geodata-blobs.v1.json"} {
 		if !statestore.SnapshotObjectName(name) {
 			t.Fatal("missing durable authority object", name)
 		}
