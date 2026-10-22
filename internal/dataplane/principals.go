@@ -29,6 +29,16 @@ var compiledNodePrincipals = func(compiled *xrayconfig.Compiled) map[string]real
 	return compiled.NodePrincipals
 }
 
+// compiledNodeFingerprints returns the key fingerprint of every account in
+// the principal table (xrayconfig.Compiled.NodeAccountFingerprints). Tests
+// replace it together with compiledNodePrincipals.
+var compiledNodeFingerprints = func(compiled *xrayconfig.Compiled) map[string]string {
+	if compiled == nil {
+		return nil
+	}
+	return compiled.NodeAccountFingerprints
+}
+
 // Admission limits (12 §9.4, 13 §6.2; default and changeable). Inbounds
 // cannot tell members of one realm apart, so one member can use its whole
 // realm's quota; the per-source limit bounds what one address can take
@@ -98,8 +108,14 @@ func accountKeyParts(key string) (tag, handle string) {
 // validatePrincipalTable refuses a table the data plane must not act on:
 // a key that is not the account key of a node route, a principal that fails
 // Validate, or a node principal whose handle is not its own Handle(), which
-// would let one account act as another account's principal.
-func validatePrincipalTable(principals map[string]realm.Principal, kinds map[string]xrayconfig.RouteKind) error {
+// would let one account act as another account's principal. A key
+// fingerprint must belong to an account of the table.
+func validatePrincipalTable(principals map[string]realm.Principal, fingerprints map[string]string, kinds map[string]xrayconfig.RouteKind) error {
+	for key := range fingerprints {
+		if _, ok := principals[key]; !ok {
+			return publicerr.Errorf("dataplane.principal_table_invalid", "a key fingerprint is bound to an unknown account")
+		}
+	}
 	for key, principal := range principals {
 		tag, handle := accountKeyParts(key)
 		if handle == "" || xrayconfig.CarrierAccountKey(tag, handle) != key || kinds[tag] != xrayconfig.RouteNode {
@@ -120,8 +136,9 @@ func validatePrincipalTable(principals map[string]realm.Principal, kinds map[str
 
 // principalTableSummary is the authorisation summary published in status:
 // a digest over the whole table and the number of principals that may
-// forward. It carries handles and realm IDs only, which are not secret.
-func principalTableSummary(principals map[string]realm.Principal) ([sha256.Size]byte, int) {
+// forward. It carries handles, realm IDs and public key fingerprints only,
+// which are not secret.
+func principalTableSummary(principals map[string]realm.Principal, fingerprints map[string]string) ([sha256.Size]byte, int) {
 	keys := make([]string, 0, len(principals))
 	sources := 0
 	for key, principal := range principals {
@@ -138,7 +155,7 @@ func principalTableSummary(principals map[string]realm.Principal) ([sha256.Size]
 		for _, field := range []string{
 			key, string(principal.Class), string(principal.Tree), string(principal.Realm),
 			string(principal.Grantee), strconv.FormatUint(uint64(principal.Epoch), 10),
-			strconv.FormatUint(uint64(principal.GranteeEpoch), 10), string(principal.Tier),
+			strconv.FormatUint(uint64(principal.GranteeEpoch), 10), string(principal.Tier), fingerprints[key],
 		} {
 			digest.Write([]byte(strconv.Itoa(len(field))))
 			digest.Write([]byte{':'})
@@ -157,31 +174,43 @@ var failStopAuthorizationDigest = sha256.Sum256([]byte("xtier:egress-authorizati
 // nodePrincipal resolves an account on a node route to its current
 // principal. tag must already be the logical inbound tag.
 func (r *routeTable) nodePrincipal(tag, handle string) (realm.Principal, bool) {
-	if r == nil || handle == "" || !isNodeRoute(r, tag) {
-		return realm.Principal{}, false
-	}
-	principal, ok := r.nodePrincipals[xrayconfig.CarrierAccountKey(tag, handle)]
+	principal, _, ok := r.nodeAccount(tag, handle)
 	return principal, ok
 }
 
+// nodeAccount is nodePrincipal with the public fingerprint of the realm key
+// the account was derived from. Admissions record both: a handle names
+// realm and epoch only, so the fingerprint is what changes when the key of
+// an epoch is replaced (11 §10.5 rule 6).
+func (r *routeTable) nodeAccount(tag, handle string) (realm.Principal, string, bool) {
+	if r == nil || handle == "" || !isNodeRoute(r, tag) {
+		return realm.Principal{}, "", false
+	}
+	key := xrayconfig.CarrierAccountKey(tag, handle)
+	principal, ok := r.nodePrincipals[key]
+	return principal, r.nodeFingerprints[key], ok
+}
+
 // principalAllows reports whether the account still resolves to exactly
-// principal and that principal may use service. An admission or claim
-// whose principal changed in any field, including its epoch or class, is
-// no longer authorised.
-func (r *routeTable) principalAllows(tag, handle string, principal realm.Principal, service string) bool {
-	current, ok := r.nodePrincipal(tag, handle)
-	return ok && current == principal && serviceAllowed(service, current.Class)
+// principal, derived from the key with fingerprint, and that principal may
+// use service. An admission or claim whose principal changed in any field,
+// including its epoch or class, or whose epoch key was replaced, is no
+// longer authorised.
+func (r *routeTable) principalAllows(tag, handle string, principal realm.Principal, fingerprint, service string) bool {
+	current, currentFingerprint, ok := r.nodeAccount(tag, handle)
+	return ok && current == principal && currentFingerprint == fingerprint && serviceAllowed(service, current.Class)
 }
 
 // carrierClaimAllowed is the egress check for a flow admitted under claim.
 func (r *routeTable) carrierClaimAllowed(claim rendradapter.OriginClaim) bool {
 	return claim.Validate() == nil &&
-		r.principalAllows(claim.InboundTag, claim.PrincipalHandle, claim.Principal, xraybridge.ServiceCarrier)
+		r.principalAllows(claim.InboundTag, claim.PrincipalHandle, claim.Principal, claim.KeyFingerprint, xraybridge.ServiceCarrier)
 }
 
 // principalRevocationRequired reports whether publishing next takes
-// authority from any account of previous: removed, or resolving to a
-// different principal (a new class such as stale, or other epochs).
+// authority from any account of previous: removed, resolving to a different
+// principal (a new class such as stale, or other epochs), or derived from a
+// replaced key.
 func principalRevocationRequired(previous, next *routeTable) bool {
 	if previous == nil || len(previous.nodePrincipals) == 0 {
 		return false
@@ -190,7 +219,7 @@ func principalRevocationRequired(previous, next *routeTable) bool {
 		return true
 	}
 	for key, principal := range previous.nodePrincipals {
-		if current, ok := next.nodePrincipals[key]; !ok || current != principal {
+		if current, ok := next.nodePrincipals[key]; !ok || current != principal || next.nodeFingerprints[key] != previous.nodeFingerprints[key] {
 			return true
 		}
 	}
@@ -247,7 +276,7 @@ func (p *Plane) NodePrincipals() []PrincipalStatus {
 	count := func(table *admissionTable, add func(*PrincipalStatus)) {
 		for _, admission := range table.active {
 			key := xrayconfig.CarrierAccountKey(admission.inboundTag, admission.handle)
-			if position, ok := index[key]; ok && result[position].Principal == admission.principal {
+			if position, ok := index[key]; ok && result[position].Principal == admission.principal && routes.nodeFingerprints[key] == admission.fingerprint {
 				add(&result[position])
 			}
 		}

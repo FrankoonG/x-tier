@@ -205,6 +205,11 @@ type OriginClaim struct {
 	// Principal.Handle(): a claim cannot pair one account with another
 	// account's principal.
 	PrincipalHandle string
+	// KeyFingerprint is the public fingerprint of the realm key the account
+	// was derived from (11 §3.4). The handle names realm and epoch only;
+	// when the key of an epoch is replaced (11 §10.5 rule 6) the fingerprint
+	// is what ends the claim. It is not secret.
+	KeyFingerprint string
 }
 
 func (c OriginClaim) Validate() error {
@@ -221,6 +226,9 @@ func (c OriginClaim) Validate() error {
 		if field.value == "" || len(field.value) > maxClaimField || strings.TrimSpace(field.value) != field.value || strings.ContainsAny(field.value, "\x00\r\n") {
 			return fmt.Errorf("rendradapter: invalid %s claim", field.name)
 		}
+	}
+	if len(c.KeyFingerprint) > maxClaimField || strings.TrimSpace(c.KeyFingerprint) != c.KeyFingerprint || strings.ContainsAny(c.KeyFingerprint, "\x00\r\n") {
+		return errors.New("rendradapter: invalid key fingerprint claim")
 	}
 	if c.Principal.Class != realm.ClassRealm && c.Principal.Class != realm.ClassGrant {
 		return errors.New("rendradapter: origin principal may not carry")

@@ -94,9 +94,12 @@ type routeTable struct {
 	// nodePrincipals is the applied principal table of node and both
 	// inbounds, keyed by xrayconfig.CarrierAccountKey(tag, handle). It is
 	// the only authority for node accounts.
-	nodePrincipals  map[string]realm.Principal
-	waitingForRealm map[string]bool
-	kinds           map[string]xrayconfig.RouteKind
+	nodePrincipals map[string]realm.Principal
+	// nodeFingerprints holds the public key fingerprint of each account in
+	// nodePrincipals (xrayconfig.Compiled.NodeAccountFingerprints).
+	nodeFingerprints map[string]string
+	waitingForRealm  map[string]bool
+	kinds            map[string]xrayconfig.RouteKind
 	// The published authorisation summary: the configuration revision the
 	// table was applied with (-1 when fail-stopped), its digest and the
 	// number of principals that may forward.
@@ -1589,6 +1592,7 @@ func routesFrom(compiled xrayconfig.Compiled, authorizationRevision int64) (*rou
 		nativeInbounds:        make(map[string]*core.InboundHandlerConfig),
 		users:                 make(map[string]string),
 		nodePrincipals:        maps.Clone(principals),
+		nodeFingerprints:      maps.Clone(compiledNodeFingerprints(&compiled)),
 		waitingForRealm:       maps.Clone(compiled.WaitingForRealm),
 		kinds:                 make(map[string]xrayconfig.RouteKind, len(compiled.Routes)),
 		authorizationRevision: authorizationRevision,
@@ -1623,10 +1627,10 @@ func routesFrom(compiled xrayconfig.Compiled, authorizationRevision int64) (*rou
 		binding.Networks = append([]string(nil), binding.Networks...)
 		routes.choices[id] = binding
 	}
-	if err := validatePrincipalTable(routes.nodePrincipals, routes.kinds); err != nil {
+	if err := validatePrincipalTable(routes.nodePrincipals, routes.nodeFingerprints, routes.kinds); err != nil {
 		return nil, err
 	}
-	routes.authorizationDigest, routes.forwardSources = principalTableSummary(routes.nodePrincipals)
+	routes.authorizationDigest, routes.forwardSources = principalTableSummary(routes.nodePrincipals, routes.nodeFingerprints)
 	// The configuration content digest that pins a VPN device to the policy
 	// generation it was attached under.
 	routes.sourceDigest = compiled.SourceDigest
@@ -1716,7 +1720,7 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 	}
 	p.applyMu.RLock()
 	tag := p.logicalInboundTag(request.InboundTag)
-	principal, ok := p.routes.Load().nodePrincipal(tag, request.AuthenticatedUser)
+	principal, fingerprint, ok := p.routes.Load().nodeAccount(tag, request.AuthenticatedUser)
 	if !ok || !serviceAllowed(xraybridge.ServiceCarrier, principal.Class) {
 		p.applyMu.RUnlock()
 		if ok {
@@ -1729,6 +1733,7 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 		Principal:       principal,
 		InboundTag:      tag,
 		PrincipalHandle: request.AuthenticatedUser,
+		KeyFingerprint:  fingerprint,
 	}
 	if claim.Validate() != nil {
 		p.applyMu.RUnlock()
@@ -1745,7 +1750,7 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 	}
 	p.carrierMu.Lock()
 	admitted := p.carriers.admit(tracked, principalAdmission{
-		inboundTag: tag, handle: request.AuthenticatedUser, principal: principal,
+		inboundTag: tag, handle: request.AuthenticatedUser, principal: principal, fingerprint: fingerprint,
 		service: xraybridge.ServiceCarrier, source: sourcePrefix(request.Source), runtime: runtime,
 	}, rendradapter.MaxAcceptedSessions, maxActiveCarriersPerPrincipal, maxActiveCarriersPerSource)
 	p.carrierMu.Unlock()
@@ -1796,10 +1801,11 @@ func (p *Plane) revokeCarriers(shouldRevoke func(principalAdmission) bool) {
 
 // revokeUnauthorizedCarriers closes every carrier whose account no longer
 // resolves to the principal it was admitted under: removed, or changed in
-// any field, including a demotion to stale that keeps the handle.
+// any field, including a demotion to stale that keeps the handle, or whose
+// epoch key was replaced.
 func (p *Plane) revokeUnauthorizedCarriers(routes *routeTable) {
 	p.revokeCarriers(func(admission principalAdmission) bool {
-		return !routes.principalAllows(admission.inboundTag, admission.handle, admission.principal, xraybridge.ServiceCarrier)
+		return !routes.principalAllows(admission.inboundTag, admission.handle, admission.principal, admission.fingerprint, xraybridge.ServiceCarrier)
 	})
 }
 

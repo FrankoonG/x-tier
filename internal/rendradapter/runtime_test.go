@@ -52,7 +52,15 @@ func TestOriginAndFlowClaimsValidateBearerBoundary(t *testing.T) {
 	stale.Principal.Class, stale.Principal.Tier = realm.ClassStale, ""
 	otherEpoch := testOriginClaim
 	otherEpoch.PrincipalHandle = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:2"
+	fingerprinted := testOriginClaim
+	fingerprinted.KeyFingerprint = "abcdefghijklmnop"
+	if err := fingerprinted.Validate(); err != nil {
+		t.Fatalf("origin claim with a key fingerprint: %v", err)
+	}
+	badFingerprint := fingerprinted
+	badFingerprint.KeyFingerprint = "abcd\nefgh"
 	for name, claim := range map[string]OriginClaim{
+		"control text in the key fingerprint": badFingerprint,
 		"missing assurance":  {Principal: testPrincipal, InboundTag: "xtier-node-vless", PrincipalHandle: testOriginClaim.PrincipalHandle},
 		"stronger assurance": {Assurance: "node_session", Principal: testPrincipal, InboundTag: "xtier-node-vless", PrincipalHandle: testOriginClaim.PrincipalHandle},
 		"missing principal":  {Assurance: OriginAssuranceXrayBearer, InboundTag: "xtier-node-vless", PrincipalHandle: testOriginClaim.PrincipalHandle},

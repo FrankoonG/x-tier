@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -202,6 +203,96 @@ func TestEpochChangeRevokesChangedPrincipalsWithoutRotatingRendr(t *testing.T) {
 	plane.carrierMu.Unlock()
 	if active != 2 {
 		t.Fatalf("active carriers after revocation = %d, want 2", active)
+	}
+}
+
+// useFingerprintTables stands in for the key fingerprints the inbound
+// compiler publishes beside the principal table, per revision.
+func useFingerprintTables(t *testing.T, tables map[int64]map[string]string) {
+	t.Helper()
+	previous := compiledNodeFingerprints
+	compiledNodeFingerprints = func(compiled *xrayconfig.Compiled) map[string]string {
+		if compiled == nil || compiled.VPNConfig == nil {
+			return nil
+		}
+		return tables[compiled.VPNConfig.Revision]
+	}
+	t.Cleanup(func() { compiledNodeFingerprints = previous })
+}
+
+// 11 §10.5 rule 6: concurrent-rotation resolution replaces the key of the
+// current epoch. The handle and principal stay the same; the key
+// fingerprint changes, and everything admitted under the losing key ends:
+// carriers, realm-channel connections, their per-request re-check and the
+// carried flows. Accounts of other keys keep running.
+func TestEpochKeyReplacementRevokesTheLosingKey(t *testing.T) {
+	member, grant := memberPrincipal(2), grantPrincipal(2, 1)
+	table := principalTable(t, xrayconfig.NodeVLESSTag, member, grant)
+	memberKey := xrayconfig.CarrierAccountKey(xrayconfig.NodeVLESSTag, mustHandle(t, member))
+	grantKey := xrayconfig.CarrierAccountKey(xrayconfig.NodeVLESSTag, mustHandle(t, grant))
+	useFingerprintTables(t, map[int64]map[string]string{
+		1: {memberKey: "losingkeyprintaa", grantKey: "grantkeyprintaaa"},
+		2: {memberKey: "winningkeyprintb", grantKey: "grantkeyprintaaa"},
+	})
+	plane, runtime, cfg := startPrincipalPlane(t, map[int64]map[string]realm.Principal{1: table, 2: table})
+	losing := holdCarrier(t, plane, runtime, mustHandle(t, member), testSource)
+	kept := holdCarrier(t, plane, runtime, mustHandle(t, grant), netip.MustParseAddr("198.51.100.20"))
+	if losing.claim.KeyFingerprint != "losingkeyprintaa" {
+		t.Fatalf("claim fingerprint = %q", losing.claim.KeyFingerprint)
+	}
+	started := make(chan *RealmConn, 1)
+	plane.SetRealmHandler(func(_ context.Context, conn *RealmConn) error {
+		started <- conn
+		_, err := io.Copy(io.Discard, conn)
+		return err
+	})
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = right.Close() })
+	channelDone := make(chan error, 1)
+	go func() {
+		channelDone <- plane.ServeRealm(context.Background(), xraybridge.RealmRequest{
+			InboundTag: xrayconfig.NodeVLESSTag, AuthenticatedUser: mustHandle(t, member), Service: xraybridge.ServiceControl, Source: testSource,
+		}, left)
+	}()
+	var channel *RealmConn
+	select {
+	case channel = <-started:
+	case err := <-channelDone:
+		t.Fatalf("realm channel refused: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("realm channel did not start")
+	}
+
+	if err := applyRevision(plane, cfg, 2); err != nil {
+		t.Fatal(err)
+	}
+	if !losing.closed(2 * time.Second) {
+		t.Fatal("a carrier of the losing key survived the key replacement")
+	}
+	select {
+	case <-channelDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a realm channel of the losing key survived the key replacement")
+	}
+	if _, ok := channel.Principal(); ok {
+		t.Fatal("the losing key's realm channel passes its per-request re-check")
+	}
+	if kept.closed(100 * time.Millisecond) {
+		t.Fatal("an account of an unchanged key was revoked")
+	}
+	calls, match := runtime.revocations()
+	if calls != 1 || match == nil || !match(losing.claim) || match(kept.claim) {
+		t.Fatalf("session revocation calls = %d; must select exactly the losing key", calls)
+	}
+	if _, ok := plane.forwardPolicy(losing.claim); ok {
+		t.Fatal("flows of the losing key may still egress")
+	}
+	winning := holdCarrier(t, plane, runtime, mustHandle(t, member), testSource)
+	if winning.claim.KeyFingerprint != "winningkeyprintb" {
+		t.Fatalf("claim fingerprint after replacement = %q", winning.claim.KeyFingerprint)
+	}
+	if _, ok := plane.forwardPolicy(winning.claim); !ok {
+		t.Fatal("the winning key's carrier may not egress")
 	}
 }
 

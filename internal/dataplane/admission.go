@@ -15,6 +15,9 @@ type principalAdmission struct {
 	inboundTag string
 	handle     string
 	principal  realm.Principal
+	// fingerprint is the public fingerprint of the realm key the account
+	// was derived from when it was admitted.
+	fingerprint string
 	// service is the service the stream was admitted for: carrier, or a
 	// realm-channel service.
 	service string

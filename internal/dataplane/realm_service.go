@@ -38,7 +38,9 @@ type RealmConn struct {
 	service    string
 	inboundTag string
 	handle     string
-	source     netip.Addr
+	// fingerprint is the key fingerprint of the account when admitted.
+	fingerprint string
+	source      netip.Addr
 }
 
 // Service is the requested service label (xraybridge.ServiceControl,
@@ -57,16 +59,17 @@ func (c *RealmConn) Handle() string { return c.handle }
 func (c *RealmConn) Source() netip.Addr { return c.source }
 
 // Principal re-reads the current principal table. ok is false once the
-// account is gone or its class may no longer use this connection's
-// service; the caller must then refuse the request.
+// account is gone, its class may no longer use this connection's service,
+// or the key of its epoch was replaced; the caller must then refuse the
+// request.
 func (c *RealmConn) Principal() (realm.Principal, bool) {
 	if c == nil || c.plane == nil {
 		return realm.Principal{}, false
 	}
 	c.plane.applyMu.RLock()
 	defer c.plane.applyMu.RUnlock()
-	principal, ok := c.plane.routes.Load().nodePrincipal(c.inboundTag, c.handle)
-	if !ok || !serviceAllowed(c.service, principal.Class) {
+	principal, fingerprint, ok := c.plane.routes.Load().nodeAccount(c.inboundTag, c.handle)
+	if !ok || fingerprint != c.fingerprint || !serviceAllowed(c.service, principal.Class) {
 		return realm.Principal{}, false
 	}
 	return principal, true
@@ -93,7 +96,7 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 	}
 	p.applyMu.RLock()
 	tag := p.logicalInboundTag(request.InboundTag)
-	principal, ok := p.routes.Load().nodePrincipal(tag, request.AuthenticatedUser)
+	principal, fingerprint, ok := p.routes.Load().nodeAccount(tag, request.AuthenticatedUser)
 	if !ok {
 		p.applyMu.RUnlock()
 		return fmt.Errorf("dataplane: realm principal is not authorized: %w", xraybridge.ErrUnknownPrincipal)
@@ -112,7 +115,7 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 	closing := p.closing
 	p.serviceMu.Lock()
 	admitted := !closing && p.services.admit(tracked, principalAdmission{
-		inboundTag: tag, handle: request.AuthenticatedUser, principal: principal,
+		inboundTag: tag, handle: request.AuthenticatedUser, principal: principal, fingerprint: fingerprint,
 		service: request.Service, source: sourcePrefix(request.Source),
 	}, maxActiveRealmConns, maxActiveRealmConnsPerPrincipal, maxActiveRealmConnsPerSource)
 	p.serviceMu.Unlock()
@@ -131,7 +134,7 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 	}()
 	err := (*handler)(ctx, &RealmConn{
 		Conn: tracked, plane: p, service: request.Service, inboundTag: tag,
-		handle: request.AuthenticatedUser, source: request.Source,
+		handle: request.AuthenticatedUser, fingerprint: fingerprint, source: request.Source,
 	})
 	tracked.Interrupt()
 	return err
@@ -139,11 +142,12 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 
 // revokeUnauthorizedServices closes every realm-channel connection whose
 // account no longer resolves to the principal it was admitted under, or
-// whose class may no longer use the service: no exception for a catch-up in
-// progress, the caller reconnects (12 §12.2).
+// whose class may no longer use the service, or whose epoch key was
+// replaced: no exception for a catch-up in progress, the caller reconnects
+// (12 §12.2).
 func (p *Plane) revokeUnauthorizedServices(routes *routeTable) {
 	p.revokeServices(func(admission principalAdmission, service string) bool {
-		return !routes.principalAllows(admission.inboundTag, admission.handle, admission.principal, service)
+		return !routes.principalAllows(admission.inboundTag, admission.handle, admission.principal, admission.fingerprint, service)
 	})
 }
 
