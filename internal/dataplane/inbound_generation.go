@@ -13,7 +13,7 @@ func (p *Plane) NodeInboundGeneration(ctx context.Context, tag string) (string, 
 	p.applyMu.RLock()
 	defer p.applyMu.RUnlock()
 	routes := p.routes.Load()
-	if routes == nil || routes.kinds[tag] != xrayconfig.RouteCarrier || p.xray == nil {
+	if routes == nil || routes.kinds[tag] != xrayconfig.RouteNode || p.xray == nil {
 		return "", errors.New("dataplane: active node inbound required")
 	}
 	return p.xray.InboundGeneration(ctx, tag)

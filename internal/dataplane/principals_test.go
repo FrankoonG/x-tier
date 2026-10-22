@@ -84,7 +84,7 @@ func nodeRoutes(t *testing.T, principals map[string]realm.Principal) *routeTable
 	routes, err := routesFrom(xrayconfig.Compiled{
 		VPNConfig: &configstore.Config{Revision: 1},
 		Routes: map[string]xrayconfig.InboundRoute{
-			xrayconfig.NodeVLESSTag: {Kind: xrayconfig.RouteCarrier, InboundTag: xrayconfig.NodeVLESSTag},
+			xrayconfig.NodeVLESSTag: {Kind: xrayconfig.RouteNode, InboundTag: xrayconfig.NodeVLESSTag},
 			"user-in":               {Kind: xrayconfig.RouteUser, InboundTag: "user-in", PeerTag: "peer"},
 		},
 	}, 1)
@@ -140,7 +140,7 @@ func TestPrincipalTableIsValidatedBeforePublication(t *testing.T) {
 			_, err := routesFrom(xrayconfig.Compiled{
 				VPNConfig: &configstore.Config{Revision: 1},
 				Routes: map[string]xrayconfig.InboundRoute{
-					xrayconfig.NodeVLESSTag: {Kind: xrayconfig.RouteCarrier},
+					xrayconfig.NodeVLESSTag: {Kind: xrayconfig.RouteNode},
 					"user-in":               {Kind: xrayconfig.RouteUser},
 				},
 			}, 1)

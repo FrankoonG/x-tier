@@ -111,7 +111,7 @@ func TestNativeAdmittedReceiptCannotReviveAcrossRouteABA(t *testing.T) {
 		t.Fatal(err)
 	}
 	plane.applyMu.Lock()
-	plane.storeRoutesLocked(nativeTestRouteTable("native", xrayconfig.RouteCarrier))
+	plane.storeRoutesLocked(nativeTestRouteTable("native", xrayconfig.RouteNode))
 	plane.storeRoutesLocked(nativeTestRouteTable("native", xrayconfig.RouteNativeDirect))
 	plane.applyMu.Unlock()
 	if err := plane.authorizeNativeDirect(old); err == nil {

@@ -112,7 +112,7 @@ func TestNativeDirectAuthorityAcceptsOnlyCurrentlyAppliedNativeTag(t *testing.T)
 		return session.ContextWithInbound(context.Background(), &session.Inbound{Tag: tag})
 	}
 	routes := &routeTable{kinds: map[string]xrayconfig.RouteKind{
-		"native": xrayconfig.RouteNativeDirect, "carrier": xrayconfig.RouteCarrier,
+		"native": xrayconfig.RouteNativeDirect, "carrier": xrayconfig.RouteNode,
 		"grant-user": xrayconfig.RouteUser, "native-peer": xrayconfig.RouteNativePeer,
 	}}
 	routes.nativeInbounds = map[string]*core.InboundHandlerConfig{"native": {Tag: "native"}}
@@ -138,7 +138,7 @@ func TestNativeDirectAuthorityAcceptsOnlyCurrentlyAppliedNativeTag(t *testing.T)
 	}
 	// The callback reads the applied view on every call; a retained tag is not
 	// enough once the route was removed or changed to a peer/carrier route.
-	plane.routes.Store(&routeTable{kinds: map[string]xrayconfig.RouteKind{"native": xrayconfig.RouteCarrier}})
+	plane.routes.Store(&routeTable{kinds: map[string]xrayconfig.RouteKind{"native": xrayconfig.RouteNode}})
 	if err := plane.authorizeNativeDirect(admitted); err == nil {
 		t.Fatal("retained native tag survived its applied route change")
 	}

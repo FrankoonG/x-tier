@@ -21,11 +21,13 @@ import (
 
 // compiledNodePrincipals returns the principal table compiled for the node
 // and both inbounds, keyed by xrayconfig.CarrierAccountKey(tag, handle).
-//
-// It is the seam to the inbound compiler (WP2.4), which adds
-// Compiled.NodePrincipals; this becomes `return compiled.NodePrincipals`.
-// Until then no node account exists and every node request is refused.
-var compiledNodePrincipals = func(*xrayconfig.Compiled) map[string]realm.Principal { return nil }
+// Tests replace it to apply a table without realm keys.
+var compiledNodePrincipals = func(compiled *xrayconfig.Compiled) map[string]realm.Principal {
+	if compiled == nil {
+		return nil
+	}
+	return compiled.NodePrincipals
+}
 
 // Admission limits (12 §9.4, 13 §6.2; default and changeable). Inbounds
 // cannot tell members of one realm apart, so one member can use its whole
@@ -86,13 +88,11 @@ func mustForwardEgressPolicy() egresspolicy.Policy {
 }
 
 // accountKeyParts splits a principal-table key into its inbound tag and
-// handle. Keys are xrayconfig.CarrierAccountKey(tag, handle); a key without
-// a separator is the legacy form of xrayconfig.NodeVLESSTag.
+// handle. Keys are xrayconfig.CarrierAccountKey(tag, handle), which has no
+// unscoped form; a key without a separator yields an empty handle.
 func accountKeyParts(key string) (tag, handle string) {
-	if tag, handle, found := strings.Cut(key, "\x00"); found {
-		return tag, handle
-	}
-	return xrayconfig.NodeVLESSTag, key
+	tag, handle, _ = strings.Cut(key, "\x00")
+	return tag, handle
 }
 
 // validatePrincipalTable refuses a table the data plane must not act on:
@@ -102,7 +102,7 @@ func accountKeyParts(key string) (tag, handle string) {
 func validatePrincipalTable(principals map[string]realm.Principal, kinds map[string]xrayconfig.RouteKind) error {
 	for key, principal := range principals {
 		tag, handle := accountKeyParts(key)
-		if handle == "" || xrayconfig.CarrierAccountKey(tag, handle) != key || kinds[tag] != xrayconfig.RouteCarrier {
+		if handle == "" || xrayconfig.CarrierAccountKey(tag, handle) != key || kinds[tag] != xrayconfig.RouteNode {
 			return publicerr.Errorf("dataplane.principal_table_invalid", "a node principal is bound to an unknown account")
 		}
 		if err := principal.Validate(); err != nil {

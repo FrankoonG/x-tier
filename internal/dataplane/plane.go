@@ -1607,7 +1607,7 @@ func routesFrom(compiled xrayconfig.Compiled, authorizationRevision int64) (*rou
 	for tag, route := range compiled.Routes {
 		// A both inbound carries managed user accounts next to the node
 		// accounts; its user principals take the managed user path.
-		if route.Kind == xrayconfig.RouteManagedUser || (route.Kind == xrayconfig.RouteCarrier && route.ManagedUsers) {
+		if route.Kind == xrayconfig.RouteManagedUser || (route.Kind == xrayconfig.RouteNode && route.ManagedUsers) {
 			routes.managed[tag] = managedUserInbound{ID: compiled.InboundIDs[tag], Required: route.ManagedUsers, Principals: maps.Clone(compiled.ManagedPrincipals[tag]), DefaultRoute: route.RouteIntentID, DefaultPeer: route.PeerTag, UserPolicies: compiled.Users}
 		}
 		if binding, ok := compiled.RouteIntents[route.RouteIntentID]; ok {

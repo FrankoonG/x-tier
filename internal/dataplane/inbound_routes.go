@@ -160,7 +160,7 @@ func (p *Plane) resolveInboundRoute(tag string) (xraybridge.RouteKind, bool) {
 		return 0, false
 	}
 	switch routes.kinds[tag] {
-	case xrayconfig.RouteCarrier:
+	case xrayconfig.RouteNode:
 		return xraybridge.RouteNode, true
 	case xrayconfig.RouteUser:
 		return xraybridge.RouteUserEgress, true
@@ -273,16 +273,16 @@ func retainNativeInstanceModes(previous, next *xrayconfig.Compiled, configs []*c
 }
 
 // isNodeRoute reports whether tag is a node or both inbound. The compiler's
-// kind for it is xrayconfig.RouteCarrier; the bridge dispatches it as
+// kind for it is xrayconfig.RouteNode; the bridge dispatches it as
 // xraybridge.RouteNode.
 func isNodeRoute(routes *routeTable, tag string) bool {
-	return routes != nil && routes.kinds[tag] == xrayconfig.RouteCarrier
+	return routes != nil && routes.kinds[tag] == xrayconfig.RouteNode
 }
 
 // managedUserRoute reports whether a route serves managed user accounts:
 // a user inbound with managed users, or a both inbound.
 func managedUserRoute(route xrayconfig.InboundRoute) bool {
-	return route.Kind == xrayconfig.RouteManagedUser || (route.Kind == xrayconfig.RouteCarrier && route.ManagedUsers)
+	return route.Kind == xrayconfig.RouteManagedUser || (route.Kind == xrayconfig.RouteNode && route.ManagedUsers)
 }
 
 // hasPrincipalForTag reports whether any node account is applied on tag.
