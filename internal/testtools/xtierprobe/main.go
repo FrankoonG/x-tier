@@ -11,7 +11,8 @@
 // (15 §1 rule 4). It reads real key material: credentials stay in their
 // redacting carriers until an outbound is built in memory, the output names
 // credentials only by realm and epoch, and the state copy is opened
-// read-only.
+// read-only where it can be (a restored state writes its first open to the
+// copy, never to the node's own state).
 //
 // Usage:
 //
@@ -134,6 +135,7 @@ func run(args []string, out io.Writer) int {
 
 func fail(out io.Writer, code, message string) int {
 	_ = json.NewEncoder(out).Encode(failure{Code: code, Message: message})
+	fmt.Fprintln(os.Stderr, code+": "+message)
 	return 1
 }
 
@@ -195,6 +197,11 @@ func openState(config string) (*probeState, error) {
 		return nil, errors.New("the recipient key could not be derived")
 	}
 	realms, err := realmstate.Open(realmstate.Config{State: readOnly{store: store}, Identity: node, Recipient: recipient})
+	if errors.Is(err, errReadOnly) {
+		// Opening wants to write (a restored state records it was restored):
+		// let it write the copy, never the node's own state.
+		realms, err = realmstate.Open(realmstate.Config{State: store, Identity: node, Recipient: recipient})
+	}
 	if err != nil {
 		_ = store.Close()
 		return nil, errors.New("the realm state could not be read")
