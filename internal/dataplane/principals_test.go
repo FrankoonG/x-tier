@@ -87,7 +87,7 @@ func nodeRoutes(t *testing.T, principals map[string]realm.Principal) *routeTable
 			xrayconfig.NodeVLESSTag: {Kind: xrayconfig.RouteNode, InboundTag: xrayconfig.NodeVLESSTag},
 			"user-in":               {Kind: xrayconfig.RouteUser, InboundTag: "user-in", PeerTag: "peer"},
 		},
-	}, 1)
+	}, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestPrincipalTableIsValidatedBeforePublication(t *testing.T) {
 					xrayconfig.NodeVLESSTag: {Kind: xrayconfig.RouteNode},
 					"user-in":               {Kind: xrayconfig.RouteUser},
 				},
-			}, 1)
+			}, 1, nil)
 			if err == nil {
 				t.Fatal("invalid principal table was accepted")
 			}

@@ -205,13 +205,25 @@ func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.
 
 // recognisedDescendants returns, sorted, the realms of own's tree snapshot
 // that own recognises (realm.Evaluate is full_control, not same-realm),
-// other than this node's own realms. It is the single tier rule (10 §4.2);
-// nothing here re-implements it. A missing, duplicated or invalid snapshot
-// yields none.
+// other than this node's own realms and other than any realm another tree's
+// snapshot lists too. It is the single tier rule (10 §4.2); nothing here
+// re-implements it. A missing, duplicated or invalid snapshot yields none.
+//
+// Each tree has its own accounts and nothing bridges two trees (10 §3.6).
+// The keyring is one per node and keyed by realm, not by tree, so a realm
+// that two of this node's trees both claim would be served in both: its
+// members would hold forward grants into a tree that never adopted them.
+// A realm has one parent, so honest views only disagree for the moment a
+// release and a new adoption take to reach this node; until they agree the
+// realm gets no grant account in either tree.
 func recognisedDescendants(realms *NodeRealms, own realm.RealmID, mine []realm.RealmID) []realm.RealmID {
 	var snapshot *realm.TreeSnapshot
+	elsewhere := map[realm.RealmID]bool{}
 	for index := range realms.Trees {
 		if realms.Trees[index].Tree != realm.TreeOf(own) {
+			for _, entry := range realms.Trees[index].Realms {
+				elsewhere[entry.ID] = true
+			}
 			continue
 		}
 		if snapshot != nil {
@@ -228,9 +240,10 @@ func recognisedDescendants(realms *NodeRealms, own realm.RealmID, mine []realm.R
 	}
 	var out []realm.RealmID
 	for _, entry := range snapshot.Realms {
-		// A node is in one realm per tree (10 §3.3); a snapshot that lists
-		// another realm of this node as a descendant is not believed.
-		if slices.Contains(mine, entry.ID) {
+		// A node is in one realm per tree (10 §3.3): a snapshot listing
+		// another realm of this node as a descendant does not get that realm
+		// served, and a realm another tree claims is not served either.
+		if slices.Contains(mine, entry.ID) || elsewhere[entry.ID] {
 			continue
 		}
 		decision := evaluator.Evaluate(own, entry.ID)

@@ -27,6 +27,14 @@ func (r *realmInputs) generationDiffers(candidate *realmInputs) bool {
 	return r == nil || r.generation != candidate.generation
 }
 
+// routeRealms returns the directory views of r, nil for a nil r.
+func (r *realmInputs) routeRealms() *xrayconfig.RouteRealms {
+	if r == nil {
+		return nil
+	}
+	return r.routes
+}
+
 // compileOptions are the compile inputs for r; a nil r compiles without any
 // realm, so node inbounds wait for one and routes wait for a realm. The
 // node accounts take their trees from the route views of the same

@@ -106,6 +106,9 @@ type routeTable struct {
 	authorizationRevision int64
 	authorizationDigest   [32]byte
 	forwardSources        int
+	// fence keeps the flows each principal carries out of the hosts of
+	// this node's other trees (tree_fence.go). It goes with nodePrincipals.
+	fence *treeFence
 }
 
 type Status struct {
@@ -225,7 +228,7 @@ func StartWithCertificates(ctx context.Context, cfg configstore.Config, certific
 	if err != nil {
 		return nil, fmt.Errorf("dataplane: digest initial configuration: %w", err)
 	}
-	initialRoutes, err := routesFrom(compiled, cfg.Revision)
+	initialRoutes, err := routesFrom(compiled, cfg.Revision, nil)
 	if err != nil {
 		return nil, fmt.Errorf("dataplane: initial principal table: %w", err)
 	}
@@ -654,7 +657,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, candidat
 		if err != nil {
 			return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compile: %w", err))
 		}
-		candidateRoutes, err := routesFrom(compiled, cfg.Revision)
+		candidateRoutes, err := routesFrom(compiled, cfg.Revision, realms.routeRealms())
 		if err != nil {
 			return p.setFailed(cfg.Revision, err)
 		}
@@ -692,7 +695,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, candidat
 		return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compare Xray inbounds: %w", err))
 	}
 	if inboundsUnchanged && sameNativeInstanceModes(previous, &compiled) && !wasFailStopped {
-		if err := p.publishOutboundAndRoutes(ctx, &compiled, cfg.Revision); err != nil {
+		if err := p.publishOutboundAndRoutes(ctx, &compiled, realms, cfg.Revision); err != nil {
 			if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) || errors.Is(err, ErrNativeRevocationIncomplete) || errors.Is(err, ErrRouteRevocationIncomplete) {
 				return p.failStopRevocationApply(cfg.Revision, err)
 			}
@@ -711,7 +714,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, candidat
 	if err := p.replaceVPNInbounds(ctx, retained, previous); err != nil {
 		return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: quiesce Xray inbounds: %w", err))
 	}
-	if err := p.publishOutboundAndRoutes(ctx, &compiled, cfg.Revision); err != nil {
+	if err := p.publishOutboundAndRoutes(ctx, &compiled, realms, cfg.Revision); err != nil {
 		if errors.Is(err, ErrRendrAuthorizationUpdateFailStopped) || errors.Is(err, ErrNativeRevocationIncomplete) || errors.Is(err, ErrRouteRevocationIncomplete) {
 			return p.failStopRevocationApply(cfg.Revision, err)
 		}
@@ -757,7 +760,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, candidat
 			}
 			return p.setFailed(cfg.Revision, errors.Join(inboundErr, routeStopErr, failStopErr))
 		}
-		rollbackErr := p.publishOutboundAndRoutes(recoveryCtx, previous, previousAuthorizationRevision)
+		rollbackErr := p.publishOutboundAndRoutes(recoveryCtx, previous, p.realms, previousAuthorizationRevision)
 		if rollbackErr != nil {
 			routeStopErr := p.failStopRoutes(recoveryCtx)
 			failStopErr := p.xray.ReplaceInbounds(recoveryCtx, nil)
@@ -1215,6 +1218,10 @@ func (p *Plane) dialEgress(ctx context.Context, request rendradapter.EgressReque
 		p.egressDenials.Add(1)
 		return nil, errors.New("dataplane: egress flow claim is not authorized")
 	}
+	if p.fencedHost(request.Claim.Origin, request.Destination.Host) {
+		p.egressDenials.Add(1)
+		return nil, errEgressOtherTree
+	}
 	candidates, err := egresspolicy.Resolve(
 		ctx,
 		p.egressLookup,
@@ -1228,9 +1235,13 @@ func (p *Plane) dialEgress(ctx context.Context, request rendradapter.EgressReque
 		}
 		return nil, err
 	}
+	if p.fencedCandidates(request.Claim.Origin, candidates) {
+		p.egressDenials.Add(1)
+		return nil, errEgressOtherTree
+	}
 	var dialErr error
 	for _, candidate := range candidates {
-		if !p.egressClaimAuthorized(request.Claim.Origin) {
+		if !p.egressTargetAuthorized(request.Claim.Origin, candidate) {
 			p.egressDenials.Add(1)
 			return nil, errors.New("dataplane: egress flow claim was revoked")
 		}
@@ -1250,7 +1261,7 @@ func (p *Plane) dialEgress(ctx context.Context, request rendradapter.EgressReque
 			}
 			continue
 		}
-		if !p.egressClaimAuthorized(request.Claim.Origin) {
+		if !p.egressTargetAuthorized(request.Claim.Origin, candidate) {
 			_ = conn.Close()
 			p.egressDenials.Add(1)
 			return nil, errors.New("dataplane: egress flow claim was revoked")
@@ -1288,9 +1299,13 @@ func (p *Plane) egressClaimAuthorized(claim rendradapter.OriginClaim) bool {
 // sessions they admitted are reset with their egress closed (11 §10.7,
 // 12 §12.2). Other sessions, client sessions included, are untouched. If
 // that barrier does not complete in time the plane fail-stops.
+//
+// realms is the realm input compiled was built with; its directory views
+// fence the egress of carried flows by tree.
 func (p *Plane) publishOutboundAndRoutes(
 	ctx context.Context,
 	compiled *xrayconfig.Compiled,
+	realms *realmInputs,
 	authorizationRevision int64,
 ) (result error) {
 	// Publication cancels obsolete native route lifetimes under applyMu; join
@@ -1302,7 +1317,7 @@ func (p *Plane) publishOutboundAndRoutes(
 	if authorizationRevision < 0 {
 		return errors.New("dataplane: invalid authorization revision")
 	}
-	routes, err := routesFrom(*compiled, authorizationRevision)
+	routes, err := routesFrom(*compiled, authorizationRevision, realms.routeRealms())
 	if err != nil {
 		return err
 	}
@@ -1604,8 +1619,9 @@ func (p *Plane) setState(state string) {
 
 // routesFrom builds the route table for compiled. The principal table is
 // validated here: a table the data plane must not act on fails the
-// publication instead of being applied in part.
-func routesFrom(compiled xrayconfig.Compiled, authorizationRevision int64) (*routeTable, error) {
+// publication instead of being applied in part. realms are the directory
+// views compiled was built with; they fence carried flows by tree.
+func routesFrom(compiled xrayconfig.Compiled, authorizationRevision int64, realms *xrayconfig.RouteRealms) (*routeTable, error) {
 	principals := compiledNodePrincipals(&compiled)
 	routes := &routeTable{
 		userPolicies:          compiled.Users,
@@ -1656,6 +1672,7 @@ func routesFrom(compiled xrayconfig.Compiled, authorizationRevision int64) (*rou
 		return nil, err
 	}
 	routes.authorizationDigest, routes.forwardSources = principalTableSummary(routes.nodePrincipals, routes.nodeFingerprints)
+	routes.fence = newTreeFence(realms, servedTrees(routes.nodePrincipals))
 	// The configuration content digest that pins a VPN device to the policy
 	// generation it was attached under.
 	routes.sourceDigest = compiled.SourceDigest
