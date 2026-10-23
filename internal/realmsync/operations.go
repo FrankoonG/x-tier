@@ -346,6 +346,12 @@ func (s *Service) Rotate(id realm.RealmID) (realmstate.RealmInfo, error) {
 
 // rotated finishes a rotation this node wrote: the directory follows it,
 // the inbounds are rebuilt and the record goes to every reachable holder.
+//
+// The record goes out only once this node's own listeners take the new
+// epoch's accounts (bounded by installWait): a member that applies it
+// announces its card at once with the new account, and a listener still on
+// the old epoch would refuse that, leaving this node's routes towards the
+// member down until the next periodic exchange.
 func (s *Service) rotated(id realm.RealmID, before realm.Epoch, record realmstate.RotationRecord) {
 	// The peers are read before the directory follows the rotation, which
 	// drops the records of the nodes it removed: a removed node is told at
@@ -353,9 +359,17 @@ func (s *Service) rotated(id realm.RealmID, before realm.Epoch, record realmstat
 	// the kicked node shows "kicked by A").
 	peers := s.rotationPeers(id)
 	s.markRotated(id)
-	s.followRotation(id, before)
+	republished := s.followRotation(id, before)
+	generation := s.store.KeyGeneration()
 	s.keysChanged()
-	s.goWork(func(ctx context.Context) { s.pushRotationTo(ctx, record, peers) })
+	tree := realm.TreeOf(id)
+	s.goWork(func(ctx context.Context) {
+		s.awaitInstalled(ctx, generation)
+		s.pushRotationTo(ctx, record, peers)
+		if republished {
+			s.announce(ctx, tree)
+		}
+	})
 }
 
 // applyRotation applies a rotation record received from a peer.

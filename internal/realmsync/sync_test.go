@@ -314,18 +314,143 @@ func TestRouteGenerationFollowsRouteInputsOnly(t *testing.T) {
 	if got := a.svc.RouteGeneration(); got != before {
 		t.Fatalf("heartbeats moved the route generation from %d to %d", before, got)
 	}
+	moves := a.routeMoves()
 	if _, err := b.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
 		t.Fatal(err)
 	}
 	b.wait()
-	rotated := a.svc.RouteGeneration()
-	if rotated == before {
+	a.wait()
+	b.wait()
+	if a.svc.RouteGeneration() == before {
 		t.Fatal("the rotation did not move the route generation")
 	}
-	n.syncAll(a, b)
-	if got := a.svc.RouteGeneration(); got == rotated {
-		t.Fatal("b's republished card did not move the route generation")
+	// The rotation moved it, and b's card republished at the new epoch,
+	// announced right after, moved it again.
+	if got := a.routeMoves() - moves; got < 2 {
+		t.Fatalf("the route generation moved %d times over the rotation and b's republished card", got)
 	}
+	if behind(t, a, id, b) {
+		t.Fatal("a still sees b behind after the rotation")
+	}
+}
+
+// behind reports whether node sees other behind in realm id, or without an
+// inbound to dial.
+func behind(t *testing.T, node *testNode, id realm.RealmID, other *testNode) bool {
+	t.Helper()
+	view, err := node.svc.View(realm.TreeOf(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, _ := view.Realm(id)
+	for _, m := range listed.Members {
+		if m.Node == other.id() {
+			return m.Behind || len(m.Inbounds) == 0
+		}
+	}
+	return true
+}
+
+// eventually polls cond for up to five seconds of real time; background
+// retries run on real timers.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// The kicker pushes the rotation only once its own listener takes the new
+// epoch's accounts (12 §12.2): b, applying it, announces its card at once
+// with the new account, and a listener still on the old epoch would refuse
+// that and leave a's route towards b down until a periodic exchange
+// (fault/kick-mid-session).
+func TestKickerInstallsItsAccountsBeforeItPushes(t *testing.T) {
+	_, id, a, b, c := threeMembers(t)
+	a.gate()
+	a.svc.installWait = time.Minute
+	if _, err := a.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
+		t.Fatal(err)
+	}
+	// The push waits for a's listener: nobody has heard of the rotation.
+	eventually(t, "a's push waits for its listener", func() bool { return a.waits() > 0 })
+	if got := b.info(t, id); got.Epoch != realm.FirstEpoch {
+		t.Fatalf("b moved before a's listener took the new epoch: %+v", got)
+	}
+	if got := c.info(t, id); got.Status != realmstate.StatusCurrent {
+		t.Fatalf("c learned of the kick before a's listener took the new epoch: %+v", got)
+	}
+	a.install()
+	a.wait()
+	b.wait()
+	a.wait()
+	if got := b.info(t, id); got.Epoch != 2 || got.Status != realmstate.StatusCurrent {
+		t.Fatalf("b after the push: %+v", got)
+	}
+	if got := c.info(t, id); got.Status != realmstate.StatusKicked {
+		t.Fatalf("c after the push: %+v", got)
+	}
+	if behind(t, a, id, b) {
+		t.Fatal("b's card at the new epoch did not reach a with the push")
+	}
+	if got := a.refusals(); got != 0 {
+		t.Fatalf("a's listener refused %d accounts over the kick", got)
+	}
+}
+
+// The wait for the kicker's own listener is bounded: the kicked node gets
+// no grace (11 §10.6-10.7), so the rotation goes out even while the
+// kicker's data plane has not applied it.
+func TestKickerPushesWhenItsListenerLags(t *testing.T) {
+	_, id, a, b, c := threeMembers(t)
+	a.gate()
+	a.svc.installWait = 10 * time.Millisecond
+	if _, err := a.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "b and c heard of the kick", func() bool {
+		bi, _ := b.store.Realm(id)
+		ci, _ := c.store.Realm(id)
+		return bi.Epoch == 2 && ci.Status == realmstate.StatusKicked
+	})
+	a.install()
+	a.wait()
+	b.wait()
+}
+
+// A member whose first sync at a new epoch is refused (the other side's
+// listener does not run that epoch's accounts yet) announces its card again
+// after a short wait instead of at the next periodic exchange.
+func TestMemberRetriesItsAnnouncementPromptly(t *testing.T) {
+	_, id, a, b, c := threeMembers(t)
+	b.svc.announceRetry = 10 * time.Millisecond
+	// No debounced push left over from setting up may carry b's card.
+	for _, node := range []*testNode{a, b, c} {
+		node.dropPendingPushes()
+	}
+	// a rotates but neither pushes nor announces (as if its own push came
+	// late); its listener still runs epoch 1.
+	a.gate()
+	record, err := a.store.Kick(id, []identity.NodeID{c.id()}, realmstate.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.svc.followRotation(id, realm.FirstEpoch)
+	if _, err := b.svc.applyRotation(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a refused b's account of the new epoch", func() bool { return a.refusals() > 0 })
+	if !behind(t, a, id, b) {
+		t.Fatal("b's card reached a through a listener that refuses it")
+	}
+	a.install()
+	eventually(t, "b's card at the new epoch reached a", func() bool { return !behind(t, a, id, b) })
+	b.wait()
+	a.wait()
 }
 
 // PublishedInbounds reads a state's directories without opening a service

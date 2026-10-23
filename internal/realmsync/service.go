@@ -93,6 +93,20 @@ const (
 	tickInterval = 15 * time.Second
 	// rotationFanout bounds concurrent dials of an immediate rotation push.
 	rotationFanout = 8
+	// installWait bounds how long this node holds back the announcement
+	// of an epoch it just adopted (the rotation it wrote, its card
+	// republished at the epoch) until its own listeners take that epoch's
+	// accounts (Config.AwaitKeys). The node it removed gets no grace
+	// (11 §10.6-10.7), so past the bound the announcement goes out anyway;
+	// a listener still behind then refuses only the first attempts, which
+	// announceRetry repeats.
+	installWait = 300 * time.Millisecond
+	// announceRetry is the first wait before a node that adopted a new
+	// epoch announces its card again to members that refused the new
+	// account or could not be reached. It doubles for announceAttempts
+	// attempts in all; after them the periodic exchange takes over.
+	announceRetry    = 200 * time.Millisecond
+	announceAttempts = 6
 )
 
 // Config opens a Service.
@@ -112,6 +126,16 @@ type Config struct {
 	// new realm, epoch or key, or a dropped realm). The caller recompiles
 	// node accounts and routes (12 §12.2). It must not block.
 	OnKeysChanged func()
+	// AwaitKeys, when set, blocks until the data plane runs the node
+	// accounts of key generation generation (KeyGeneration) or a later
+	// one, or ctx ends. A node announces an epoch it adopted only once its
+	// own listeners accept that epoch's accounts, so a member answering at
+	// once with them is not refused (12 §12.2). Nil takes a committed
+	// keyring as applied at once.
+	AwaitKeys func(ctx context.Context, generation uint64) error
+	// OnRoutesChanged is called after the route generation moved
+	// (RouteGeneration). It must not block.
+	OnRoutesChanged func()
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -126,7 +150,14 @@ type Service struct {
 	recipient realmkey.RecipientPublicKey
 	dialer    Dialer
 	onKeys    func()
+	awaitKeys func(context.Context, uint64) error
+	onRoutes  func()
 	now       func() time.Time
+
+	// installWait and announceRetry are the package defaults; tests may
+	// shorten or lengthen them before the service is used.
+	installWait   time.Duration
+	announceRetry time.Duration
 
 	// mu guards the directories and the local description. Network calls
 	// never run under it.
@@ -176,7 +207,8 @@ func Open(config Config) (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		store: config.Store, node: config.Identity, signer: signer, recipient: config.Recipient,
-		dialer: config.Dialer, onKeys: config.OnKeysChanged, now: now, dirs: dirs,
+		dialer: config.Dialer, onKeys: config.OnKeysChanged, awaitKeys: config.AwaitKeys, onRoutes: config.OnRoutesChanged,
+		now: now, installWait: installWait, announceRetry: announceRetry, dirs: dirs,
 		summaries: map[streamKey]time.Time{}, streams: map[streamKey]int{}, pushPending: map[realm.TreeID]bool{},
 		ctx: ctx, cancel: cancel,
 	}
@@ -278,6 +310,17 @@ func (s *Service) keysChanged() {
 	if s.onKeys != nil {
 		s.onKeys()
 	}
+}
+
+// awaitInstalled waits, at most installWait, until the data plane runs the
+// node accounts of key generation generation (Config.AwaitKeys).
+func (s *Service) awaitInstalled(ctx context.Context, generation uint64) {
+	if s.awaitKeys == nil {
+		return
+	}
+	wait, cancel := context.WithTimeout(ctx, s.installWait)
+	defer cancel()
+	_ = s.awaitKeys(wait, generation)
 }
 
 // saveLocked commits the directories. The caller holds mu.
@@ -418,10 +461,14 @@ func (s *Service) refreshRoutes() {
 	}
 	digest := sha256.Sum256(encoded)
 	s.routeMu.Lock()
-	defer s.routeMu.Unlock()
-	if digest != s.routeDigest {
+	moved := digest != s.routeDigest
+	if moved {
 		s.routeDigest = digest
 		s.routeGen++
+	}
+	s.routeMu.Unlock()
+	if moved && s.onRoutes != nil {
+		s.onRoutes()
 	}
 }
 
