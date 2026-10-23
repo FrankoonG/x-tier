@@ -32,7 +32,7 @@ func TestRoutesApplyTheCompiledNodePrincipals(t *testing.T) {
 	if classes[realm.ClassRealm] != 1 || classes[realm.ClassStale] != 1 {
 		t.Fatalf("compiled principal classes = %v, want one realm and one stale account", classes)
 	}
-	routes, err := routesFrom(compiled, 1)
+	routes, err := routesFrom(compiled, 1, nil)
 	if err != nil {
 		t.Fatalf("the plane refused the compiled principal table: %v", err)
 	}

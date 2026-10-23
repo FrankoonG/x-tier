@@ -93,13 +93,21 @@ func (p *Plane) dialPacketEgress(ctx context.Context, request rendradapter.Egres
 		p.egressDenials.Add(1)
 		return nil, errors.New("dataplane: UDP egress is not authorized")
 	}
+	if p.fencedHost(request.Claim.Origin, request.Destination.Host) {
+		p.egressDenials.Add(1)
+		return nil, errEgressOtherTree
+	}
 	candidates, err := egresspolicy.Resolve(ctx, p.egressLookup, policy, request.Destination.Host, request.Destination.Port)
 	if err != nil {
 		p.egressDenials.Add(1)
 		return nil, err
 	}
-	authorized := func() bool { return p.egressClaimAuthorized(request.Claim.Origin) }
+	if p.fencedCandidates(request.Claim.Origin, candidates) {
+		p.egressDenials.Add(1)
+		return nil, errEgressOtherTree
+	}
 	for _, candidate := range candidates {
+		authorized := func() bool { return p.egressTargetAuthorized(request.Claim.Origin, candidate) }
 		if !authorized() {
 			return nil, ErrEgressAuthorizationInvalid
 		}
