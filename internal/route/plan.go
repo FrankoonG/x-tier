@@ -85,6 +85,11 @@ type PathPlan struct {
 	// FateGroup names the paths that share an intermediate node (13 §9.4);
 	// empty for a path this node reaches directly.
 	FateGroup string `json:"fate_group,omitempty"`
+	// Segments say, segment by segment, whether this node dials directly,
+	// a transit node maps a port, the next hop is nested or the rendr
+	// terminal hands off (13 §12.3). They are derived from Hops and Exit
+	// for route explain (DescribeSegments) and never decide anything.
+	Segments []Segment `json:"segments,omitempty"`
 }
 
 // Transit reports a path whose intermediate hops need port mapping or
