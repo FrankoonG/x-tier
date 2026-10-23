@@ -380,6 +380,10 @@ func AuthenticatedRequestContext(ctx context.Context, addr, tokenPath, method, p
 }
 
 func AuthenticatedRequestTokenContext(ctx context.Context, addr, token, method, path string, body []byte) (int, []byte, error) {
+	return authenticatedRequest(ctx, addr, token, method, path, "", body)
+}
+
+func authenticatedRequest(ctx context.Context, addr, token, method, path, target string, body []byte) (int, []byte, error) {
 	endpoint, err := authenticatedRequestEndpoint(ctx, addr, path, body)
 	if err != nil {
 		return 0, nil, err
@@ -400,6 +404,9 @@ func AuthenticatedRequestTokenContext(ctx context.Context, addr, token, method, 
 	}
 	if len(requestBody) > 0 {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	if target != "" {
+		request.Header.Set(TargetNodeHeader, target)
 	}
 	if err := AuthenticateRequest(request, token, challenge, requestBody); err != nil {
 		return 0, nil, err

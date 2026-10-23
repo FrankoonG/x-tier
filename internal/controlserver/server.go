@@ -88,6 +88,7 @@ type Server struct {
 	restoreConfig       func(int64, bool) (configstore.UpdateResult, error)
 	createIdentity      domainIdentityCreator
 	createStoreIdentity domainStoreIdentityCreator
+	remoteAudit         remoteAudit
 }
 
 type cachedResponse struct {
@@ -1094,7 +1095,13 @@ func (s *Server) authenticated(maxBody int64, next http.HandlerFunc) http.Handle
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		recorder := newBufferedResponse(controlapi.MaxResponseBytes)
-		next(recorder, r)
+		if len(r.Header.Values(controlapi.TargetNodeHeader)) != 0 && !controlapi.IsDomainPath(r.URL.Path) {
+			// Only domain routes may be addressed to another node; the
+			// command, status and health endpoints answer for this one.
+			http.Error(recorder, "control.remote_forbidden", http.StatusForbidden)
+		} else {
+			next(recorder, r)
+		}
 		status, responseBody := recorder.result()
 		for key, values := range recorder.Header() {
 			for _, value := range values {
