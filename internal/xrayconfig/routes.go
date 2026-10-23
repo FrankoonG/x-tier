@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
@@ -84,6 +85,11 @@ type RouteLane struct {
 	DescriptorDigest string                `json:"descriptor_digest"`
 	EntryNodeID      string                `json:"entry_node_id"`
 	Path             configstore.RoutePath `json:"path"`
+	// FateGroup names the lanes that share an intermediate node (13 §9.4).
+	FateGroup string `json:"fate_group,omitempty"`
+	// Observer hears the lane's carriers open, close and fail (13 §4.4);
+	// nil without a transit planner.
+	Observer route.LaneObserver `json:"-"`
 }
 
 func directRouteTag(id string) string {
@@ -120,12 +126,22 @@ func planIntent(intent configstore.RouteIntent) route.Intent {
 
 // compileRouteIntentWith binds one enabled route intent against realm
 // state (13 §7). Each path is planned over the realm directories; a ready
-// route gets one outbound per path that reaches the path's terminal: its
-// only hop dialled directly, or every hop nested inside the one before it
-// (13 §6.1), each with the credential derived for that hop. Until hand-off
-// (M5) exists, a handed-off path leaves the whole route unavailable rather
-// than quietly dropping that path. Errors are returned only for an invalid
-// configuration; realm-side failures become the binding's state.
+// route gets one outbound chain per path that reaches the path's terminal:
+// its only hop dialled directly, or every hop nested inside the one before
+// it (13 §6.1), each with the credential derived for that hop. The transit
+// planner (realms.Transit) then decides how automatic paths reach their
+// terminal and whether a hand-written path's first relay maps a port
+// (13 §4, §7.2); the binding shows the realised paths and their fate
+// groups (13 §9.4).
+//
+// The route's security digest binds the paths as planned before the
+// planner's choices: a new realisation publishes new outbounds for new
+// sessions only, and sessions already open keep the lanes they pinned
+// (13 §4.1). A change of tier, credential or pinned server still retires
+// them. Until hand-off (M5) exists, a handed-off path leaves the whole
+// route unavailable rather than quietly dropping that path. Errors are
+// returned only for an invalid configuration; realm-side failures become
+// the binding's state.
 func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteRealms) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
 	intent, err := configstore.ResolveRouteIntent(cfg, id)
 	if err != nil {
@@ -143,7 +159,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 	refuse := func(state string, failure *RouteError, plan *route.Plan) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
 		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, plan, nil
 		outbound := &core.OutboundHandlerConfig{Tag: binding.OutboundTag, ProxySettings: serial.ToTypedMessage(&blackhole.Config{})}
-		if err := sealRouteBinding(&binding, intent, nil, nil); err != nil {
+		if err := sealRouteBinding(&binding, intent, plan, nil, nil); err != nil {
 			return nil, DirectRouteBinding{}, err
 		}
 		return []*core.OutboundHandlerConfig{outbound}, binding, nil
@@ -171,33 +187,103 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 			return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeHandoffUnavailable, PathID: path.ID, NodeID: string(path.RendrTerminal)}, &plan)
 		}
 	}
+	tags := make([]string, len(plan.Paths))
+	planned := make([]pathChain, len(plan.Paths))
+	for index := range plan.Paths {
+		tags[index] = binding.OutboundTag
+		if index > 0 {
+			tags[index] = routeLaneTag(intent.ID, plan.Paths[index].ID)
+		}
+		planned[index] = directory.buildChain(tags[index], &plan.Paths[index])
+	}
+	realised := clonePlan(plan)
+	observers := make([]route.LaneObserver, len(plan.Paths))
+	if realms.Transit != nil {
+		observers, err = route.Realise(topology, &realised, realms.Transit, directory.accept)
+		if err != nil {
+			var compile *route.CompileError
+			if !errors.As(err, &compile) {
+				return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeTopologyUnavailable}, &plan)
+			}
+			return refuse(RouteStateUnavailable, &RouteError{Code: compile.Code, PathID: compile.Path, NodeID: string(compile.Node)}, &plan)
+		}
+	}
+	security := clonePlan(plan)
+	chains := make([]pathChain, len(plan.Paths))
+	for index := range plan.Paths {
+		chains[index] = planned[index]
+		if reflect.DeepEqual(realised.Paths[index].Hops, plan.Paths[index].Hops) {
+			continue
+		}
+		chain := directory.buildChain(tags[index], &realised.Paths[index])
+		switch {
+		case chain.failure == nil:
+			chains[index] = chain
+			if planned[index].failure != nil {
+				// Only the realisation reaches the terminal (a hop that
+				// cannot be nested, mapped instead): it is what sessions
+				// authenticate against.
+				planned[index] = chain
+				security.Paths[index] = clonePath(realised.Paths[index])
+			}
+		default:
+			// The planner's choice does not build; keep the path as planned.
+			base := plan.Paths[index]
+			realised.Paths[index] = clonePath(base)
+			if base.Automatic && len(base.Hops) == 1 {
+				realms.Transit.Stale(base.Tree, base.Hops[0].Node)
+			}
+			observers[index] = realms.Transit.Observe(base.Tree, base)
+		}
+	}
+	route.AssignFateGroups(&realised)
 	outbounds := make([]*core.OutboundHandlerConfig, 0, len(plan.Paths))
 	credentials := make([]routeCredential, 0, len(plan.Paths))
 	locators := make([]realmdir.InboundLocator, 0, len(plan.Paths))
 	lanes := make([]RouteLane, 0, len(plan.Paths))
-	for index := range plan.Paths {
-		path := &plan.Paths[index]
-		tag := binding.OutboundTag
-		if index > 0 {
-			tag = routeLaneTag(intent.ID, path.ID)
+	for index, path := range realised.Paths {
+		if chains[index].failure != nil {
+			return refuse(RouteStateUnavailable, chains[index].failure, &realised)
 		}
-		// A path through intermediate hops is a chain of nested outbounds
-		// (13 §6.1); a direct path is its one hop.
-		chain, hopCredentials, hopLocators, failure := directory.chainOutbounds(tag, path)
-		if failure != nil {
-			return refuse(RouteStateUnavailable, failure, &plan)
-		}
-		outbounds = append(outbounds, chain...)
-		credentials = append(credentials, hopCredentials...)
-		locators = append(locators, hopLocators...)
+		outbounds = append(outbounds, chains[index].outbounds...)
+		credentials = append(credentials, planned[index].credentials...)
+		locators = append(locators, planned[index].locators...)
 		configured := configstore.RoutePath{ID: path.ID, Hops: slices.Clone(intent.Paths[index].Hops)}
-		lanes = append(lanes, RouteLane{ID: path.ID, OutboundTag: tag, EntryNodeID: string(path.Hops[0].Node), Path: configured})
+		lanes = append(lanes, RouteLane{ID: path.ID, OutboundTag: tags[index], EntryNodeID: string(path.Hops[0].Node), Path: configured,
+			FateGroup: path.FateGroup, Observer: observers[index]})
 	}
-	binding.State, binding.Plan, binding.Lanes = RouteStateReady, &plan, lanes
-	if err := sealRouteBinding(&binding, intent, credentials, locators); err != nil {
+	binding.State, binding.Plan, binding.Lanes = RouteStateReady, &realised, lanes
+	if err := sealRouteBinding(&binding, intent, &security, credentials, locators); err != nil {
 		return nil, DirectRouteBinding{}, err
 	}
 	return outbounds, binding, nil
+}
+
+// pathChain is the outbound chain of one path, or why it cannot be built.
+type pathChain struct {
+	outbounds   []*core.OutboundHandlerConfig
+	credentials []routeCredential
+	locators    []realmdir.InboundLocator
+	failure     *RouteError
+}
+
+func (d *routeDirectory) buildChain(tag string, path *route.PathPlan) pathChain {
+	outbounds, credentials, locators, failure := d.chainOutbounds(tag, path)
+	return pathChain{outbounds: outbounds, credentials: credentials, locators: locators, failure: failure}
+}
+
+func clonePath(path route.PathPlan) route.PathPlan {
+	path.Hops = slices.Clone(path.Hops)
+	path.Exit = slices.Clone(path.Exit)
+	return path
+}
+
+func clonePlan(plan route.Plan) route.Plan {
+	plan.Paths = slices.Clone(plan.Paths)
+	for index := range plan.Paths {
+		plan.Paths[index] = clonePath(plan.Paths[index])
+	}
+	return plan
 }
 
 // sealRouteBinding computes the binding's digests. The security digest
@@ -207,7 +293,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 // sessions. It binds the effective lanes only (securityPlan,
 // securityLocators), so a recompile that changes nothing a lane dials keeps
 // them. The descriptor digest is its public counterpart.
-func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteIntent, credentials []routeCredential, locators []realmdir.InboundLocator) error {
+func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteIntent, plan *route.Plan, credentials []routeCredential, locators []realmdir.InboundLocator) error {
 	security, err := json.Marshal(struct {
 		Intent      configstore.RouteIntent
 		State       string
@@ -215,7 +301,7 @@ func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteInten
 		Plan        *route.Plan
 		Credentials []routeCredential
 		Locators    []realmdir.InboundLocator
-	}{intent, binding.State, binding.Error, securityPlan(binding.Plan), credentials, securityLocators(locators)})
+	}{intent, binding.State, binding.Error, securityPlan(plan), credentials, securityLocators(locators)})
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,7 @@ import (
 // ShapeNested marks a hop reached by protocol nesting (13 §6): this node
 // speaks the hop's own protocol with its own credential for the hop, inside
 // the stream of the hop before it, which only carries the bytes.
-const ShapeNested route.Shape = "nested"
+const ShapeNested = route.ShapeNested
 
 // chainHopTag names the outbound of hop index of a chained path; the last
 // hop keeps the path's own tag, which the lane dials.
@@ -31,6 +31,12 @@ func chainHopTag(tag string, index int) string {
 // own credential for that hop, so every intermediate node relays the next
 // hop's TLS or REALITY without reading it.
 //
+// The first hop may instead be a relay that maps a port (13 §5, §6.1 "映射
+// 和嵌套可以混用"): it gets no outbound, and the hop after it, shaped
+// mapped, is dialled directly at the relay's port with that hop's own
+// protocol and credential. Only the first hop may be such a relay
+// (13 §7.2).
+//
 // A nested hop must be pinned TLS or REALITY over a TCP-based transport
 // (13 §6.3): a relay that shares the realm derives the same inner
 // credential, so only the pinned server key keeps it from reading the
@@ -42,15 +48,30 @@ func chainHopTag(tag string, index int) string {
 //
 // path's hops are updated with the inbound each hop uses and its shape.
 // Credentials and locators are returned for the route's security digest,
-// one per hop.
+// one per hop that has an outbound.
 func (d *routeDirectory) chainOutbounds(tag string, path *route.PathPlan) ([]*core.OutboundHandlerConfig, []routeCredential, []realmdir.InboundLocator, *RouteError) {
 	outbounds := make([]*core.OutboundHandlerConfig, 0, len(path.Hops))
 	credentials := make([]routeCredential, 0, len(path.Hops))
 	locators := make([]realmdir.InboundLocator, 0, len(path.Hops))
 	last := len(path.Hops) - 1
+	// outer is the tag of the outbound the next hop nests in; mappedAt is
+	// the relay port the next hop is dialled at.
+	outer, mappedAt := "", ""
 	for index := range path.Hops {
 		hop := &path.Hops[index]
-		if index > 0 {
+		invalid := &RouteError{Code: RouteCodeOutboundInvalid, PathID: path.ID, NodeID: string(hop.Node)}
+		switch {
+		case hop.Shape == route.ShapeRelay:
+			if index != 0 || index == last || path.Hops[index+1].Shape != route.ShapeMapped || hop.Address == "" {
+				return nil, nil, nil, invalid
+			}
+			mappedAt = hop.Address
+			continue
+		case hop.Shape == route.ShapeMapped:
+			if mappedAt == "" {
+				return nil, nil, nil, invalid
+			}
+		case index > 0:
 			nested, ok := d.nestedHop(path.Tree, *hop)
 			if !ok {
 				return nil, nil, nil, &RouteError{Code: route.CodeHopNoUsableInbound, PathID: path.ID, NodeID: string(hop.Node)}
@@ -62,16 +83,17 @@ func (d *routeDirectory) chainOutbounds(tag string, path *route.PathPlan) ([]*co
 		if index < last {
 			hopTag = chainHopTag(tag, index)
 		}
-		outbound, credential, locator, err := d.hopOutbound(hopTag, path.Tree, *hop)
+		outbound, credential, locator, err := d.hopOutbound(hopTag, path.Tree, *hop, mappedAt)
 		if err != nil {
-			return nil, nil, nil, &RouteError{Code: RouteCodeOutboundInvalid, PathID: path.ID, NodeID: string(hop.Node)}
+			return nil, nil, nil, invalid
 		}
-		if index > 0 {
-			outbound, err = xraycarrierprofile.WithDialerProxy(outbound, chainHopTag(tag, index-1))
+		if outer != "" {
+			outbound, err = xraycarrierprofile.WithDialerProxy(outbound, outer)
 			if err != nil {
-				return nil, nil, nil, &RouteError{Code: RouteCodeOutboundInvalid, PathID: path.ID, NodeID: string(hop.Node)}
+				return nil, nil, nil, invalid
 			}
 		}
+		outer, mappedAt = hopTag, ""
 		outbounds = append(outbounds, outbound)
 		credentials = append(credentials, credential)
 		locators = append(locators, locator)

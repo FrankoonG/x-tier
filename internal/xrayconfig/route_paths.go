@@ -6,6 +6,8 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -15,7 +17,9 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/transport/internet"
 
 	// Client handlers a route outbound may use; the native builders only
 	// register the inbound halves of VLESS and VMess.
@@ -35,12 +39,38 @@ import (
 // RouteRealms is the realm state routes compile against (13 §3): this
 // node's NodeID, the directory view of every tree it belongs to and its
 // keyring. Routes read the keyring only to derive the credential of each
-// path's first hop; nothing derived is kept in the binding.
+// hop; nothing derived is kept in the binding.
 type RouteRealms struct {
 	Self  identity.NodeID
 	Trees []realmdir.View
 	Keys  *realmkey.KeyRing
+	// Transit is the transit planner (13 §4): how automatic paths reach
+	// their terminal and whether a hand-written path's first relay maps a
+	// port. Nil compiles every automatic path direct and every later hop of
+	// a hand-written one nested.
+	Transit route.Realiser
 }
+
+// Idle timeouts of a carrier's tunnel (13 §9.5). Rendr keeps a passive
+// session for NoPathGrace + PingIdle + DeadMax + 5 s (34 s by default) while
+// it waits for a carrier; a tunnel that times out first ends the session it
+// should have carried through the outage.
+const (
+	// MinCarrierIdle is the least idle timeout any tunnel under a carrier
+	// may have: Xray's connIdle and a QUIC connection's idle timeout.
+	MinCarrierIdle = 60 * time.Second
+	// QUICIdleTimeout is the QUIC idle timeout of a route's Hysteria 2
+	// outbound; Xray's own default is 30 s.
+	QUICIdleTimeout = 120 * time.Second
+)
+
+// carrierIdleOK reports whether the Xray policy routes run under keeps an
+// idle connection at least MinCarrierIdle. X-Tier sets no policy, so this
+// is Xray's default connIdle (300 s); should that default ever drop below
+// the rendr retain time, every route outbound fails closed.
+var carrierIdleOK = sync.OnceValue(func() bool {
+	return policy.SessionDefault().Timeouts.ConnectionIdle >= MinCarrierIdle
+})
 
 // errRouteOutbound reports a hop whose outbound could not be built. It
 // never carries the builder's message, which may quote the account.
@@ -205,14 +235,16 @@ func (d *routeDirectory) accept(c route.Candidate) bool {
 	if realmkey.Protocol(locator.Protocol) == realmkey.ProtocolVLESS || realmkey.Protocol(locator.Protocol) == realmkey.ProtocolVMess {
 		account = placeholderUUID
 	}
-	_, err := buildRouteOutbound("route-check", locator, c.Address, account)
+	_, err := buildRouteOutbound("route-check", locator, c.Address, "", account)
 	d.buildOK[addressKey] = err == nil
 	return err == nil
 }
 
 // hopOutbound derives the hop's credential and builds the outbound that
-// dials it. The account text exists only while the outbound is built.
-func (d *routeDirectory) hopOutbound(tag string, tree realm.TreeID, hop route.HopPlan) (*core.OutboundHandlerConfig, routeCredential, realmdir.InboundLocator, error) {
+// dials it: at the hop's published address, or at dial when a relay maps a
+// port to that address (13 §5.1). The account text exists only while the
+// outbound is built.
+func (d *routeDirectory) hopOutbound(tag string, tree realm.TreeID, hop route.HopPlan, dial string) (*core.OutboundHandlerConfig, routeCredential, realmdir.InboundLocator, error) {
 	locator, ok := d.locators[routeLocatorKey{tree: tree, node: hop.Node, inbound: hop.InboundID}]
 	if !ok {
 		return nil, routeCredential{}, realmdir.InboundLocator{}, errRouteOutbound
@@ -228,7 +260,7 @@ func (d *routeDirectory) hopOutbound(tag string, tree realm.TreeID, hop route.Ho
 	}
 	var outbound *core.OutboundHandlerConfig
 	if credential.WithAccount(func(account string) error {
-		built, err := buildRouteOutbound(tag, locator, hop.Address, account)
+		built, err := buildRouteOutbound(tag, locator, hop.Address, dial, account)
 		outbound = built
 		return err
 	}) != nil || outbound == nil {
@@ -240,11 +272,18 @@ func (d *routeDirectory) hopOutbound(tag string, tree realm.TreeID, hop route.Ho
 // buildRouteOutbound builds the Xray client of one published inbound
 // (12 §2.2, 11 §8.3): the inbound's protocol with account, its transport,
 // and the server pinned by the certificate hash or REALITY key the target
-// signed. Plaintext is accepted only towards an isolated test endpoint, as
-// on the server side (12 §8). Errors never carry the builder's text.
-func buildRouteOutbound(tag string, locator realmdir.InboundLocator, address, account string) (*core.OutboundHandlerConfig, error) {
-	if !slices.ContainsFunc(locator.Locators, func(l realmdir.Locator) bool { return l.Address == address }) {
+// signed. published must be one of the inbound's addresses; the client
+// dials it, or dial when that is set (a relay's port mapped to published).
+// Plaintext is accepted only towards an isolated test endpoint, as on the
+// server side (12 §8). A QUIC transport idles for QUICIdleTimeout
+// (13 §9.5). Errors never carry the builder's text.
+func buildRouteOutbound(tag string, locator realmdir.InboundLocator, published, dial, account string) (*core.OutboundHandlerConfig, error) {
+	if !slices.ContainsFunc(locator.Locators, func(l realmdir.Locator) bool { return l.Address == published }) || !carrierIdleOK() {
 		return nil, errRouteOutbound
+	}
+	address := published
+	if dial != "" {
+		address = dial
 	}
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
@@ -277,6 +316,7 @@ func buildRouteOutbound(tag string, locator realmdir.InboundLocator, address, ac
 		}
 		stream["network"] = "hysteria"
 		stream["hysteriaSettings"] = map[string]any{"version": 2, "auth": account}
+		stream["finalmask"] = map[string]any{"quicParams": map[string]any{"maxIdleTimeout": int64(QUICIdleTimeout / time.Second)}}
 	default:
 		return nil, errRouteOutbound
 	}
@@ -323,7 +363,7 @@ func buildRouteOutbound(tag string, locator realmdir.InboundLocator, address, ac
 		stream["realitySettings"] = map[string]any{"serverName": security.RealityServerName, "publicKey": security.RealityPublicKey,
 			"shortId": security.RealityShortID, "fingerprint": fingerprint, "spiderX": "/"}
 	case "none":
-		if configstore.ValidateIsolatedPlaintextEndpoint(address) != nil {
+		if configstore.ValidateIsolatedPlaintextEndpoint(published) != nil || configstore.ValidateIsolatedPlaintextEndpoint(address) != nil {
 			return nil, errRouteOutbound
 		}
 		stream["security"] = "none"
@@ -345,10 +385,30 @@ func buildRouteOutbound(tag string, locator realmdir.InboundLocator, address, ac
 		}
 	}()
 	built, err := buildDetour(&detour)
-	if err != nil {
+	if err != nil || !quicIdleOK(built) {
 		return nil, errRouteOutbound
 	}
 	return built, nil
+}
+
+// quicIdleOK asserts 13 §9.5 on a built outbound: a QUIC transport must not
+// idle out before MinCarrierIdle. Other transports idle under connIdle.
+func quicIdleOK(built *core.OutboundHandlerConfig) bool {
+	if built.SenderSettings == nil {
+		return true
+	}
+	sender, err := built.SenderSettings.GetInstance()
+	if err != nil {
+		return false
+	}
+	settings, ok := sender.(interface {
+		GetStreamSettings() *internet.StreamConfig
+	})
+	if !ok || settings.GetStreamSettings() == nil || settings.GetStreamSettings().ProtocolName != "hysteria" {
+		return true
+	}
+	params := settings.GetStreamSettings().QuicParams
+	return params != nil && time.Duration(params.MaxIdleTimeout)*time.Second >= MinCarrierIdle
 }
 
 // buildDetour runs Xray's builder, which may panic on malformed input.
@@ -359,4 +419,60 @@ func buildDetour(detour *conf.OutboundDetourConfig) (result *core.OutboundHandle
 		}
 	}()
 	return detour.Build()
+}
+
+// RoutePlanning is a route compile's view of the realm state, for the
+// transit planner (13 §4): the same topology, the same check of what this
+// node can dial and the same outbound builder, so a trial dials exactly what
+// a compiled lane would. It is safe for concurrent use.
+type RoutePlanning struct {
+	mu        sync.Mutex
+	directory *routeDirectory
+	topology  route.Topology
+}
+
+// NewRoutePlanning indexes realms the way a route compile does.
+func NewRoutePlanning(realms *RouteRealms) (*RoutePlanning, error) {
+	if realms == nil {
+		return nil, errRouteOutbound
+	}
+	directory, topology, err := newRouteDirectory(realms)
+	if err != nil {
+		return nil, err
+	}
+	return &RoutePlanning{directory: directory, topology: topology}, nil
+}
+
+// Topology is every node in view with this node's tier over it. The caller
+// must not modify it.
+func (p *RoutePlanning) Topology() route.Topology { return p.topology }
+
+// Accept reports whether this node can dial one inbound address: it holds
+// the credential and the inbound yields an outbound (route.Options.Accept).
+func (p *RoutePlanning) Accept(c route.Candidate) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.directory.accept(c)
+}
+
+// Nestable reports whether an inbound may be an inner hop (13 §6.3).
+func (p *RoutePlanning) Nestable(tree realm.TreeID, node route.NodeID, inbound string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	locator, ok := p.directory.locators[routeLocatorKey{tree: tree, node: node, inbound: inbound}]
+	return ok && nestable(locator)
+}
+
+// Outbounds builds the outbound chain of hops in tree as a compiled lane
+// would (13 §6.1): the last outbound is tagged tag and reaches the last hop.
+// Credentials stay inside the outbounds.
+func (p *RoutePlanning) Outbounds(tag string, tree realm.TreeID, hops []route.HopPlan) ([]*core.OutboundHandlerConfig, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	path := route.PathPlan{ID: "trial", Tree: tree, Hops: slices.Clone(hops)}
+	outbounds, _, _, failure := p.directory.chainOutbounds(tag, &path)
+	if failure != nil {
+		return nil, errRouteOutbound
+	}
+	return outbounds, nil
 }
