@@ -91,6 +91,22 @@ func (d *XrayDialer) Close() error {
 // handler of a new generation and dials the reserved target through it. The
 // previous generation drains once its connections close.
 func (d *XrayDialer) DialService(ctx context.Context, target Target, service string) (net.Conn, error) {
+	return d.dial(ctx, target, ServiceTarget(service))
+}
+
+// DialAddress dials address, an ordinary host:port, through target's node
+// inbound: what that node takes as the inner dial of protocol nesting
+// (13 §6.2) and checks by its transit target rules. Only the test probe
+// (internal/testtools/xtierprobe) asks a node for one this way; nesting
+// itself is compiled into route outbounds.
+func (d *XrayDialer) DialAddress(ctx context.Context, target Target, address string) (net.Conn, error) {
+	if _, _, err := net.SplitHostPort(address); err != nil {
+		return nil, ErrDial
+	}
+	return d.dial(ctx, target, address)
+}
+
+func (d *XrayDialer) dial(ctx context.Context, target Target, destination string) (net.Conn, error) {
 	if d == nil || d.runtime == nil {
 		return nil, ErrDial
 	}
@@ -116,7 +132,7 @@ func (d *XrayDialer) DialService(ctx context.Context, target Target, service str
 	// context of its own: ctx bounds the dial only, Close ends the stream.
 	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, cancel)
-	conn, err := d.runtime.Dial(connCtx, tag, ServiceTarget(service))
+	conn, err := d.runtime.Dial(connCtx, tag, destination)
 	if !stop() || err != nil {
 		cancel()
 		if conn != nil {

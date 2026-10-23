@@ -85,6 +85,15 @@ func (f *fakeDialer) DialService(_ context.Context, _ realmsync.Target, service 
 	return client, nil
 }
 
+// DialAddress is a nested dial: the fake target closes it, as a transit node
+// refuses a target outside the tree.
+func (f *fakeDialer) DialAddress(context.Context, realmsync.Target, string) (net.Conn, error) {
+	f.dials++
+	client, server := net.Pipe()
+	_ = server.Close()
+	return client, nil
+}
+
 func TestProbeTriesEveryCredentialOnEveryInbound(t *testing.T) {
 	ring := realmkey.NewKeyRing()
 	id, err := realm.NewRealmID()
@@ -116,7 +125,7 @@ func TestProbeTriesEveryCredentialOnEveryInbound(t *testing.T) {
 		return nil
 	}
 	dialer := &fakeDialer{}
-	results := probe(context.Background(), dialer, reach, target.NodeID(), credentialSources(ring), inbounds)
+	results := probe(context.Background(), dialer, reach, target.NodeID(), credentialSources(ring), inbounds, extras{})
 	if len(results) != 3*len(services) {
 		t.Fatalf("%d results, want %d", len(results), 3*len(services))
 	}
@@ -141,5 +150,98 @@ func TestProbeTriesEveryCredentialOnEveryInbound(t *testing.T) {
 				t.Errorf("%s/%s = %s, want unreachable", r.Inbound, r.Service, r.Outcome)
 			}
 		}
+	}
+}
+
+// An inbound published on a private and a public address is reached at the
+// first that answers, public first, not given up at the first listed (15
+// transit/consent: a relay's site card first).
+func TestProbeReachesTheFirstAnsweringAddress(t *testing.T) {
+	locator := realmdir.InboundLocator{InboundID: "node-in", Network: realmdir.LocatorNetwork{Stream: true}, Transport: realmdir.LocatorTransport{Type: "tcp"},
+		Locators: []realmdir.Locator{{Address: "10.89.1.10:8443"}, {Address: "11.18.0.11:8443"}, {Address: "10.89.1.20:8443"}},
+		Security: realmdir.LocatorSecurity{Kind: "reality"}}
+	var tried []string
+	reach := func(_ context.Context, address string) error {
+		tried = append(tried, address)
+		if address == "10.89.1.20:8443" {
+			return nil
+		}
+		return errors.New("unreachable")
+	}
+	address, ok, _ := reachableAddress(context.Background(), reach, locator)
+	if !ok || address != "10.89.1.20:8443" || strings.Join(tried, ",") != "11.18.0.11:8443,10.89.1.10:8443,10.89.1.20:8443" {
+		t.Fatalf("address %q ok %v tried %v", address, ok, tried)
+	}
+	address, ok, detail := reachableAddress(context.Background(), func(context.Context, string) error { return errors.New("no") }, locator)
+	if ok || address != "11.18.0.11:8443" || detail == "" {
+		t.Fatalf("none answering: %q %v %q", address, ok, detail)
+	}
+}
+
+// The optional services: a control request naming another node is accepted
+// only when answered 2xx; a refused map names the refuser's code; a nested
+// dial the target closes is refused above Xray when other services answered.
+func TestClassifyOptionalServices(t *testing.T) {
+	c := credential{label: "realm:x:1", class: "realm"}
+	ok := answer{responded: true, status: http.StatusOK}
+	answers := map[string]answer{serviceCatchup: ok, "sync": ok, "control": ok, "carrier": {responded: true}, "transit": ok,
+		serviceControlRelay: {responded: true, status: http.StatusForbidden, detail: "HTTP 403 domain.remote_relay_forbidden"},
+		serviceTransitMap:   {responded: true, status: http.StatusNotFound, detail: "HTTP 404 transit.target_unknown"},
+		serviceNesting:      {detail: "closed without an answer"}}
+	got := outcomes(classify(c, "node-in", "11.18.0.2:8443", answers))
+	for service, want := range map[string]string{serviceControlRelay: outcomeBridgeDeny, serviceTransitMap: outcomeBridgeDeny, serviceNesting: outcomeBridgeDeny, "control": outcomeAccepted} {
+		if got[service] != want {
+			t.Errorf("%s = %s, want %s", service, got[service], want)
+		}
+	}
+	answers[serviceControlRelay] = answer{responded: true, status: http.StatusConflict}
+	if got := outcomes(classify(c, "node-in", "11.18.0.2:8443", answers)); got[serviceControlRelay] != outcomeBridgeDeny {
+		t.Fatalf("a 409 relay answer counted as accepted: %s", got[serviceControlRelay])
+	}
+	if code := refusalCode([]byte(`{"ok":false,"error_code":"domain.remote_relay_forbidden"}`)); code != "domain.remote_relay_forbidden" {
+		t.Fatalf("code %q", code)
+	}
+	if code := refusalCode([]byte(`{"error":"transit.target_unknown"}`)); code != "transit.target_unknown" {
+		t.Fatalf("code %q", code)
+	}
+	if code := refusalCode([]byte(`{"error":"some free text, with spaces"}`)); code != "" {
+		t.Fatalf("free text kept: %q", code)
+	}
+}
+
+// With --transit-to the probe asks for a map and a nested dial on each
+// reachable inbound; it names the transit node's inbound when it knows it.
+func TestProbeAsksTransitServicesTowardsTheTransitNode(t *testing.T) {
+	ring := realmkey.NewKeyRing()
+	id, _ := realm.NewRealmID()
+	key, _ := realmkey.GenerateKey()
+	if err := ring.Install(id, realm.FirstEpoch, key, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := identity.NewNodeSeed([]byte(strings.Repeat("m", 32)))
+	target, _ := identity.FromSeed(seed)
+	inbound := realmsync.PublishedInbound{Realm: id, Locator: realmdir.InboundLocator{NodeID: target.NodeID(), InboundID: "node-in", Protocol: "vless",
+		Network: realmdir.LocatorNetwork{Stream: true}, Transport: realmdir.LocatorTransport{Type: "tcp"},
+		Locators: []realmdir.Locator{{Address: "11.18.0.20:8443"}}, Security: realmdir.LocatorSecurity{Kind: "reality"}}}
+	y := identity.NodeID("xtier-v2-ed25519-y")
+	extra := extras{relay: "xtier-v2-ed25519-d", transitTo: y, transitInbounds: []realmsync.PublishedInbound{{Locator: realmdir.InboundLocator{
+		NodeID: y, InboundID: "node-y", Network: realmdir.LocatorNetwork{Stream: true}, Transport: realmdir.LocatorTransport{Type: "tcp"},
+		Locators: []realmdir.Locator{{Address: "11.18.0.30:8443"}}, Security: realmdir.LocatorSecurity{Kind: "reality"}}}}}
+	if inbound, address := extra.transitTarget(); inbound != "node-y" || address != "11.18.0.30:8443" {
+		t.Fatalf("transit target %q %q", inbound, address)
+	}
+	results := probe(context.Background(), &fakeDialer{}, func(context.Context, string) error { return nil }, target.NodeID(), credentialSources(ring),
+		[]realmsync.PublishedInbound{inbound}, extra)
+	got := map[string]bool{}
+	for _, r := range results {
+		got[r.Service] = true
+	}
+	for _, service := range []string{serviceControlRelay, serviceTransitMap, serviceNesting} {
+		if !got[service] {
+			t.Fatalf("no %s row: %+v", service, results)
+		}
+	}
+	if (extras{transitTo: y}).services()[len(services)] != serviceTransitMap {
+		t.Fatal("services order")
 	}
 }
