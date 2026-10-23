@@ -70,7 +70,9 @@ export function RealmChangeSummary({ payload, nameOf }: { payload: unknown; name
     <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
       {dimensions.length > 0 && <DescriptionList layout="inline" labelWidth="8rem" items={dimensions} />}
       {(leave || effects.length > 0) && (
-        <ul style={{ margin: 0, paddingInlineStart: '1.2em', display: 'grid', gap: 'var(--stratum-space-3)', fontSize: 'var(--stratum-text-sm)' }}>
+        // Bulleted: the indent is the list's, and without its markers the
+        // consequences sat on an edge of their own, past the facts above.
+        <ul style={{ margin: 0, paddingInlineStart: '1.25em', listStyle: 'disc', display: 'grid', gap: 'var(--stratum-space-3)', fontSize: 'var(--stratum-text-sm)' }}>
           {leave && <li><strong>{t(leave)}</strong></li>}
           {effects.map(({ code, key }) => (
             <li key={code}>{key ? t(key, { from: change.from_epoch ?? '', to: change.to_epoch ?? '' }) : code}</li>
