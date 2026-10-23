@@ -2,17 +2,12 @@ package dataplane
 
 import (
 	"context"
-	"errors"
 	"net"
 
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 	"github.com/FrankoonG/x-tier/internal/xrayrt"
 )
-
-// errMultiHopLane refuses a route path through intermediate nodes: relay
-// circuits are removed and transit paths are not implemented yet.
-var errMultiHopLane = errors.New("dataplane: multi-hop route paths are unavailable")
 
 func releaseCarrierTree(b *rendradapter.CarrierBinding) {
 	if b == nil {
@@ -28,6 +23,8 @@ func releaseCarrierTree(b *rendradapter.CarrierBinding) {
 
 // Called under applyMu: every lane pins the same published outbound generation.
 // Lane recovery reuses these pins and can never look up a replacement route.
+// A lane through intermediate hops dials the last outbound of its nested
+// chain (xrayconfig, 13 §6.1), which reaches the path's terminal itself.
 func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, binding xrayconfig.DirectRouteBinding, network string, first *xrayrt.StreamLease, release func() error) (*rendradapter.CarrierBinding, error) {
 	if len(binding.Lanes) == 0 {
 		raw := &rendradapter.CarrierBinding{Dial: func(attempt context.Context) (net.Conn, error) {
@@ -37,16 +34,6 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 			return first.Dial(attempt, rendradapter.CarrierTarget)
 		}, Release: release}
 		return raw, nil
-	}
-	for _, lane := range binding.Lanes {
-		if len(lane.Path.Hops) > 1 {
-			// A multi-hop lane was a relay circuit. Without it the lane would
-			// end at its first hop and exit there, so it fails closed.
-			if release != nil {
-				_ = release()
-			}
-			return nil, errMultiHopLane
-		}
 	}
 	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, Release: release, Authority: ctx}
 	for index, lane := range binding.Lanes {

@@ -45,9 +45,10 @@ var (
 	// ErrServiceRefused: the principal's class may not use the requested
 	// service, such as grant asking for control or stale asking for carrier.
 	ErrServiceRefused = errors.New("xraybridge: principal may not use the requested service")
-	// ErrTargetRefused: a node principal asked for a target that is not a
-	// reserved service. Protocol nesting (13 §6) does not exist before M4.
-	ErrTargetRefused = errors.New("xraybridge: node accounts may only request reserved targets")
+	// ErrTargetRefused: a node principal asked for a target that is neither
+	// a reserved service nor a protocol-nesting target the Nest callback
+	// accepted (13 §6.2), or for a malformed reserved target.
+	ErrTargetRefused = errors.New("xraybridge: node account target refused")
 	// ErrReservedTarget: a user account asked for a reserved target.
 	ErrReservedTarget = errors.New("xraybridge: reserved target requested by a user account")
 	// ErrAdmissionLimit: a carrier or realm-channel limit is reached.
@@ -130,6 +131,27 @@ type RealmRequest struct {
 	Source netip.Addr
 }
 
+// NestRequest is a node principal's ordinary host:port target: the inner
+// dial of protocol nesting (13 §6.2). Host is an IP literal or a domain
+// name as the requester sent it.
+type NestRequest struct {
+	InboundTag        string
+	AuthenticatedUser string
+	Host              string
+	Port              uint16
+	// Source is as in CarrierRequest.
+	Source netip.Addr
+}
+
+// Nester dials the inner target of protocol nesting. Like Carrier.Handoff,
+// Nest must not return until it has finished using conn, and it must
+// resolve the principal and check the target (13 §5.4) before dialling
+// anything; a refusal must wrap ErrTargetRefused, ErrServiceRefused or
+// ErrUnknownPrincipal so it is counted.
+type Nester interface {
+	Nest(ctx context.Context, request NestRequest, conn net.Conn) error
+}
+
 // RealmService serves the realm channel (12 §10.2). Like Carrier.Handoff,
 // ServeRealm must not return until it has finished using conn, and it must
 // resolve the principal and check its class before serving anything.
@@ -172,6 +194,9 @@ type Config struct {
 	ResolvePrincipal func(inboundTag, handle string) (realm.Principal, bool)
 	// Realm serves realm-channel targets of node principals.
 	Realm RealmService
+	// Nest serves the other TCP targets of node principals: the inner
+	// dial of protocol nesting. Without it they are refused.
+	Nest Nester
 }
 
 // Handler is an Xray feature outbound handler. It is safe for concurrent use.
@@ -185,6 +210,7 @@ type Handler struct {
 	nativeDispatch func(context.Context, *transport.Link) error
 	principals     func(inboundTag, handle string) (realm.Principal, bool)
 	realm          RealmService
+	nest           Nester
 
 	rejectionsMu sync.Mutex
 	rejections   map[rejectionKey]uint64
@@ -258,6 +284,7 @@ func New(config Config) (*Handler, error) {
 		nativeDispatch: config.NativeDispatch,
 		principals:     config.ResolvePrincipal,
 		realm:          config.Realm,
+		nest:           config.Nest,
 		active:         make(map[*activeDispatch]struct{}),
 		closeDone:      make(chan struct{}),
 	}, nil
@@ -372,9 +399,9 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 		h.reject(ctx, link, err)
 		return
 	}
-	service := ""
+	service, nest := "", false
 	if route == RouteNode {
-		route, service, err = h.dispatchNode(request)
+		route, service, nest, err = h.dispatchNode(request)
 		if err != nil {
 			h.reject(ctx, link, refusal{cause: err})
 			return
@@ -403,11 +430,17 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 	} else {
 		switch route {
 		case RouteNode:
-			if service == ServiceCarrier {
+			switch {
+			case nest:
+				err = h.nest.Nest(dispatchCtx, NestRequest{
+					InboundTag: request.InboundTag, AuthenticatedUser: request.Username,
+					Host: targetHost(request.Target), Port: uint16(request.Target.Port), Source: source,
+				}, linkConn)
+			case service == ServiceCarrier:
 				err = h.carrier.Handoff(dispatchCtx, CarrierRequest{
 					InboundTag: request.InboundTag, AuthenticatedUser: request.Username, Source: source,
 				}, linkConn)
-			} else {
+			default:
 				err = h.realm.ServeRealm(dispatchCtx, RealmRequest{
 					InboundTag: request.InboundTag, AuthenticatedUser: request.Username,
 					Service: service, Source: source,
@@ -429,35 +462,53 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 
 // dispatchNode decides what a RouteNode request becomes (12 §10.1-10.3). A
 // user principal on a both inbound takes the user egress (RouteNativePeer).
-// A node principal may only name a reserved service, over TCP; the service
-// owner checks its class. Anything else is refused: unknown accounts, UDP
-// (the carrier and the realm channel are streams; inner UDP is 13 §6.3),
-// and ordinary targets, which are protocol nesting (M4).
-func (h *Handler) dispatchNode(request UserRequest) (RouteKind, string, error) {
+// A node principal may name a reserved service, or another host:port that
+// is the inner dial of protocol nesting (13 §6.2), over TCP; the service
+// owner, or Nest, checks its class and the target. Anything else is
+// refused: unknown accounts, UDP (the carrier and the realm channel are
+// streams; inner UDP is 13 §6.3), malformed reserved targets, and ordinary
+// targets when no Nest callback is installed.
+//
+// nest is true for a request that goes to Nest; service is then empty.
+func (h *Handler) dispatchNode(request UserRequest) (route RouteKind, service string, nest bool, err error) {
 	if h.principals == nil {
-		return 0, "", ErrUnknownPrincipal
+		return 0, "", false, ErrUnknownPrincipal
 	}
 	principal, ok := h.principals(request.InboundTag, request.Username)
 	if !ok {
-		return 0, "", ErrUnknownPrincipal
+		return 0, "", false, ErrUnknownPrincipal
 	}
 	if principal.Class == realm.ClassUser {
 		if request.Target.Network == xnet.Network_UDP && h.packetEgress == nil {
-			return 0, "", ErrUnsupportedUDP
+			return 0, "", false, ErrUnsupportedUDP
 		}
-		return RouteNativePeer, "", nil
+		return RouteNativePeer, "", false, nil
 	}
 	if request.Target.Network != xnet.Network_TCP {
-		return 0, "", ErrUnsupportedUDP
+		return 0, "", false, ErrUnsupportedUDP
 	}
-	service, ok := reservedService(request.Target)
+	service, ok = reservedService(request.Target)
 	if !ok {
-		return 0, "", ErrTargetRefused
+		if h.nest == nil || reservedTarget(request.Target) || request.Target.Port == 0 {
+			return 0, "", false, ErrTargetRefused
+		}
+		return RouteNode, "", true, nil
 	}
 	if service != ServiceCarrier && h.realm == nil {
-		return 0, "", ErrServiceRefused
+		return 0, "", false, ErrServiceRefused
 	}
-	return RouteNode, service, nil
+	return RouteNode, service, false, nil
+}
+
+// targetHost is the host of a request target as the requester sent it.
+func targetHost(target xnet.Destination) string {
+	if target.Address == nil {
+		return ""
+	}
+	if target.Address.Family().IsDomain() {
+		return target.Address.Domain()
+	}
+	return target.Address.IP().String()
 }
 
 // refusal hides why a node request was refused: the peer and anything
