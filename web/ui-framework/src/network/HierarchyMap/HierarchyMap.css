@@ -777,7 +777,9 @@
   }
   .stratum-hmap-header__title {
     flex: 0 1 auto;
-    min-inline-size: 2.5rem;
+    /* No floor here: a floor wider than a short name ("P", "工作") opens a
+     * gap before the badges. The meta gives way long before the title does. */
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -816,6 +818,11 @@
   @container stratum-hmap-header (max-width: 15rem) {
     .stratum-hmap-header__meta {
       display: none;
+    }
+    /* Title and badges alone: the title keeps a few letters however wide
+     * the badges are. */
+    .stratum-hmap-header__title {
+      min-inline-size: 2.5rem;
     }
   }
 
