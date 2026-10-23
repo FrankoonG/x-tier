@@ -3228,6 +3228,8 @@ export const en = {
   'stratum.hierarchyMap.statusBroken': 'broken',
   'stratum.hierarchyMap.statusUnknown': 'not observed',
   'stratum.hierarchyMap.segment': '{from} to {to}, {status}',
+  'err.realm.sync_busy.title': 'A realm member is limiting this node\'s sync requests',
+  'err.realm.sync_busy.guidance': 'Nothing changed. Members answer one sync request from each node about every 10 seconds; wait that long and try again.',
 } as const;
 
 export type MessageKey = keyof typeof en;

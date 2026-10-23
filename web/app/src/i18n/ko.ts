@@ -3228,4 +3228,6 @@ export const ko: Dictionary = {
   'stratum.hierarchyMap.statusBroken': '끊김',
   'stratum.hierarchyMap.statusUnknown': '관측 안 됨',
   'stratum.hierarchyMap.segment': '{from}에서 {to}, {status}',
+  'err.realm.sync_busy.title': '영역 멤버가 이 노드의 동기화 요청을 제한하고 있습니다',
+  'err.realm.sync_busy.guidance': '아무것도 바뀌지 않았습니다. 멤버는 각 노드의 동기화 요청에 약 10초마다 한 번 응답합니다. 그만큼 기다린 뒤 다시 시도하세요.',
 };

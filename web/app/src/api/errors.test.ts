@@ -196,3 +196,11 @@ test('advice is worded in the locale chosen when it is built', () => {
   }
   assert.equal(adviseCode('config.locked').title, 'The configuration is locked by another writer');
 });
+
+test('a member limiting sync requests is worth retrying after the interval', () => {
+  setCurrentLocale('en');
+  const advice = adviseCode('realm.sync_busy');
+  assert.equal(advice.blocked, false);
+  assert.equal(advice.severity, 'warning');
+  assert.match(advice.guidance, /10 seconds/);
+});

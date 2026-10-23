@@ -193,6 +193,9 @@ const CATALOGUE: Record<string, Rule> = {
   'realm.state_corrupt': { severity: 'danger', blocked: true },
   'realm.outcome_unknown': { severity: 'warning', blocked: true, needsRefresh: true },
   'realm.no_seed_inbound': { severity: 'warning', blocked: true },
+  // A member rate-limits sync requests per node (realmsync.SummaryInterval):
+  // the same request succeeds once the interval has passed.
+  'realm.sync_busy': { severity: 'warning', blocked: false },
   'realm.failed': { severity: 'danger', blocked: true },
 
   /* -- runtime apply, restore and recovery --------------------------------- */

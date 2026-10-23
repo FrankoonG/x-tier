@@ -3228,4 +3228,6 @@ export const zh: Dictionary = {
   'stratum.hierarchyMap.statusBroken': '断开',
   'stratum.hierarchyMap.statusUnknown': '未观测',
   'stratum.hierarchyMap.segment': '{from} 到 {to}，{status}',
+  'err.realm.sync_busy.title': '域成员正在限制本节点的同步请求',
+  'err.realm.sync_busy.guidance': '没有做任何改动。成员大约每 10 秒才回应同一节点的一次同步请求；请等这么久后再试。',
 };
