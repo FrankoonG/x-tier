@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useEffect,
   useId,
   useRef,
   type HTMLAttributes,
@@ -49,6 +50,15 @@ export interface DrawerProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title
   footer?: ReactNode;
   /** Allows Escape, an outside press and the close button to close the sheet. */
   dismissible?: boolean;
+  /**
+   * `false` makes a docked inspector instead of a modal sheet: it renders in
+   * place (place it beside the content it inspects, in a flex row), with no
+   * scrim, no focus trap, no scroll lock and no outside-press dismissal, so
+   * the content next to it stays usable. Focus moves in only when
+   * `initialFocusRef` is given. Escape closes it while focus is inside it.
+   * Default `true`.
+   */
+  modal?: boolean;
   /** Defaults to `dismissible`. */
   showCloseButton?: boolean;
   closeLabel?: string;
@@ -99,6 +109,7 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
     description,
     footer,
     dismissible = true,
+    modal = true,
     showCloseButton,
     closeLabel = strings.close,
     hideTitle = false,
@@ -160,7 +171,18 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
   const { refs, context } = useFloating({
     nodeId,
     open,
-    onOpenChange: (next) => onOpenChange?.(next),
+    onOpenChange: (next, _event, reason) => {
+      // A docked inspector shares the page with other controls. Escape pressed
+      // in one of those (a select in a toolbar, a search box) is theirs, so it
+      // only closes the inspector when focus is inside it or nowhere at all.
+      if (!modal && !next && reason === 'escape-key') {
+        const active = document.activeElement;
+        const inside = active != null && panelRef.current?.contains(active);
+        const nowhere = active == null || active === document.body;
+        if (!inside && !nowhere) return;
+      }
+      onOpenChange?.(next);
+    },
   });
 
   const role = useRole(context, { role: 'dialog' });
@@ -172,7 +194,7 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
     // so shares no Floating UI tree with this one. Without this, confirming or
     // cancelling a dialog raised over the sheet closed the sheet underneath
     // and threw away its form. See `_shared/modalLayers`.
-    outsidePress: (event) => !isPressInLayerAbove(panelRef.current, event),
+    outsidePress: modal ? (event) => !isPressInLayerAbove(panelRef.current, event) : false,
     outsidePressEvent: 'mousedown',
     bubbles: { escapeKey: false, outsidePress: false },
   });
@@ -189,12 +211,92 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
 
   // panel while leaving the panel's own body scrollable.
 
-  useScrollLock(open, panelRef);
+  useScrollLock(open && modal, panelRef);
   const setPanelRef = useMergeRefs<HTMLDivElement>([refs.setFloating, panelRef, forwardedRef]);
+  const setInlineRef = useMergeRefs<HTMLDivElement>([refs.setFloating, panelRef, forwardedRef, presence.ref]);
+
+  // A docked inspector takes focus only when asked to: it opens beside content
+  // the user is still working in, often from a click that should keep focus.
+  const { isPresent } = presence;
+  useIsomorphicLayoutEffect(() => {
+    if (modal || !open || !isPresent) return;
+    initialFocusRef?.current?.focus({ preventScroll: true });
+  }, [modal, open, isPresent, initialFocusRef]);
+
+  // While a docked inspector is open the user keeps working beside it, so
+  // the place to return to on close is wherever they last were outside it,
+  // not where they were when it opened.
+  useEffect(() => {
+    if (modal || !open || returnFocusRef) return undefined;
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && !panelRef.current?.contains(target)) {
+        capturedReturnRef.current = target;
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, [modal, open, returnFocusRef]);
 
   const headerIsBare = hideTitle && description == null && !showClose;
 
   if (!presence.isPresent) return null;
+
+  const labelledBy = [titleId, rest['aria-labelledby']].filter(Boolean).join(' ') || undefined;
+  const describedBy =
+    [description != null ? descriptionId : null, rest['aria-describedby']].filter(Boolean).join(' ') ||
+    undefined;
+
+  const sheet = (ref: ReturnType<typeof useMergeRefs<HTMLDivElement>>) => (
+    <div
+      {...getFloatingProps(rest as HTMLProps<HTMLElement>)}
+      ref={ref}
+      role="dialog"
+      aria-modal={modal ? 'true' : undefined}
+      tabIndex={-1}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      data-stratum="drawer"
+      data-state={presence.state}
+      data-side={effectiveSide}
+      data-size={effectiveSize}
+      data-modal={modal ? undefined : 'false'}
+      className={clsx('stratum-drawer', className)}
+    >
+      <div className="stratum-drawer__header" data-bare={headerIsBare || undefined}>
+        <div className="stratum-drawer__heading">
+          <h2 id={titleId} className={clsx('stratum-drawer__title', hideTitle && 'stratum-visually-hidden')}>
+            {title}
+          </h2>
+          {description != null && (
+            <p id={descriptionId} className="stratum-drawer__description">
+              {description}
+            </p>
+          )}
+        </div>
+
+        {showClose && (
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            aria-label={closeLabel}
+            icon={<CloseIcon />}
+            className="stratum-drawer__close"
+            onClick={() => onOpenChange?.(false)}
+          />
+        )}
+      </div>
+
+      <div className="stratum-drawer__body">{children}</div>
+
+      {footer != null && <div className="stratum-drawer__footer">{footer}</div>}
+    </div>
+  );
+
+  if (!modal) {
+    return <FloatingNode id={nodeId}>{sheet(setInlineRef)}</FloatingNode>;
+  }
 
   return (
     <FloatingNode id={nodeId}>
@@ -220,66 +322,7 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
             restoreFocus
             visuallyHiddenDismiss={dismissible && !showClose ? closeLabel : false}
           >
-            <div
-              {...getFloatingProps(rest as HTMLProps<HTMLElement>)}
-              ref={setPanelRef}
-              role="dialog"
-              aria-modal="true"
-              tabIndex={-1}
-              // Composed, not overwritten: these are written after the `rest`
-              // spread, and in JSX a later key wins even when its value is
-              // `undefined` — so assigning them directly would silently delete
-              // a consumer's own `aria-labelledby` / `aria-describedby`. The
-              // spread has already been consumed, hence the explicit reads.
-              aria-labelledby={
-                [titleId, rest['aria-labelledby']].filter(Boolean).join(' ') || undefined
-              }
-              aria-describedby={
-                [description != null ? descriptionId : null, rest['aria-describedby']]
-                  .filter(Boolean)
-                  .join(' ') || undefined
-              }
-              data-stratum="drawer"
-              data-state={presence.state}
-              data-side={effectiveSide}
-              data-size={effectiveSize}
-              className={clsx('stratum-drawer', className)}
-            >
-              <div className="stratum-drawer__header" data-bare={headerIsBare || undefined}>
-                <div className="stratum-drawer__heading">
-                  <h2
-                    id={titleId}
-                    className={clsx(
-                      'stratum-drawer__title',
-                      hideTitle && 'stratum-visually-hidden',
-                    )}
-                  >
-                    {title}
-                  </h2>
-                  {description != null && (
-                    <p id={descriptionId} className="stratum-drawer__description">
-                      {description}
-                    </p>
-                  )}
-                </div>
-
-                {showClose && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    iconOnly
-                    aria-label={closeLabel}
-                    icon={<CloseIcon />}
-                    className="stratum-drawer__close"
-                    onClick={() => onOpenChange?.(false)}
-                  />
-                )}
-              </div>
-
-              <div className="stratum-drawer__body">{children}</div>
-
-              {footer != null && <div className="stratum-drawer__footer">{footer}</div>}
-            </div>
+            {sheet(setPanelRef)}
           </FloatingFocusManager>
         </FloatingOverlay>
       </FloatingPortal>
@@ -288,7 +331,7 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
 });
 
 /**
- * A modal side sheet.
+ * A modal side sheet, or with `modal={false}` a docked inspector.
  *
  * Same contract as `<Dialog>` — focus trap, focus restore, scroll lock,
  * `aria-modal`, labelled by `title` — but docked to an edge and entering by
@@ -302,6 +345,10 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
  *   at the end of the slide-out.
  * - Escape closes the innermost layer only, so a popover opened inside the
  *   sheet is dismissed first.
+ * - `modal={false}`: no trap, no scrim, no scroll lock, no outside-press
+ *   close; focus stays where it was unless `initialFocusRef` is given. On
+ *   close, focus inside the inspector returns to the last control used
+ *   outside it.
  * - Under `prefers-reduced-motion` the slide collapses to nothing —
  *   `--stratum-motion-distance` zeroes the travel — and the sheet simply fades,
  *   which is the point of the preference: no large translation.

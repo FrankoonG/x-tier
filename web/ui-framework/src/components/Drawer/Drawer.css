@@ -264,6 +264,28 @@
     border-end-end-radius: inherit;
   }
 
+  /* -- Docked inspector (modal={false}) ----------------------------------- */
+  /* Rendered in place, beside the content it inspects: it fills the height of
+   * its row, keeps its width, and is a card among the page's cards rather
+   * than a sheet over them. It enters with a short slide, not a full one. */
+  .stratum-drawer[data-modal='false'] {
+    --_bg: var(--stratum-surface);
+    --_pad: var(--stratum-space-8);
+    flex: 0 0 auto;
+    max-inline-size: 100%;
+    border-radius: var(--stratum-radius-xl);
+    box-shadow: var(--stratum-shadow-sm);
+  }
+  .stratum-drawer[data-modal='false'][data-side='left'],
+  .stratum-drawer[data-modal='false'][data-side='right'] {
+    block-size: 100%;
+    min-block-size: 0;
+  }
+  .stratum-drawer[data-modal='false'][data-side='right']  { --_from-x: var(--stratum-slide); }
+  .stratum-drawer[data-modal='false'][data-side='left']   { --_from-x: calc(-1 * var(--stratum-slide)); }
+  .stratum-drawer[data-modal='false'][data-side='bottom'] { --_from-y: var(--stratum-slide); }
+  .stratum-drawer[data-modal='false'][data-side='top']    { --_from-y: calc(-1 * var(--stratum-slide)); }
+
   @media (forced-colors: active) {
     .stratum-drawer {
       background: Canvas;
