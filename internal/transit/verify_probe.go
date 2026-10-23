@@ -49,8 +49,21 @@ type ServiceDialer func(ctx context.Context, probe Probe, service string) (net.C
 const ProbeService = "sync"
 
 // probePath is the request a probe sends. The sync service answers it with
-// an error (it serves POST only), which is all a probe needs.
+// an error (it serves POST only).
 const probePath = "/v1/transit/probe"
+
+// The sync service's answer to a probe, byte for byte: status 405 with its
+// JSON error body (realmsync's refusal of a method other than POST). Only
+// that answer proves the probe reached a realm service. Trojan carries no
+// answer of its own, so behind a pinned certificate any HTTPS server would
+// otherwise pass by answering the probe's bytes with some HTTP error, and a
+// member that knows the certificate hash of a service in the relay's
+// network could publish that address as its inbound (13 §5.4 rule 3).
+const (
+	ProbeAnswerStatus      = http.StatusMethodNotAllowed
+	ProbeAnswerContentType = "application/json"
+	ProbeAnswerBody        = `{"error":"bad_request"}`
+)
 
 // errProbe reports a probe that did not prove the target. It never carries
 // the dialer's text or anything the server sent.
@@ -60,9 +73,10 @@ var errProbe = errors.New("transit: probe did not reach the target's realm servi
 // sync service through dial and sends one HTTP request. Xray drops a
 // connection whose credential the inbound does not accept (fallbacks are
 // off on node inbounds, 12 §8) and the client refuses a server whose
-// certificate or REALITY key does not match the pin, so any HTTP response
-// means the address is the target's inbound and it accepted this node's
-// account. The response itself is read and discarded.
+// certificate or REALITY key does not match the pin. The pin alone proves
+// only that the server holds the key the record names, so the answer must
+// also be the sync service's own (ProbeAnswer*): then the address is the
+// target's inbound and it accepted this node's account.
 func ChannelProber(dial ServiceDialer) Prober {
 	return ProberFunc(func(ctx context.Context, probe Probe) error {
 		if dial == nil || probe.Credential.IsZero() {
@@ -86,8 +100,13 @@ func ChannelProber(dial ServiceDialer) Prober {
 		if err != nil {
 			return errProbe
 		}
-		_ = response.Body.Close()
-		if response.ProtoMajor != 1 || response.StatusCode < 100 || response.StatusCode > 599 {
+		defer response.Body.Close()
+		if response.ProtoMajor != 1 || response.StatusCode != ProbeAnswerStatus ||
+			response.Header.Get("Content-Type") != ProbeAnswerContentType || response.ContentLength != int64(len(ProbeAnswerBody)) {
+			return errProbe
+		}
+		body, err := io.ReadAll(io.LimitReader(response.Body, int64(len(ProbeAnswerBody))+1))
+		if err != nil || string(body) != ProbeAnswerBody {
 			return errProbe
 		}
 		return nil

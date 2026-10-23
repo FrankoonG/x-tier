@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"sync/atomic"
@@ -39,8 +41,8 @@ import (
 )
 
 // syncAnswer stands in for a node's realm service: it answers the first
-// request of every authenticated stream with an HTTP error, as the sync
-// service answers a probe, and counts the streams that reached it.
+// request of every authenticated stream with the answer the sync service
+// gives a probe, and counts the streams that reached it.
 type syncAnswer struct{ reached *atomic.Int32 }
 
 func (syncAnswer) Start() error                         { return nil }
@@ -55,7 +57,7 @@ func (a syncAnswer) Dispatch(_ context.Context, link *transport.Link) {
 		return
 	}
 	answer := buf.New()
-	_, _ = answer.WriteString("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	_, _ = answer.WriteString("HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n" + transit.ProbeAnswerBody)
 	_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{answer})
 	common.Close(link.Writer)
 	common.Interrupt(link.Reader)
@@ -262,5 +264,81 @@ func TestVerifierProvesATargetOverRealXray(t *testing.T) {
 	}
 	if reached.Load() != 1 {
 		t.Fatalf("a probe with an account the inbound does not hold reached its service (%d)", reached.Load())
+	}
+}
+
+// An ordinary HTTPS server is not a node inbound, even when the record
+// pins its certificate (13 §5.4 rule 3). Trojan has no answer of its own, so
+// whatever the server says reaches the probe: a server that answers the
+// probe's bytes with any HTTP error must not count as the target's realm
+// service. Otherwise a member that knows the certificate hash of a service
+// in the relay's network publishes that address as its inbound and the
+// relay forwards into its network.
+func TestVerifierRefusesAPlainHTTPSServerPinnedAsATrojanInbound(t *testing.T) {
+	ip := hostAddress(t)
+	relay, target := nodeID(t, 51), nodeID(t, 52)
+	certificatePEM, keyPEM, pin := selfSigned(t)
+	certificate, err := tls.X509KeyPair([]byte(certificatePEM), []byte(keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := tls.Listen("tcp4", net.JoinHostPort(ip.String(), "0"), &tls.Config{Certificates: []tls.Certificate{certificate}})
+	if err != nil {
+		t.Skipf("cannot listen on %s", ip)
+	}
+	var served atomic.Int32
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served.Add(1)
+		http.Error(w, "internal service", http.StatusForbidden)
+	}), ReadHeaderTimeout: time.Second}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	address := netip.MustParseAddrPort(listener.Addr().String())
+
+	id, err := realm.NewRealmID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := realmkey.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := realmkey.NewKeyRing()
+	if err := keys.Install(id, realm.FirstEpoch, key, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	dialer, err := realmsync.NewXrayDialer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dialer.Close() })
+	probe := transit.ChannelProber(func(ctx context.Context, probe transit.Probe, service string) (net.Conn, error) {
+		return dialer.DialService(ctx, realmsync.Target{Node: probe.Node, Locator: probe.Locator, Address: probe.Address, Credential: probe.Credential}, service)
+	})
+	inbound := realmdir.InboundLocator{NodeID: target, InboundID: "t-main", Purpose: "node", Protocol: "trojan",
+		Network: realmdir.LocatorNetwork{Stream: true}, Transport: realmdir.LocatorTransport{Type: "tcp"},
+		Locators: []realmdir.Locator{{Address: address.String()}},
+		Security: realmdir.LocatorSecurity{Kind: "tls", TLSCertSHA256: pin, TLSServerName: "t.xtier.test"}}
+	members := []realmdir.Member{}
+	for _, node := range []identity.NodeID{relay, target} {
+		m := realmdir.Member{Node: node, Realm: id, ProfileEpoch: realm.FirstEpoch,
+			Profile: &realmdir.MemberProfile{NodeID: node, DisplayName: "n", Software: realmdir.Software{Rendr: "2.0.0"}}}
+		if node == target {
+			m.Inbounds = []realmdir.InboundLocator{inbound}
+		}
+		members = append(members, m)
+	}
+	view := realmdir.View{Self: id, Tree: realm.TreeSnapshot{Tree: realm.TreeOf(id),
+		Realms: []realm.TreeRealm{{ID: id, Epoch: realm.FirstEpoch, Members: []identity.NodeID{relay, target}}}},
+		Realms: []realmdir.RealmView{{ID: id, Epoch: realm.FirstEpoch, Held: true, Members: members}}}
+	snapshot := &transit.Snapshot{Self: relay, Trees: []realmdir.View{view}, Keys: keys}
+	verifier, err := transit.NewVerifier(transit.Config{Snapshot: func() *transit.Snapshot { return snapshot },
+		Probe: probe, LocalAddresses: func() []netip.Addr { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := realm.Principal{Class: realm.ClassRealm, Tree: realm.TreeOf(id), Realm: id, Epoch: realm.FirstEpoch, Tier: realm.TierFullControl}
+	if _, err := verifier.VerifyAddress(context.Background(), principal, ip.String(), address.Port(), transit.NetworkTCP); !errors.Is(err, transit.ErrTargetUnverified) {
+		t.Fatalf("an HTTPS server pinned as a Trojan inbound: %v (requests served %d)", err, served.Load())
 	}
 }

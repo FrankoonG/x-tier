@@ -43,7 +43,7 @@ func pipeDialer(t *testing.T, serve func(net.Conn)) (ServiceDialer, *string) {
 	}, &service
 }
 
-func TestChannelProberAcceptsAnyHTTPAnswerOfTheSyncService(t *testing.T) {
+func TestChannelProberAcceptsTheSyncServiceAnswer(t *testing.T) {
 	var request *http.Request
 	dial, service := pipeDialer(t, func(conn net.Conn) {
 		got, err := http.ReadRequest(bufio.NewReader(conn))
@@ -63,12 +63,26 @@ func TestChannelProberAcceptsAnyHTTPAnswerOfTheSyncService(t *testing.T) {
 	}
 }
 
-func TestChannelProberRefusesAnythingButAnHTTPAnswer(t *testing.T) {
+func TestChannelProberRefusesAnythingButTheSyncServiceAnswer(t *testing.T) {
 	credential := testCredential(t)
 	for name, serve := range map[string]func(net.Conn){
 		"closed":  func(net.Conn) {},
 		"garbage": func(conn net.Conn) { _, _ = io.WriteString(conn, "SSH-2.0-OpenSSH_9.6\r\n") },
 		"http/2":  func(conn net.Conn) { _, _ = io.WriteString(conn, "HTTP/2 200\r\n\r\n") },
+		// What an ordinary HTTPS server says to the bytes of a Trojan
+		// request: an HTTP error, but not the realm service's.
+		"bad request": func(conn net.Conn) {
+			_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request")
+		},
+		"other 405": func(conn net.Conn) {
+			_, _ = io.WriteString(conn, "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+		},
+		"405 as text": func(conn net.Conn) {
+			_, _ = io.WriteString(conn, "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: text/plain\r\nContent-Length: 23\r\n\r\n"+ProbeAnswerBody)
+		},
+		"200 json": func(conn net.Conn) {
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 23\r\n\r\n"+ProbeAnswerBody)
+		},
 		"too long": func(conn net.Conn) {
 			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nX: "+string(make([]byte, 64<<10)))
 		},
