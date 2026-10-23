@@ -44,13 +44,22 @@ type Candidate struct {
 	Address  string
 }
 
-// Shape is how a hop is reached (13 §1). Only the first hop is reached
-// directly from this node; mapping and nesting are chosen by the transit
-// planner (M4), so later hops carry no shape yet.
+// Shape is how a hop is reached (13 §1).
 type Shape string
 
 const (
+	// ShapeDirect: this node dials the hop's inbound itself.
 	ShapeDirect Shape = "direct"
+	// ShapeNested: this node speaks the hop's protocol inside the stream of
+	// the hop before it, which only carries the bytes (13 §6).
+	ShapeNested Shape = "nested"
+	// ShapeRelay: the hop is a transit node that maps one of its ports to
+	// the next hop (13 §5); Address is that port, and this node speaks no
+	// protocol of the relay's on it.
+	ShapeRelay Shape = "relay"
+	// ShapeMapped: this node speaks the hop's protocol to the port the
+	// relay hop before it maps to the hop's Address (13 §5.1).
+	ShapeMapped Shape = "mapped"
 )
 
 // Plan is the derived form of one route: per path, each hop's inbound and
@@ -73,6 +82,9 @@ type PathPlan struct {
 	// Exit lists the hops after a via-forward hand-off (13 §8). The rendr
 	// terminal compiles them with its own tier; this node does not.
 	Exit []NodeID `json:"exit,omitempty"`
+	// FateGroup names the paths that share an intermediate node (13 §9.4);
+	// empty for a path this node reaches directly.
+	FateGroup string `json:"fate_group,omitempty"`
 }
 
 // Transit reports a path whose intermediate hops need port mapping or
@@ -250,20 +262,16 @@ func planInTree(t Topology, tree realm.TreeID, path PathIntent, opts Options) (P
 	return out, nil
 }
 
-type addressChoice struct {
-	inbound Inbound
-	address string
-	public  bool
-}
-
-// deriveHop picks the hop's inbound and address (13 §7.2, §4.2): inbounds
+// Candidates lists the (inbound, address) pairs of node in tree that this
+// node may dial, in the order a hop is derived (13 §7.2, §4.2): inbounds
 // that carry streams and that accept allows, public addresses before
-// private ones, then by inbound ID, then in published order.
-func deriveHop(tree realm.TreeID, node NodeID, m Membership, accept func(Candidate) bool) (HopPlan, bool) {
+// private ones, then by inbound ID, then in published order. A member that
+// is behind publishes nothing usable.
+func Candidates(tree realm.TreeID, node NodeID, m Membership, accept func(Candidate) bool) []Candidate {
 	if m.Behind {
-		return HopPlan{}, false
+		return nil
 	}
-	var choices []addressChoice
+	var out []Candidate
 	for _, inbound := range m.Inbounds {
 		if !inbound.Stream || inbound.ID == "" {
 			continue
@@ -273,21 +281,32 @@ func deriveHop(tree realm.TreeID, node NodeID, m Membership, accept func(Candida
 			if accept != nil && !accept(candidate) {
 				continue
 			}
-			choices = append(choices, addressChoice{inbound: inbound, address: address, public: PublicAddress(address)})
+			out = append(out, candidate)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, pj := PublicAddress(out[i].Address), PublicAddress(out[j].Address)
+		if pi != pj {
+			return pi
+		}
+		return out[i].Inbound.ID < out[j].Inbound.ID
+	})
+	return out
+}
+
+// deriveHop picks the hop's inbound and address: the first of Candidates.
+func deriveHop(tree realm.TreeID, node NodeID, m Membership, accept func(Candidate) bool) (HopPlan, bool) {
+	choices := Candidates(tree, node, m, accept)
 	if len(choices) == 0 {
 		return HopPlan{}, false
 	}
-	sort.SliceStable(choices, func(i, j int) bool {
-		if choices[i].public != choices[j].public {
-			return choices[i].public
-		}
-		return choices[i].inbound.ID < choices[j].inbound.ID
-	})
-	chosen := choices[0]
-	return HopPlan{Node: node, Realm: m.Realm, Decision: m.Decision, InboundID: chosen.inbound.ID,
-		Protocol: chosen.inbound.Protocol, Address: chosen.address, Online: m.Online}, true
+	return choices[0].hop(m.Online), true
+}
+
+// hop is the derived hop that dials c.
+func (c Candidate) hop(online bool) HopPlan {
+	return HopPlan{Node: c.Node, Realm: c.Realm, Decision: c.Decision, InboundID: c.Inbound.ID,
+		Protocol: c.Inbound.Protocol, Address: c.Address, Online: online}
 }
 
 var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")

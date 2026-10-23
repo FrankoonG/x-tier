@@ -20,6 +20,9 @@ const (
 	CodeHandoffInvalid        = "route.handoff_invalid"
 	CodePathsTerminalMismatch = "route.paths_terminal_mismatch"
 	CodeHopNoUsableInbound    = "route.hop_no_usable_inbound"
+	// CodeNoPath: nothing reaches the terminal of an automatic path, neither
+	// directly nor through a transit node (13 §4.2, 15 transit/no-path).
+	CodeNoPath = "route.no_path"
 )
 
 type CompileError struct {
