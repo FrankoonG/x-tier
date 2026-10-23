@@ -15,6 +15,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/realmsync"
 	"github.com/FrankoonG/x-tier/internal/statestore"
+	"github.com/FrankoonG/x-tier/internal/xraybridge"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
@@ -170,6 +171,9 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 	if plane, ok := d.plane.(realmChannelPlane); ok {
 		service := runtime.service
 		plane.SetRealmHandler(func(ctx context.Context, conn *dataplane.RealmConn) error {
+			if conn.Service() == xraybridge.ServiceControl {
+				return service.ServeControl(ctx, conn, d.serveRemoteControl)
+			}
 			return service.ServeConn(ctx, conn)
 		})
 	}
