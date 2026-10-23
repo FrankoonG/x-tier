@@ -416,3 +416,69 @@ func TestHandoverCannotReachAnotherTree(t *testing.T) {
 		t.Fatal("Y was re-keyed from another tree")
 	}
 }
+
+// forgeHandover writes a hand-over by writer that gives recipient, as a
+// member of as, a key of writer's own choosing for id below parent.
+func forgeHandover(t *testing.T, writer, recipient *realNode, own, id, parent, as realm.RealmID, epoch realm.Epoch) HandoverRecord {
+	t.Helper()
+	material, ok := writer.store.keys.at(own, 1)
+	if !ok {
+		t.Fatal("no key")
+	}
+	fingerprint, err := writer.store.keys.fingerprint(material, id, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := HandoverRecord{Header: HandoverHeader{Version: handoverVersion, Initiator: writer.identity.Public(),
+		Keys: []HandoverKey{{Realm: id, Epoch: epoch, Parent: parent, Fingerprint: fingerprint}}}}
+	digest, err := record.Header.HeaderDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := writer.store.keys.seal(recipient.recipient.Public(), realmkeyContext(id, epoch, recipient.identity.NodeID(), digest), material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Sealed = []HandoverCopy{{Recipient: recipient.identity.NodeID(), Realm: id, As: as, Sealed: sealed}}
+	resignHandover(t, writer, &record)
+	return record
+}
+
+// A holder below cannot make an ancestor's node keep realms without bound:
+// made-up realms a descendant's member hands up stop at the tree limit.
+func TestHandoverStopsAtTheTreeLimit(t *testing.T) {
+	f := newAdoptFixture(t)
+	view := f.view(false)
+	tree := realm.TreeOf(f.X)
+	if _, err := f.x2.store.ApplyHandover(tree, mustHandover(t, f), view); err != nil {
+		t.Fatal(err)
+	}
+	for range realm.MaxTreeRealms + 4 {
+		id, err := realm.NewRealmID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := forgeHandover(t, f.y1, f.x2, f.Y, id, f.Y, f.X, 1)
+		if _, err := f.x2.store.ApplyHandover(tree, record, view); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := 0
+	for _, info := range f.x2.store.Realms() {
+		if info.Tree == tree && (info.Status == StatusCurrent || info.Status == StatusBehind) {
+			held++
+		}
+	}
+	if held != realm.MaxTreeRealms {
+		t.Fatalf("x2 holds %d realms of the tree, want the limit %d", held, realm.MaxTreeRealms)
+	}
+}
+
+func mustHandover(t *testing.T, f *adoptFixture) HandoverRecord {
+	t.Helper()
+	record, err := f.x1.store.Handover([]realm.RealmID{f.Y}, []HandoverRecipient{{Node: f.x2.identity.NodeID(), As: f.X}}, f.view(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}

@@ -632,6 +632,14 @@ func (s *Store) ApplyHandover(tree realm.TreeID, record HandoverRecord, view Vie
 		if value != nil && value.active() && value.Epoch > key.Epoch {
 			continue
 		}
+		if (value == nil || !value.active()) && s.activeInTreeLocked(tree) >= realm.MaxTreeRealms {
+			// A tree has at most MaxTreeRealms realms (12 §6.2): a holder
+			// below cannot make this node keep realms without bound, such
+			// as made-up ones its view will never place.
+			security("handover_tree_full")
+			ledger = true
+			continue
+		}
 		material, err := s.keys.open(realmkeyContext(key.Realm, key.Epoch, s.self(), digest), mine.Sealed)
 		if err != nil {
 			security("handover_bad_copy")
@@ -693,6 +701,18 @@ func (s *Store) ApplyHandover(tree realm.TreeID, record HandoverRecord, view Vie
 		return HandoverResult{}, err
 	}
 	return result, nil
+}
+
+// activeInTreeLocked counts the realms of tree this node holds now, its own
+// included.
+func (s *Store) activeInTreeLocked(tree realm.TreeID) int {
+	count := 0
+	for _, value := range s.realms {
+		if value.Tree == tree && value.active() {
+			count++
+		}
+	}
+	return count
 }
 
 // Position is a realm's place in its tree as the directory sees it.
