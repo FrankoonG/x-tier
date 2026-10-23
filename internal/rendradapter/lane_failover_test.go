@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,9 +54,11 @@ func carrierListener(t *testing.T, target *Runtime) string {
 // it and every connection through it, as when the relay dies.
 type link struct {
 	listener net.Listener
-	mu       sync.Mutex
-	conns    []net.Conn
-	dead     bool
+	// blocked refuses new dials, as a path that is down does.
+	blocked atomic.Bool
+	mu      sync.Mutex
+	conns   []net.Conn
+	dead    bool
 }
 
 func newLink(t *testing.T, target string) *link {
@@ -114,6 +115,9 @@ func (l *link) kill() {
 func (l *link) lane(name, fateGroup string, observer LaneObserver) *CarrierBinding {
 	address := l.listener.Addr().String()
 	return &CarrierBinding{Name: name, FateGroup: fateGroup, Observer: observer, Dial: func(ctx context.Context) (net.Conn, error) {
+		if l.blocked.Load() {
+			return nil, errors.New("path down")
+		}
 		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	}}
 }
@@ -140,11 +144,13 @@ func TestStrategiesFailOverAcrossDirectMappedAndNestedLanes(t *testing.T) {
 				links := map[string]*link{"direct": newLink(t, inbound), "mapped": newLink(t, inbound), "nested": newLink(t, inbound)}
 				observers := map[string]*countingObserver{"direct": {}, "mapped": {}, "nested": {}}
 				groups := map[string]string{"direct": "", "mapped": "r:00000000000000a1", "nested": "r:00000000000000a2"}
-				// The victim leads, so it carries the session before it dies
-				// whatever the strategy schedules first.
+				// Only the victim's path is up while the session opens, so it
+				// carries the session whatever the strategy would pick; the
+				// others come up before it dies.
 				group := &CarrierBinding{Strategy: strategy}
-				for _, name := range append([]string{victim}, slices.DeleteFunc([]string{"direct", "mapped", "nested"}, func(n string) bool { return n == victim })...) {
+				for _, name := range []string{"direct", "mapped", "nested"} {
 					group.Children = append(group.Children, links[name].lane(name, groups[name], observers[name]))
+					links[name].blocked.Store(name != victim)
 				}
 				conn, err := origin.DialWithCarrier(ctx, "failover-"+strategy, destinationFromAddr(t, echo.Addr().String()), group)
 				if err != nil {
@@ -154,9 +160,22 @@ func TestStrategiesFailOverAcrossDirectMappedAndNestedLanes(t *testing.T) {
 				_ = conn.SetDeadline(time.Now().Add(25 * time.Second))
 				chunk := bytes.Repeat([]byte(strategy+"/"+victim+" lane bytes|"), 2048)
 				const chunks = 48
+				first := make([]byte, len(chunk))
+				if _, err := conn.Write(chunk); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.ReadFull(conn, first); err != nil || !bytes.Equal(first, chunk) {
+					t.Fatalf("session did not open on the %s lane: %v", victim, err)
+				}
+				if observers[victim].opened.Load() == 0 {
+					t.Fatalf("the %s lane did not carry the session", victim)
+				}
+				for _, l := range links {
+					l.blocked.Store(false)
+				}
 				written := make(chan error, 1)
 				go func() {
-					for i := 0; i < chunks; i++ {
+					for i := 1; i < chunks; i++ {
 						if i == chunks/3 {
 							links[victim].kill()
 						}
@@ -168,20 +187,19 @@ func TestStrategiesFailOverAcrossDirectMappedAndNestedLanes(t *testing.T) {
 					}
 					written <- nil
 				}()
-				got := make([]byte, len(chunk)*chunks)
+				got := make([]byte, len(chunk)*(chunks-1))
 				if _, err := io.ReadFull(conn, got); err != nil {
 					t.Fatalf("session did not survive the %s lane: %v", victim, err)
 				}
-				if want := bytes.Repeat(chunk, chunks); !bytes.Equal(got, want) {
+				if want := bytes.Repeat(chunk, chunks-1); !bytes.Equal(got, want) {
 					t.Fatal("bytes changed across the failover")
 				}
 				if err := <-written; err != nil {
 					t.Fatal(err)
 				}
-				// The victim carried the session and lost its carrier; another
-				// lane took over.
-				if observers[victim].opened.Load() == 0 || observers[victim].closed.Load() == 0 {
-					t.Fatalf("the %s lane never carried the session: opened=%d closed=%d", victim, observers[victim].opened.Load(), observers[victim].closed.Load())
+				// The victim lost its carrier; another lane took over.
+				if observers[victim].closed.Load() == 0 {
+					t.Fatalf("the %s lane's carrier never closed", victim)
 				}
 				others := 0
 				for name, o := range observers {
