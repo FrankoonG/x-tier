@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,7 +38,20 @@ func TestLinkTargetsFollowTheClientDialRule(t *testing.T) {
 		{Node: a, Inbounds: []realmdir.InboundLocator{locator("vless", "tcp", "11.18.0.2:9999")}},
 	}}}}}
 	targets := linkTargets(self, views)
-	if len(targets) != 1 || targets[0].node != a || targets[0].address != "11.18.0.2:8444" {
+	if len(targets) != 1 || targets[0].node != a || !slices.Equal(targets[0].addresses, []string{"11.18.0.2:8444"}) {
+		t.Fatalf("targets = %+v", targets)
+	}
+}
+
+// A member with a private card and a public one is sampled at both, public
+// first, whatever order it published them in (13 §4.2).
+func TestLinkTargetsPutPublicAddressesFirst(t *testing.T) {
+	self, relay := identity.NodeID("self"), identity.NodeID("relay")
+	in := locator("vless", "tcp", "10.89.1.10:8443")
+	in.Locators = append(in.Locators, realmdir.Locator{Address: "11.18.0.11:8443"})
+	views := []realmdir.View{{Realms: []realmdir.RealmView{{Members: []realmdir.Member{{Node: relay, Inbounds: []realmdir.InboundLocator{in}}}}}}}
+	targets := linkTargets(self, views)
+	if len(targets) != 1 || !slices.Equal(targets[0].addresses, []string{"11.18.0.11:8443", "10.89.1.10:8443"}) {
 		t.Fatalf("targets = %+v", targets)
 	}
 }
@@ -52,8 +66,10 @@ func TestLinkSamplesAndRouteLaneHealth(t *testing.T) {
 		_ = server.Close()
 		return client, nil
 	}
-	samples := sampleLinks(context.Background(), []linkTarget{{node: up, address: "11.18.0.8:1"}, {node: down, address: "11.18.0.9:1"}}, dial, time.Now)
-	if !samples[up].healthy || samples[down].healthy {
+	either := identity.NodeID("either")
+	samples := sampleLinks(context.Background(), []linkTarget{{node: up, addresses: []string{"11.18.0.8:1"}},
+		{node: down, addresses: []string{"11.18.0.9:1"}}, {node: either, addresses: []string{"11.18.0.9:1", "11.18.0.8:1"}}}, dial, time.Now)
+	if !samples[up].healthy || samples[down].healthy || !samples[either].healthy {
 		t.Fatalf("samples = %+v", samples)
 	}
 	d := &Daemon{}
@@ -84,7 +100,7 @@ func TestNewLinkTargetsAreSampledWithoutDroppingTheRound(t *testing.T) {
 		t.Fatalf("before any round: unsampled = %+v", got)
 	}
 	l.set(map[identity.NodeID]linkSample{old: {healthy: true}})
-	got := l.unsampled([]linkTarget{{node: old, address: "11.18.0.1:1"}, {node: fresh, address: "11.18.0.2:1"}})
+	got := l.unsampled([]linkTarget{{node: old, addresses: []string{"11.18.0.1:1"}}, {node: fresh, addresses: []string{"11.18.0.2:1"}}})
 	if len(got) != 1 || got[0].node != fresh {
 		t.Fatalf("unsampled = %+v", got)
 	}
