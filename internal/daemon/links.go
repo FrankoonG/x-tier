@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -99,16 +100,25 @@ func linkTargets(self identity.NodeID, views []realmdir.View) []linkTarget {
 }
 
 // linkAddress is the first published address a TCP connection can test:
-// a stream inbound (not Hysteria 2's QUIC) under the client dial rule.
+// a stream inbound (not Hysteria 2's QUIC) under the client dial rule. A
+// sample is never sent to a loopback or link-local address, which the rule
+// allows for isolated plaintext test endpoints: a member could otherwise
+// make this node probe its own local services every interval.
 func linkAddress(inbounds []realmdir.InboundLocator) (string, bool) {
 	for _, inbound := range inbounds {
 		if !inbound.Network.Stream || inbound.Transport.Type == "quic" {
 			continue
 		}
 		for _, locator := range inbound.Locators {
-			if realmsync.DialableAddress(inbound, locator.Address) == nil {
-				return locator.Address, true
+			if realmsync.DialableAddress(inbound, locator.Address) != nil {
+				continue
 			}
+			if host, _, err := net.SplitHostPort(locator.Address); err == nil {
+				if ip, err := netip.ParseAddr(host); err == nil && (ip.Unmap().IsLoopback() || ip.Unmap().IsLinkLocalUnicast()) {
+					continue
+				}
+			}
+			return locator.Address, true
 		}
 	}
 	return "", false

@@ -19,12 +19,19 @@ func locator(protocol, transport, address string) realmdir.InboundLocator {
 		Security: realmdir.LocatorSecurity{Kind: "reality"}}
 }
 
+func plainLocator(address string) realmdir.InboundLocator {
+	l := locator("vless", "tcp", address)
+	l.Security = realmdir.LocatorSecurity{Kind: "none"}
+	return l
+}
+
 func TestLinkTargetsFollowTheClientDialRule(t *testing.T) {
 	self, a, b, c := identity.NodeID("self"), identity.NodeID("a"), identity.NodeID("b"), identity.NodeID("c")
 	views := []realmdir.View{{Realms: []realmdir.RealmView{{Members: []realmdir.Member{
 		{Node: self, Inbounds: []realmdir.InboundLocator{locator("vless", "tcp", "11.18.0.1:8443")}},
 		{Node: a, Inbounds: []realmdir.InboundLocator{locator("hysteria2", "quic", "11.18.0.2:8443"), locator("vless", "tcp", "11.18.0.2:8444")}},
 		{Node: b, Inbounds: []realmdir.InboundLocator{locator("vless", "tcp", "127.0.0.1:8443")}},
+		{Node: "plain", Inbounds: []realmdir.InboundLocator{plainLocator("127.0.0.1:2443")}},
 		{Node: c},
 	}}}}, {Realms: []realmdir.RealmView{{Members: []realmdir.Member{
 		{Node: a, Inbounds: []realmdir.InboundLocator{locator("vless", "tcp", "11.18.0.2:9999")}},
