@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/FrankoonG/x-tier/internal/configops"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
 	"github.com/FrankoonG/x-tier/internal/realmkey"
@@ -16,7 +17,11 @@ import (
 // a member whenever the runtime is reachable, and a last-layer mark is
 // written on the fixture tree (or on the link of a realm adopted here).
 
-var _ configops.RealmTreeRuntime = (*Runtime)(nil)
+var (
+	_ configops.RealmTreeRuntime  = (*Runtime)(nil)
+	_ configops.RealmLinkObserver = (*Runtime)(nil)
+	_ configops.RealmWayObserver  = (*Runtime)(nil)
+)
 
 type adoptedLink struct {
 	parent    realm.RealmID
@@ -134,4 +139,14 @@ func (r *Runtime) SetLastLayer(_ context.Context, _ realm.RealmID, children []re
 		}
 	}
 	return nil
+}
+
+// RealmLinks is configops.RealmLinkObserver: the samples set in Links.
+func (r *Runtime) RealmLinks() map[identity.NodeID]configops.LinkView {
+	return r.Links
+}
+
+// RealmWays is configops.RealmWayObserver: the ways set in Ways.
+func (r *Runtime) RealmWays() map[realm.TreeID]map[identity.NodeID]configops.LinkView {
+	return r.Ways
 }

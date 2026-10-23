@@ -141,15 +141,15 @@ func (s *Server) handleRealmCredentials(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleRealmTree(w http.ResponseWriter, r *http.Request) {
 	realmRead(s, w, r.Body, func(r *controlapi.RealmTreeRequest) int { return r.APIVersion }, func(request controlapi.RealmTreeRequest) (any, error) {
-		tree := realm.TreeID("")
+		within := realm.RealmID("")
 		if request.Tree != "" {
 			id, err := configops.ParseRealmID(request.Tree)
 			if err != nil {
 				return nil, err
 			}
-			tree = realm.TreeOf(id)
+			within = id
 		}
-		return configops.RealmTrees(s.realmRuntime(), tree)
+		return configops.RealmTrees(s.realmRuntime(), within)
 	})
 }
 

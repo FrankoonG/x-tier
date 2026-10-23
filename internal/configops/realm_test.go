@@ -122,7 +122,7 @@ func TestRealmReadsOfAMember(t *testing.T) {
 	if err != nil || len(trees.Trees) != 1 || len(trees.Trees[0].Nodes) != 3 || trees.Trees[0].SelfRealm != p.ID {
 		t.Fatalf("trees=%+v err=%v", trees, err)
 	}
-	if _, err := configops.RealmTrees(rt, realm.TreeID("realm-AAAAAAAAAAAAAAAAAAAAAAAAAA")); err == nil {
+	if _, err := configops.RealmTrees(rt, realm.RealmID("realm-AAAAAAAAAAAAAAAAAAAAAAAAAA")); err == nil {
 		t.Fatal("an unknown tree was answered")
 	}
 	expectNoSecret(t, "tree", trees, rt)

@@ -2,7 +2,9 @@ package configops
 
 import (
 	"cmp"
+	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
@@ -127,7 +129,10 @@ type AddressView struct {
 }
 
 // LinkView is how this node currently reaches another (16 §3.3, §4.7):
-// direct, mapped, nested, handoff, none or unobserved.
+// direct, mapped, nested, handoff, none or unobserved. Via is the transit
+// node of a mapped or nested way and Port the port it maps. Healthy,
+// LatencyMS and SampledAt are absent when the observer has not measured
+// them; they are never zero for "unknown" (16 A-004).
 type LinkView struct {
 	Shape     string          `json:"shape"`
 	Via       identity.NodeID `json:"via,omitempty"`
@@ -146,6 +151,44 @@ const (
 	LinkNone       = "none"
 	LinkUnobserved = "unobserved"
 )
+
+// Ways of reaching a node (13 §4: the planner's realisations).
+const (
+	LinkDirect = "direct"
+	LinkMapped = "mapped"
+	LinkNested = "nested"
+)
+
+// PlannedLink is the way the transit planner decided for a target (13
+// §4.2) as the map shows it: shape is the realisation's (direct, mapped,
+// nested or none), via its transit node, listen the host:port the relay
+// maps for this node, and decided when it was chosen. ok is false for a
+// shape the map does not know, or a relayed shape without its relay. The
+// planner reports no health or latency of its own, so neither is set: they
+// stay unobserved rather than guessed.
+func PlannedLink(shape string, via identity.NodeID, listen string, decided time.Time) (LinkView, bool) {
+	link := LinkView{Shape: shape}
+	switch shape {
+	case LinkDirect, LinkNone:
+	case LinkNested, LinkMapped:
+		if via == "" {
+			return LinkView{}, false
+		}
+		link.Via = via
+		if _, port, err := net.SplitHostPort(listen); err == nil && shape == LinkMapped {
+			if value, err := strconv.ParseUint(port, 10, 16); err == nil {
+				link.Port = uint16(value)
+			}
+		}
+	default:
+		return LinkView{}, false
+	}
+	if !decided.IsZero() {
+		at := decided.UTC()
+		link.SampledAt = &at
+	}
+	return link, true
+}
 
 // EventList is /v1/domain/realms/events, newest first (16 §3.5).
 type EventList struct {
@@ -187,9 +230,14 @@ type TreeList struct {
 	Trees []TreeView `json:"trees"`
 }
 
-// TreeView is one tree as this node sees it.
+// TreeView is one tree as this node sees it: the realms of its directory
+// view (the tree it recognises, 12 §4.1), each with this node's tier and
+// the reason chain from realm.Evaluate, and every member of them with how
+// this node reaches it. Top is the top-level realm of the view, the one the
+// panel names the tree after; Tree is this node's local key for it.
 type TreeView struct {
 	Tree      realm.TreeID    `json:"tree"`
+	Top       realm.RealmID   `json:"top"`
 	SelfRealm realm.RealmID   `json:"self_realm"`
 	Realms    []RealmSummary  `json:"realms"`
 	Nodes     []TreeNodeView  `json:"nodes"`
@@ -232,6 +280,7 @@ type realmReader struct {
 	self    map[realm.TreeID]realm.RealmID
 	views   map[realm.TreeID]realmdir.View
 	links   map[identity.NodeID]LinkView
+	ways    map[realm.TreeID]map[identity.NodeID]LinkView
 }
 
 func newRealmReader(runtime RealmRuntime) (*realmReader, error) {
@@ -255,6 +304,9 @@ func newRealmReader(runtime RealmRuntime) (*realmReader, error) {
 	if observer, ok := runtime.(RealmLinkObserver); ok {
 		r.links = observer.RealmLinks()
 	}
+	if observer, ok := runtime.(RealmWayObserver); ok {
+		r.ways = observer.RealmWays()
+	}
 	return r, nil
 }
 
@@ -275,9 +327,22 @@ func (r *realmReader) tier(tree realm.TreeID, id realm.RealmID) *TierView {
 	return nil
 }
 
-func (r *realmReader) link(node identity.NodeID) LinkView {
-	if link, ok := r.links[node]; ok && link.Shape != "" {
-		return link
+// link is how this node reaches node in tree: the way the planner decided
+// there, with the direct sample's health and latency when the way is
+// direct; the direct sample alone without a decided way; unobserved
+// without either.
+func (r *realmReader) link(tree realm.TreeID, node identity.NodeID) LinkView {
+	sample, sampled := r.links[node]
+	sampled = sampled && sample.Shape != ""
+	way, decided := r.ways[tree][node]
+	switch {
+	case decided && way.Shape == LinkDirect && sampled && sample.Shape == LinkDirect:
+		way.Healthy, way.LatencyMS, way.SampledAt = sample.Healthy, sample.LatencyMS, sample.SampledAt
+		return way
+	case decided && way.Shape != "":
+		return way
+	case sampled:
+		return sample
 	}
 	return LinkView{Shape: LinkUnobserved}
 }
@@ -436,7 +501,7 @@ func RealmMembers(runtime RealmRuntime, cfg configstore.Config, id realm.RealmID
 	uses := routeUses(cfg)
 	out := MemberList{RealmID: id, Members: []MemberView{}}
 	add := func(node identity.NodeID, epoch realm.Epoch, behind, self bool) {
-		member := MemberView{NodeID: node, Epoch: epoch, Behind: behind, Self: self, RoutesUsing: uses[node], Link: r.link(node)}
+		member := MemberView{NodeID: node, Epoch: epoch, Behind: behind, Self: self, RoutesUsing: uses[node], Link: r.link(summary.Tree, node)}
 		if entry, ok := directory[node]; ok {
 			online := entry.Presence != nil
 			member.Online = &online
@@ -510,20 +575,23 @@ func RealmCredentials(runtime RealmRuntime, id realm.RealmID, inboundID string) 
 	return out, nil
 }
 
-// RealmTrees answers /v1/domain/realms/tree for one tree, or for every tree
-// this node is a member of when tree is empty.
-func RealmTrees(runtime RealmRuntime, tree realm.TreeID) (TreeList, error) {
+// RealmTrees answers /v1/domain/realms/tree for every tree this node is a
+// member of when within is empty, otherwise for the one tree that contains
+// realm within: this node's own realm there, the top-level realm the map is
+// named after, or any realm it holds or sees in that tree.
+func RealmTrees(runtime RealmRuntime, within realm.RealmID) (TreeList, error) {
 	r, err := newRealmReader(runtime)
 	if err != nil {
 		return TreeList{}, err
 	}
 	trees := make([]realm.TreeID, 0, len(r.self))
-	for id := range r.self {
-		if tree == "" || id == tree {
+	if within == "" {
+		for id := range r.self {
 			trees = append(trees, id)
 		}
-	}
-	if tree != "" && len(trees) == 0 {
+	} else if tree, ok := r.treeOf(within); ok {
+		trees = append(trees, tree)
+	} else {
 		return TreeList{}, realmError(CodeRealmUnknown, realmstate.ErrUnknownRealm)
 	}
 	slices.Sort(trees)
@@ -533,6 +601,32 @@ func RealmTrees(runtime RealmRuntime, tree realm.TreeID) (TreeList, error) {
 		out.Trees = append(out.Trees, r.treeView(id, self))
 	}
 	return out, nil
+}
+
+// treeOf finds the tree, among the ones this node is a member of, that
+// contains realm id.
+func (r *realmReader) treeOf(id realm.RealmID) (realm.TreeID, bool) {
+	for tree, self := range r.self {
+		if self == id {
+			return tree, true
+		}
+	}
+	if info, ok := r.held[id]; ok {
+		if _, member := r.self[info.Tree]; member {
+			return info.Tree, true
+		}
+	}
+	for tree, view := range r.views {
+		if _, ok := view.Realm(id); !ok {
+			continue
+		}
+		// Only a realm the tree lists for this node: one the view carries
+		// but this node may not see is not named back to it.
+		if _, listable := r.summary(tree, id); listable {
+			return tree, true
+		}
+	}
+	return "", false
 }
 
 func (r *realmReader) selfNode() identity.NodeID {
@@ -551,7 +645,10 @@ func (r *realmReader) selfNode() identity.NodeID {
 }
 
 func (r *realmReader) treeView(tree realm.TreeID, self identity.NodeID) TreeView {
-	out := TreeView{Tree: tree, SelfRealm: r.self[tree], Realms: []RealmSummary{}, Nodes: []TreeNodeView{}}
+	out := TreeView{Tree: tree, Top: r.self[tree], SelfRealm: r.self[tree], Realms: []RealmSummary{}, Nodes: []TreeNodeView{}}
+	if above := ancestorsOf(r, tree, r.self[tree]); len(above) > 0 {
+		out.Top = above[len(above)-1]
+	}
 	view, ok := r.views[tree]
 	if !ok {
 		if summary, ok := r.summary(tree, r.self[tree]); ok {
@@ -568,7 +665,7 @@ func (r *realmReader) treeView(tree realm.TreeID, self identity.NodeID) TreeView
 		out.Realms = append(out.Realms, summary)
 		for _, m := range listed.Members {
 			node := TreeNodeView{NodeID: m.Node, RealmID: listed.ID, Self: m.Node == self, TierView: summary.TierView,
-				Online: m.Presence != nil, Behind: m.Behind, Addresses: addressesOf(m.Inbounds), Link: r.link(m.Node)}
+				Online: m.Presence != nil, Behind: m.Behind, Addresses: addressesOf(m.Inbounds), Link: r.link(tree, m.Node)}
 			if m.Profile != nil {
 				node.DisplayName, node.Transit = m.Profile.DisplayName, m.Profile.Transit
 			}

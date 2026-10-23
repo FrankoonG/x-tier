@@ -41,6 +41,10 @@ type Runtime struct {
 	// dialable, 12 §14.2).
 	Addresses map[identity.NodeID]string
 	Accounts  []configops.NodeAccount
+	// Links are the direct samples RealmLinks reports, and Ways the
+	// decided ways RealmWays reports per tree.
+	Links map[identity.NodeID]configops.LinkView
+	Ways  map[realm.TreeID]map[identity.NodeID]configops.LinkView
 	// Unreachable makes every network step fail as the realm channel
 	// would without a reachable peer.
 	Unreachable bool

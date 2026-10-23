@@ -514,15 +514,15 @@ func runRealmRead(g globals, runtime configops.RealmRuntime, call realmCall) (an
 		}
 		return configops.RealmCredentials(runtime, id, body.InboundID)
 	case controlapi.RealmTreeRequest:
-		tree := realm.TreeID("")
+		within := realm.RealmID("")
 		if body.Tree != "" {
 			id, err := parse(body.Tree)
 			if err != nil {
 				return nil, err
 			}
-			tree = realm.TreeOf(id)
+			within = id
 		}
-		return configops.RealmTrees(runtime, tree)
+		return configops.RealmTrees(runtime, within)
 	}
 	return nil, realmUsageError()
 }
