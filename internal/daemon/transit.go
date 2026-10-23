@@ -221,26 +221,3 @@ func transitLeaseFaulted(state string) bool {
 	}
 	return true
 }
-
-// TransitView is this node's side of the transit view (13 §12.3): the
-// mappings it grants as a transit node, and the version 1 kernel tables it
-// removed when it started.
-type TransitView struct {
-	realmsync.TransitStatus
-	LegacySwept []forwarding.LegacyKernelTable `json:"legacy_swept,omitempty"`
-}
-
-// TransitStatus returns the transit view (GET /v1/domain/transit, 14 WP4.4).
-func (d *Daemon) TransitStatus(ctx context.Context) (TransitView, error) {
-	d.transit.mu.Lock()
-	service, swept := d.transit.service, d.transit.swept
-	d.transit.mu.Unlock()
-	if service == nil {
-		return TransitView{}, errTransitUnavailable
-	}
-	status, err := service.Status(ctx)
-	if err != nil {
-		return TransitView{}, err
-	}
-	return TransitView{TransitStatus: status, LegacySwept: swept}, nil
-}

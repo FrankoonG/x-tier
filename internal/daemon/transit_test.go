@@ -129,8 +129,8 @@ func TestTransitJournalFailureIsReported(t *testing.T) {
 			t.Errorf("%s does not degrade the daemon", state)
 		}
 	}
-	if _, err := d.TransitStatus(context.Background()); !errors.Is(err, errTransitUnavailable) {
-		t.Fatalf("transit view = %v", err)
+	if view, err := d.TransitView(context.Background()); err != nil || view.Provided.Available || view.Provided.Failure != "journal_unavailable" {
+		t.Fatalf("transit view = %+v, %v", view.Provided, err)
 	}
 }
 
