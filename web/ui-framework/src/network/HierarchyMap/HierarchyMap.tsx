@@ -25,6 +25,7 @@ import { useMeasure } from '../../hooks/useMeasure';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import {
   computeHierarchyLayout,
+  DEFAULT_HIERARCHY_LAYOUT,
   placeholderKey,
   type HierarchyLayout,
   type HierarchyLayoutOptions,
@@ -334,20 +335,33 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
     return map;
   }, [items, groupById]);
 
+  const { ref: measureRef, size } = useMeasure<HTMLDivElement>();
+
+  // On a narrow viewport a group takes fewer columns, so one group's row of
+  // items is never wider than the viewport at the zoom the map opens at when
+  // the whole tree cannot fit (hiddenBelow): the opening view then shows the
+  // viewer's own group whole instead of clipping its first and last cards.
+  const viewportWidth = size?.width ?? 0;
+  const columns = useMemo(() => {
+    const base = { ...DEFAULT_HIERARCHY_LAYOUT, ...layoutOptions };
+    if (!interactive || viewportWidth <= 0 || hiddenBelow <= 0) return base.columns;
+    const room = (viewportWidth - FIT_MARGIN * 2) / hiddenBelow - base.padding * 2 + base.itemGap;
+    return Math.max(1, Math.min(base.columns, Math.floor(room / (base.itemWidth + base.itemGap))));
+  }, [interactive, viewportWidth, hiddenBelow, layoutOptions]);
+
   const layout = useMemo(
     () =>
       computeHierarchyLayout({
         groups: groups.map((g) => ({ id: g.id, parent: g.parent, itemCount: itemsByGroup.get(g.id)?.length ?? 0 })),
         expanded,
         itemsExpanded,
-        options: { maxItemsPerGroup, ...layoutOptions },
+        options: { maxItemsPerGroup, ...layoutOptions, columns },
       }),
-    [groups, itemsByGroup, expanded, itemsExpanded, maxItemsPerGroup, layoutOptions],
+    [groups, itemsByGroup, expanded, itemsExpanded, maxItemsPerGroup, layoutOptions, columns],
   );
 
   /* -- Viewport ------------------------------------------------------------- */
 
-  const { ref: measureRef, size } = useMeasure<HTMLDivElement>();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const setViewportNode = useCallback(
     (node: HTMLDivElement | null) => {
