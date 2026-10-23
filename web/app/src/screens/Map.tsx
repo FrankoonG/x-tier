@@ -158,7 +158,17 @@ export function RealmMapScreen() {
         <div style={{ flex: 1, minInlineSize: 0, display: 'grid' }}>
           {view || read.loading ? (
             <RealmMap label={t('map.label', { name: top?.name ?? '' })} view={view ?? { tree, self_realm: '', realms: [], nodes: [] }}
-              loading={!view && read.loading} overlays={overlays} selected={selected} onSelect={select}
+              loading={!view && read.loading} overlays={overlays} selected={selected}
+              onSelect={(node) => {
+                // Opening the docked drawer narrows the map. Taking the view
+                // over first keeps the zoom the operator was reading at, and
+                // the chosen card is centred again once the map has narrowed.
+                if (node && !selected && docked) {
+                  api.current?.centerOn(node);
+                  window.setTimeout(() => api.current?.centerOn(node), 180);
+                }
+                select(node);
+              }}
               onOpenRealm={(id) => navigate('realm', null, `id=${encodeURIComponent(id)}`)}
               expanded={expanded ?? undefined} onExpandedChange={setExpanded} apiRef={api} toolbar={toolbar}
               emptyOverlay={onlySelf ? t('map.onlySelf') : undefined} />

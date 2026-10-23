@@ -17,7 +17,8 @@
 import { useMemo, type ReactNode, type Ref } from 'react';
 import {
   Badge, HealthBar, HierarchyMap, HierarchyMapCard, HierarchyMapHeader, HierarchyMapLegend, HierarchyMapRouteSwatch,
-  HierarchyMapTreeSwatch, IconClock, IconGlobe, IconRelay, StatusDot, Tag,
+  HierarchyMapTreeSwatch, IconClock, IconGlobe, IconRelay, StatusDot, StratumStringsProvider, Tag,
+  type StratumStringsOverrides,
   type HierarchyMapApi, type HierarchyMapGroup, type HierarchyMapItem, type HierarchyMapOverlay,
 } from '@stratum/ui';
 import type { TreeNodeView, TreeView } from '../api/realms';
@@ -190,7 +191,25 @@ export function RealmMap(props: RealmMapProps) {
     ]} />
   ) : undefined;
 
+  // The map's groups are realms and its items nodes: say so, here only.
+  const words = useMemo<StratumStringsOverrides>(() => {
+    const plural = (count: number, one: Parameters<typeof t>[0], other: Parameters<typeof t>[0], vars: Record<string, string | number> = {}) =>
+      t(count === 1 ? one : other, { count, ...vars });
+    return { hierarchyMap: {
+      emptyGroup: t('map.words.emptyGroup'),
+      moreItemsLabel: (count: number, group: string) => t('map.words.moreItemsLabel', { count, group }),
+      showFewerLabel: (group: string) => t('map.words.showFewerLabel', { group }),
+      subgroups: (count: number) => plural(count, 'map.words.childRealms.one', 'map.words.childRealms.other'),
+      collapse: (count: number, group: string) => plural(count, 'map.words.collapse.one', 'map.words.collapse.other', { group }),
+      collapsedSummary: (groups: number, items: number) => t('map.words.summary', {
+        realms: plural(groups, 'map.words.realms.one', 'map.words.realms.other'),
+        nodes: plural(items, 'map.words.nodes.one', 'map.words.nodes.other'),
+      }),
+    } };
+  }, [t]);
+
   return (
+    <StratumStringsProvider strings={words}>
     <HierarchyMap className={props.className} label={props.label} groups={groups} items={items} overlays={drawn}
       interactive={interactive}
       selectedItemId={selected}
@@ -199,5 +218,6 @@ export function RealmMap(props: RealmMapProps) {
       onGroupHeaderClick={onOpenRealm ? (group) => onOpenRealm(group.id) : undefined}
       expanded={props.expanded} onExpandedChange={props.onExpandedChange}
       toolbar={props.toolbar} legend={legend} emptyOverlay={props.emptyOverlay} loading={props.loading} apiRef={props.apiRef} />
+    </StratumStringsProvider>
   );
 }

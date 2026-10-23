@@ -3313,6 +3313,18 @@ export const en = {
   'overview.realms': 'Realms',
   'overview.realmsSummary': '{trees} trees · {realms} realms · {state}',
   'overview.realmsNone': 'This node is not in a realm yet.',
+  'map.words.emptyGroup': 'No members',
+  'map.words.moreItemsLabel': 'Show {count} more members of {group}',
+  'map.words.showFewerLabel': 'Show fewer members of {group}',
+  'map.words.childRealms.one': '{count} child realm',
+  'map.words.childRealms.other': '{count} child realms',
+  'map.words.collapse.one': 'Collapse {count} child realm of {group}',
+  'map.words.collapse.other': 'Collapse {count} child realms of {group}',
+  'map.words.realms.one': '{count} realm',
+  'map.words.realms.other': '{count} realms',
+  'map.words.nodes.one': '{count} node',
+  'map.words.nodes.other': '{count} nodes',
+  'map.words.summary': '{realms} · {nodes}',
 } as const;
 
 export type MessageKey = keyof typeof en;
