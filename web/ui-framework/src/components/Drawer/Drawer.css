@@ -198,6 +198,13 @@
     padding-block-start: var(--_pad);
   }
 
+  .stratum-drawer__actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--stratum-space-3);
+  }
+
   .stratum-drawer__heading {
     display: grid;
     gap: var(--stratum-space-2);

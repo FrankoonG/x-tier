@@ -48,6 +48,12 @@ export interface DrawerProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title
   title: ReactNode;
   description?: ReactNode;
   footer?: ReactNode;
+  /**
+   * Controls in the header, after the title and before the close button: the
+   * one action that belongs to the thing the sheet shows. Not for form
+   * buttons, which go in `footer`.
+   */
+  actions?: ReactNode;
   /** Allows Escape, an outside press and the close button to close the sheet. */
   dismissible?: boolean;
   /**
@@ -108,6 +114,7 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
     title,
     description,
     footer,
+    actions,
     dismissible = true,
     modal = true,
     showCloseButton,
@@ -238,7 +245,7 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
     return () => document.removeEventListener('focusin', onFocusIn);
   }, [modal, open, returnFocusRef]);
 
-  const headerIsBare = hideTitle && description == null && !showClose;
+  const headerIsBare = hideTitle && description == null && !showClose && actions == null;
 
   if (!presence.isPresent) return null;
 
@@ -274,6 +281,8 @@ const DrawerImpl = forwardRef<HTMLDivElement, DrawerProps>(function DrawerImpl(
             </p>
           )}
         </div>
+
+        {actions != null && <div className="stratum-drawer__actions">{actions}</div>}
 
         {showClose && (
           <Button
