@@ -131,11 +131,12 @@ export function Overview() {
   const panel = (
     <ConsolePanel>
       <ConsolePanelSection>
-        <Card variant="outlined" padding="sm">
+        {/* Tight enough that the node ID's head and tail fit the panel. */}
+        <Card variant="outlined" padding="xs">
           <CardBody>
             <div style={{ display: 'grid', gap: 'var(--stratum-space-3)', minInlineSize: 0 }}>
               <strong>{local?.display_name || t('shell.thisNode')}</strong>
-              {identity?.node_id && <NodeId value={identity.node_id} />}
+              {identity?.node_id && <NodeId value={identity.node_id} size="sm" />}
               {local && (
                 <div style={{ display: 'flex', gap: 'var(--stratum-space-3)', flexWrap: 'wrap' }}>
                   <Badge size="xs" variant={identity?.state === 'backed' ? 'success' : 'warning'}>{identity ? stateWord(identity.state) : '—'}</Badge>
@@ -208,7 +209,9 @@ export function Overview() {
             description={realms.realms === 0 ? t('overview.realmsNone') : t('overview.realmsSummary', { trees: counted(t, 'trees', realms.trees), realms: counted(t, 'realms', realms.realms),
               state: realms.members_behind > 0 ? t('realm.epoch.behind', { count: realms.members_behind }) : t('realm.tile.consistent') })} />
           {(trees.data?.trees.length ?? 0) > 0 && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 18rem), 26rem))', gap: 'var(--stratum-space-6)',
+            // The trees share the card's width: a lone tree was a small map
+            // at one end of a full-width card.
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 18rem), 1fr))', gap: 'var(--stratum-space-6)',
               padding: '0 var(--stratum-space-6) var(--stratum-space-6)' }}>
               {trees.data!.trees.slice(0, 3).map((view) => (
                 <div key={view.tree} style={{ blockSize: 150 }}>

@@ -15,6 +15,6 @@
  * ======================================================================== */
 import { Identifier } from '@stratum/ui';
 
-export function NodeId({ value, full }: { value: string | null | undefined; full?: boolean }) {
-  return <Identifier value={value} head={20} tail={8} full={full} />;
+export function NodeId({ value, full, size }: { value: string | null | undefined; full?: boolean; size?: 'sm' | 'md' }) {
+  return <Identifier value={value} head={20} tail={8} full={full} size={size} />;
 }
