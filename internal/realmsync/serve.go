@@ -223,9 +223,26 @@ func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Pr
 // still resolves as realm or grant. A kicked node must not use that window:
 // there is no grace period and an old epoch reaches catchup only (11 §10.7,
 // 12 §12.2), so the service checks the epoch itself.
+//
+// A forward grant is a function of both epochs (11 §4.2), so a grant account
+// is current only while this node holds the grantee's key at the grantee
+// epoch the account was derived for, as the inbound compiler derives it: a
+// member kicked out of the grantee still holds the old grant, and the
+// grantee's rotation alone must end it here too.
 func (s *Service) currentEpoch(p realm.Principal) bool {
 	info, ok := s.store.Realm(p.Realm)
-	return ok && info.Epoch == p.Epoch
+	if !ok || info.Epoch != p.Epoch {
+		return false
+	}
+	if p.Class != realm.ClassGrant {
+		return true
+	}
+	keys := s.store.KeyRing()
+	if keys == nil {
+		return false
+	}
+	grantee, ok := keys.Current(p.Grantee)
+	return ok && grantee.Epoch == p.GranteeEpoch
 }
 
 // previousEpoch reports whether a principal was derived at the epoch of its

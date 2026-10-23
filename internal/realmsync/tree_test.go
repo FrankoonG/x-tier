@@ -506,3 +506,49 @@ func TestJoinRefusedFromBelowALastLayer(t *testing.T) {
 		t.Fatal("a refused adoption left P's key behind")
 	}
 }
+
+// A forward grant is a function of the grantee's epoch too (11 §4.2): once
+// the grantee rotates, the grant account of its old epoch reaches catchup
+// only, also in the moment before the data plane demotes it. A member kicked
+// out of D still holds the old grant from C and must not keep syncing with
+// C on it.
+func TestAGrantOfAReplacedGranteeEpochReachesOnlyCatchup(t *testing.T) {
+	x := buildExample(t)
+	ctx := context.Background()
+	c, ok := x.c1.store.Realm(x.C)
+	if !ok {
+		t.Fatal("c1 holds no record of C")
+	}
+	d, ok := x.c1.store.Realm(x.D)
+	if !ok {
+		t.Fatal("c1 does not hold D")
+	}
+	grant := func(granteeEpoch realm.Epoch) realm.Principal {
+		return realm.Principal{Class: realm.ClassGrant, Tree: realm.TreeOf(x.C), Realm: x.C, Epoch: c.Epoch,
+			Grantee: x.D, GranteeEpoch: granteeEpoch, Tier: realm.TierDirectForward}
+	}
+	var pushed PushResponse
+	if err := rawSession(t, x.c1, "sync", fixed(grant(d.Epoch))).call(ctx, PathPush, PushRequest{}, &pushed); err != nil {
+		t.Fatalf("a current grant cannot push: %v", err)
+	}
+	if _, err := x.d1.svc.Rotate(x.D); err != nil {
+		t.Fatal(err)
+	}
+	x.settle(2)
+	after, ok := x.c1.store.Realm(x.D)
+	if !ok || after.Epoch == d.Epoch {
+		t.Fatalf("c1 did not follow D's rotation: %+v", after)
+	}
+	for _, path := range []string{PathPush, PathSummary, PathFetch} {
+		x.n.clock.Advance(SummaryInterval * 2)
+		var out map[string]any
+		body := map[string]any{PathPush: PushRequest{}, PathSummary: SummaryRequest{View: x.C}, PathFetch: FetchRequest{}}[path]
+		if err := rawSession(t, x.c1, "sync", fixed(grant(d.Epoch))).call(ctx, path, body, &out); !IsForbidden(err) {
+			t.Errorf("the old grantee epoch reaches %s: %v", path, err)
+		}
+	}
+	x.n.clock.Advance(SummaryInterval * 2)
+	if err := rawSession(t, x.c1, "sync", fixed(grant(after.Epoch))).call(ctx, PathPush, PushRequest{}, &pushed); err != nil {
+		t.Fatalf("the grant of D's new epoch cannot push: %v", err)
+	}
+}
