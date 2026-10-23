@@ -229,18 +229,18 @@ func TestLeaveIsExecutedByAnotherMember(t *testing.T) {
 	n.clock.Advance(SummaryInterval * 2)
 	c.svc.SyncNow(context.Background())
 	c.wait()
-	if got := c.info(t, id); got.Status != realmstate.StatusLeft {
-		t.Fatalf("leaver: %+v", got)
+	// Once a member rotated it out, the leaver deletes the realm's keys and
+	// state (11 §10.2).
+	if got, held := c.store.Realm(id); held {
+		t.Fatalf("leaver still holds the realm: %+v", got)
+	}
+	if len(c.svc.Trees()) != 0 || len(c.store.KeyRing().Epochs(id)) != 0 || slices.Contains(c.svc.NodeRealms().Realms, id) {
+		t.Fatal("leaver kept the realm's directory, keys or accounts")
 	}
 	for _, node := range []*testNode{a, b} {
 		if got := members(t, node, id); !slices.Equal(got, ids(a, b)) {
 			t.Fatalf("%s roster %v", node.name, got)
 		}
-	}
-	// Removing the record is a second leave, local only.
-	removed, err := c.svc.Leave(context.Background(), id, false)
-	if err != nil || !removed.Removed || len(c.svc.Trees()) != 0 {
-		t.Fatalf("remove record: %+v %v", removed, err)
 	}
 }
 

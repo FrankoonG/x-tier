@@ -574,6 +574,15 @@ func (s *Service) pushRotationTo(ctx context.Context, record realmstate.Rotation
 // the rotation (12 §3.3, §3.4), this node republishes under the new epoch,
 // records written while settling are pushed, and the inbounds are rebuilt.
 func (s *Service) afterApplied(ctx context.Context, id realm.RealmID, before realm.Epoch, applied realmstate.Applied) {
+	if info, ok := s.store.Realm(id); ok && info.Status == realmstate.StatusLeft {
+		// A member rotated this node out at its request: it deletes the
+		// realm's keys and state now (11 §10.2).
+		if result, err := s.store.Leave(id, false); err == nil && result.Removed {
+			s.forget(realm.TreeOf(id))
+			s.keysChanged()
+			return
+		}
+	}
 	if applied.KeysChanged {
 		s.followRotation(id, before)
 		s.keysChanged()
