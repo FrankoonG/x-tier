@@ -139,6 +139,13 @@ func (c *ownedConn) Close() error {
 	return err
 }
 
+// DialableAddress is the client rule of 12 §14.2 for anything else that
+// connects to an address a member published (link sampling): see
+// dialableAddress.
+func DialableAddress(locator realmdir.InboundLocator, address string) error {
+	return dialableAddress(locator, address)
+}
+
 // dialableAddress applies the client rule of 12 §14.2: a member may publish
 // any address, so never dial unspecified, multicast, loopback or link-local
 // addresses, except towards an isolated plaintext test endpoint, which the

@@ -105,6 +105,7 @@ type Daemon struct {
 	web           *webbridge.Server
 	plane         runtimePlane
 	realm         realmState
+	links         linkSamples
 	lease         *instanceLease
 	stateStore    *statestore.Store
 	reconcileDone chan struct{}
@@ -336,6 +337,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	_ = d.startVPN(daemonCtx, cfg)
 	_ = d.startForward(daemonCtx, cfg)
 	go d.reconcileLoop(cfg.Revision)
+	go d.linkSampleLoop(daemonCtx)
 	go d.serve()
 	started = true
 	return d, nil

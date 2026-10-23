@@ -23,5 +23,5 @@ func (d *Daemon) DirectRouteStatus(ctx context.Context, id string) (any, error) 
 	if !ok {
 		return nil, errors.New("daemon: route status is unavailable")
 	}
-	return provider.DirectRouteStatus(id), nil
+	return d.routeView(provider.DirectRouteStatus(id)), nil
 }
