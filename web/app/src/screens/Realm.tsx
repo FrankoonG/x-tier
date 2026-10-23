@@ -64,7 +64,17 @@ export function Realm() {
   const { t } = useT();
   const id = query.get('id') ?? '';
   const requestedTab = query.get('tab') as TabKey | null;
-  const [tab, setTab] = useState<TabKey>(requestedTab && TABS.includes(requestedTab) ? requestedTab : 'members');
+  const tabFor = (asked: TabKey | null): TabKey => asked && TABS.includes(asked) ? asked : 'members';
+  const [tab, setTab] = useState<TabKey>(() => tabFor(requestedTab));
+  // A link to another realm, or to a tab of this one, arrives while the page
+  // stays mounted: the address decides the tab again. Switching tabs here
+  // rewrites the address without a navigation, so it does not come back.
+  const queryKey = query.toString();
+  const [routedQuery, setRoutedQuery] = useState(queryKey);
+  if (routedQuery !== queryKey) {
+    setRoutedQuery(queryKey);
+    setTab(tabFor(requestedTab));
+  }
   const [reloads, setReloads] = useState(0);
   const deps = [id, revision, epoch, reloads];
   const read = useDomainRead<RealmDetail>(`realm:${id}`, () => getRealm(id), deps);
