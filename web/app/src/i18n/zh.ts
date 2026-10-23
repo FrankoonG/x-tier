@@ -3305,4 +3305,12 @@ export const zh: Dictionary = {
   'map.legend.handoff': '已交接，观测不到',
   'map.legend.parent': '父域与子域',
   'map.legend.beyondCut': '末层以外',
+  'realm.tile.open': '打开 {name} 的地图',
+  'realm.tile.counts': '{realms} 个域 · {nodes} 个节点',
+  'realm.tile.consistent': '纪元一致',
+  'realm.section.map': '在树中的位置',
+  'realm.section.mapHelp': '打开地图查看走法和全部成员。',
+  'overview.realms': '域',
+  'overview.realmsSummary': '{trees} 棵树 · {realms} 个域 · {state}',
+  'overview.realmsNone': '本节点还不属于任何域。',
 };

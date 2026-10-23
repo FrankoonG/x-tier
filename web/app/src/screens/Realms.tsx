@@ -12,7 +12,8 @@ import {
   Badge, Button, Code, EmptyState, HealthBar, IconPlus, PageHeader, Row, Screen, Tag, Timestamp, TreeTable,
 } from '@stratum/ui';
 import type { TableColumn } from '@stratum/ui';
-import { getRealms, type RealmList } from '../api/realms';
+import { getRealms, getRealmTrees, type RealmList, type TreeList } from '../api/realms';
+import { RealmTreeTile } from '../components/RealmTreeTile';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { FailureNotice } from '../components/FailureNotice';
@@ -27,6 +28,8 @@ import { ImportTokenDialog } from './realms/ImportTokenDialog';
 export function Realms() {
   const { revision, epoch } = useControl();
   const read = useDomainRead<RealmList>('realms', getRealms, [revision, epoch]);
+  // One tile per tree this node is in: the shape of each tree at a glance.
+  const treeViews = useDomainRead<TreeList>('realm-trees', () => getRealmTrees(), [revision, epoch]);
   const navigate = useNavigate();
   const { t } = useT();
   const [creating, setCreating] = useState(false);
@@ -114,6 +117,11 @@ export function Realms() {
         <Button size="sm" variant="primary" icon={<IconPlus />} disabled={!realms} onClick={() => setCreating(true)}>{t('realm.create')}</Button>
       </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button size="sm" variant="default" onClick={() => void read.reload()}>{t('realm.tryAgain')}</Button>} />}
+      {(treeViews.data?.trees.length ?? 0) > 0 && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 22rem), 1fr))', gap: 'var(--stratum-space-8)' }}>
+          {treeViews.data!.trees.map((view) => <RealmTreeTile key={view.tree} view={view} />)}
+        </div>
+      )}
       <TreeTable framed stackBelow={720} data={rows} columns={columns} rowKey={(row) => row.realm.realm_id} getChildren={(row) => row.children}
         expanded={expanded ?? allIds} onExpandedChange={setExpanded}
         onRowClick={(row) => open(row.realm.realm_id)} loading={read.pristine && read.loading}

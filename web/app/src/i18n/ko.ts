@@ -3305,4 +3305,12 @@ export const ko: Dictionary = {
   'map.legend.handoff': '인계됨, 관측 안 됨',
   'map.legend.parent': '상위와 하위 영역',
   'map.legend.beyondCut': '마지막 층 너머',
+  'realm.tile.open': '{name} 지도 열기',
+  'realm.tile.counts': '영역 {realms}개 · 노드 {nodes}개',
+  'realm.tile.consistent': '에포크 일치',
+  'realm.section.map': '트리에서의 위치',
+  'realm.section.mapHelp': '지도를 열어 연결과 모든 멤버를 보세요.',
+  'overview.realms': '영역',
+  'overview.realmsSummary': '트리 {trees}개 · 영역 {realms}개 · {state}',
+  'overview.realmsNone': '이 노드는 아직 영역에 속하지 않았습니다.',
 };

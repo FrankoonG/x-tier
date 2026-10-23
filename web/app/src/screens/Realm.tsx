@@ -17,12 +17,12 @@
  * ======================================================================== */
 import { useMemo, useRef, useState } from 'react';
 import {
-  Badge, Banner, Button, Code, DataTable, EmptyState, FacetMenu, IconMore, Menu, MenuItem, MenuSeparator, PageHeader,
+  Badge, Banner, Button, Card, Code, DataTable, EmptyState, FacetMenu, IconMore, Menu, MenuItem, MenuSeparator, PageHeader,
   Screen, SearchInput, SelectionActions, Stat, StatGroup, Tab, TabList, TabPanel, Tabs, Tag, Timestamp, Tooltip,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
 import {
-  getRealm, getRealmCredentials, getRealmEvents, getRealmMembers, getRealms, realmMutations,
+  getRealm, getRealmCredentials, getRealmEvents, getRealmMembers, getRealmTrees, getRealms, realmMutations, type TreeList,
   type AccountView, type CredentialList, type EventList, type MemberList, type MemberView, type RealmDetail, type RealmEvent, type RealmList,
 } from '../api/realms';
 import { getInbounds } from '../api/control';
@@ -42,12 +42,18 @@ import {
 } from './realms/realmView';
 import { EpochCell, LinkCell, OnlineCell, ReachCell } from './realms/memberCells';
 import { NodeDrawer } from '../components/NodeDrawer';
+import { RealmMap } from '../components/RealmMap';
 import { useTarget } from '../state/target';
 import { InviteDialog } from './realms/InviteDialog';
 import { RenameRealmDialog } from './realms/RenameRealmDialog';
 import { RealmChangeSummary } from './realms/RealmChangeSummary';
 
 type TabKey = 'members' | 'events' | 'credentials';
+
+/** A key fingerprint in groups of four, to be read aloud (11 §3.4). */
+function groupFingerprint(value: string): string {
+  return value.match(/.{1,4}/g)?.join(' ') ?? value;
+}
 const TABS: readonly TabKey[] = ['members', 'events', 'credentials'];
 
 export function Realm() {
@@ -67,6 +73,8 @@ export function Realm() {
   const realmList = useDomainRead<RealmList>('realm-names', getRealms, [revision, epoch, reloads]);
   const realmName = (other: string) => realmList.data?.realms.find((item) => item.realm_id === other)?.name || shortRealmId(other);
   const realm = read.data?.realm_id === id ? read.data : null;
+  const trees = useDomainRead<TreeList | null>(`realm-tree:${id}`, () => read.data?.tree ? getRealmTrees(read.data.tree) : Promise.resolve(null), [read.data?.tree, revision, epoch]);
+  const treeView = trees.data?.trees.find((view) => view.tree === realm?.tree && view.realms.some((item) => item.realm_id === id)) ?? null;
   const held = realm?.held === true;
   const memberHere = realm ? isActiveMember(realm) : false;
   // Realm actions need the current key: a node that is behind, or leaving,
@@ -304,17 +312,27 @@ export function Realm() {
 
       {realm && !kicked && (
         <StatGroup label={t('realm.figures')} separators>
-          <Stat label={t('realm.col.members')} value={realm.members_online === null ? null : `${realm.members_online} / ${realm.members}`}
+          {/* One size and weight for every value; the whole a count is part of is its unit. */}
+          <Stat label={t('realm.col.members')} value={realm.members_online} unit={`/ ${realm.members}`}
             hint={realm.members_online === null ? t('realm.stat.membersUnobserved', { total: realm.members }) : t('realm.stat.online')} unobservedLabel={t('realm.notObserved')} />
           <Stat label={t('realm.col.epoch')} value={realm.epoch ?? null} unobservedLabel={t('realm.notObserved')}
             tone={realm.members_behind > 0 ? 'warn' : 'neutral'}
             hint={realm.members_behind > 0 ? t('realm.epoch.behind', { count: realm.members_behind }) : t('realm.epoch.consistent')} />
-          <Stat label={t('realm.stat.fingerprint')} value={realm.fingerprint ? <span style={{ fontFamily: 'var(--stratum-font-mono)', fontSize: 'var(--stratum-text-lg)' }}>{realm.fingerprint}</span> : null}
+          <Stat label={t('realm.stat.fingerprint')} value={realm.fingerprint ? groupFingerprint(realm.fingerprint) : null}
             hint={t('realm.stat.fingerprintHelp')} unobservedLabel={t('realm.notHeld')} />
           {/* "Never" is a reading, not an absence: it is the value, not the unobserved mark. */}
           <Stat label={t('realm.stat.lastRotation')} value={rotation ? t(`realm.cause.${rotation.cause}` as MessageKey) : t('realm.stat.never')}
             hint={rotation ? t('realm.stat.rotationBy', { by: nodeLabel(rotation.initiator), from: rotation.from_epoch, to: rotation.to_epoch }) : t('realm.stat.noRotation')} />
         </StatGroup>
+      )}
+
+      {realm && !kicked && treeView && (
+        <Card variant="outlined" padding="sm" href={`#/map?tree=${encodeURIComponent(treeView.tree)}`} aria-label={t('realm.tile.open', { name: realm.name })}>
+          <Card.Header divider={false} title={t('realm.section.map')} description={t('realm.section.mapHelp')} />
+          <div style={{ blockSize: 200, padding: '0 var(--stratum-space-6) var(--stratum-space-6)' }}>
+            <RealmMap view={treeView} interactive={false} label={t('map.label', { name: realm.name })} />
+          </div>
+        </Card>
       )}
 
       {banner && bannerCopy && <Banner variant={banner.variant} title={bannerCopy.title}>{bannerCopy.body}</Banner>}

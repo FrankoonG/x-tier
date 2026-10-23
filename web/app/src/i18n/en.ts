@@ -3305,6 +3305,14 @@ export const en = {
   'map.legend.handoff': 'Handed off, not observed',
   'map.legend.parent': 'Parent and child realm',
   'map.legend.beyondCut': 'Beyond a last layer',
+  'realm.tile.open': 'Open the map of {name}',
+  'realm.tile.counts': '{realms} realms · {nodes} nodes',
+  'realm.tile.consistent': 'Epoch consistent',
+  'realm.section.map': 'Where it sits in the tree',
+  'realm.section.mapHelp': 'Open the map to see links and every member.',
+  'overview.realms': 'Realms',
+  'overview.realmsSummary': '{trees} trees · {realms} realms · {state}',
+  'overview.realmsNone': 'This node is not in a realm yet.',
 } as const;
 
 export type MessageKey = keyof typeof en;

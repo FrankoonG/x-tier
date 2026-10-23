@@ -24,6 +24,10 @@ import { isExpired } from './users/userDraft';
 import { useT } from '../i18n';
 import { ConsolePanel } from '../shell/panelSlot';
 import { Word } from '../components/Word';
+import { getRealmTrees, type TreeList } from '../api/realms';
+import { RealmMap } from '../components/RealmMap';
+import { topRealm } from '../components/realmMapView';
+import { useTarget } from '../state/target';
 
 function identityStatus(state: IdentityState | undefined) {
   if (!state) return undefined;
@@ -56,6 +60,10 @@ export function Overview() {
   const users = useDomainRead<UsersResponse>('overview-users', getUsers, [revision, epoch]);
   const routes = useDomainRead<RoutesResponse>('overview-routes', getRoutes, [revision, epoch]);
   const runtime = useDomainRead<UserRuntimeResponse>('overview-runtime', () => getUserRuntime(''), [revision, epoch]);
+  // The realm routes always answer for this node, so a managed node's
+  // overview shows its realm counts and no miniature of this node's trees.
+  const remote = useTarget().target !== null;
+  const trees = useDomainRead<TreeList | null>('overview-trees', () => remote ? Promise.resolve(null) : getRealmTrees(), [revision, epoch, remote]);
 
   const { t, tx, stateWord } = useT();
   const identity = local?.identity;
@@ -164,7 +172,7 @@ export function Overview() {
             <Stat label={t('nav.routes')} value={routeList ? routeList.filter((route) => route.enabled).length : null}
               hint={routeList ? t('overview.configured', { count: routeList.length }) : t('overview.notRead')} />
             <Stat label={t('overview.realmMembers')}
-              value={realms?.available && realms.members_online !== null ? `${realms.members_online} / ${realms.members}` : null}
+              value={realms?.available && realms.members_online !== null ? realms.members_online : null} unit={realms ? `/ ${realms.members}` : undefined}
               hint={!realms?.available ? t('overview.realmsUnavailable') : t('overview.inRealms', { realms: realms.realms, trees: realms.trees })} />
           </StatGroup>
         </CardBody>
@@ -192,6 +200,24 @@ export function Overview() {
           )}
         </CardBody>
       </Card>
+
+      {realms?.available && (
+        <Card variant="outlined" padding="sm" href="#/realms">
+          <CardHeader headingLevel={2} divider={false} title={t('overview.realms')}
+            description={realms.realms === 0 ? t('overview.realmsNone') : t('overview.realmsSummary', { trees: realms.trees, realms: realms.realms,
+              state: realms.members_behind > 0 ? t('realm.epoch.behind', { count: realms.members_behind }) : t('realm.tile.consistent') })} />
+          {(trees.data?.trees.length ?? 0) > 0 && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 18rem), 26rem))', gap: 'var(--stratum-space-6)',
+              padding: '0 var(--stratum-space-6) var(--stratum-space-6)' }}>
+              {trees.data!.trees.slice(0, 3).map((view) => (
+                <div key={view.tree} style={{ blockSize: 150 }}>
+                  <RealmMap view={view} interactive={false} label={t('map.label', { name: topRealm(view)?.name ?? '' })} />
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       <Columns>
         <Card variant="outlined">
