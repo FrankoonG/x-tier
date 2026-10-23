@@ -504,7 +504,7 @@ export function Realm() {
                   aria-label={t('realm.credentials.grants')}
                   columns={[
                     { key: 'ancestor', header: t('realm.col.ancestor'), cell: (grant) => <Code variant="plain">{shortRealmId(grant.ancestor)}</Code> },
-                    { key: 'state', header: t('realm.col.state'), width: 200, cell: (grant) => <Badge size="sm" variant={grant.state === 'active' ? 'success' : 'warning'}>{grant.state}</Badge> },
+                    { key: 'state', header: t('realm.col.state'), width: 200, cell: (grant) => <Badge size="sm" variant={grant.state === 'active' ? 'success' : 'warning'}>{t(grant.state === 'active' ? 'realm.grant.active' : 'realm.grant.stale')}</Badge> },
                     { key: 'tier', header: t('realm.col.tier'), width: 220, cell: (grant) => grant.tier ? <TierBadge fields={grant} compact /> : <Absent /> },
                   ]}
                   emptyState={<EmptyState headingLevel={3} size="sm" title={t('realm.credentials.noGrants')} description={t('realm.credentials.grantsPending')} />} />

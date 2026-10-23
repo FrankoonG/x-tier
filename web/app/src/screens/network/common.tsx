@@ -65,7 +65,7 @@ export function stateVariant(state: string | undefined): BadgeVariant {
       return 'danger';
     case 'uncertain': case 'preparing': case 'starting': case 'degraded': case 'unavailable':
       return 'warning';
-    case 'pending': case 'pending-invitation':
+    case 'pending': case 'pending-invitation': case 'waiting_for_transit':
       return 'info';
     case 'disabled': case 'removed': case 'stopped': case 'inactive':
       return 'neutral';
