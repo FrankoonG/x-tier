@@ -104,7 +104,10 @@ func buildNFTRules(k KernelLease, withTable bool) ([]byte, error) {
 		if s.Protocol == UDP {
 			rule(chain, append([]any{nftMatch(nftPayload("udp", "length"), ">", s.Limits.MaxDatagram+8)}, drop...)...)
 		}
-		rule(chain, nftSet(nftMeta("mark"), ks.FlowMark), jump("budget"), nftSet(nftCT("zone"), ks.ConntrackZone), nftVerdict("accept"))
+		// A jump is a verdict: nothing may follow it in the same rule. The
+		// budget chain drops or returns; on return the next rule accepts.
+		rule(chain, nftSet(nftMeta("mark"), ks.FlowMark), nftSet(nftCT("zone"), ks.ConntrackZone), jump("budget"))
+		rule(chain, nftVerdict("accept"))
 	}
 	// Every packet, including replies and established conntrack traffic, must
 	// pass active membership. Timeout keeps this closed after daemon death.
