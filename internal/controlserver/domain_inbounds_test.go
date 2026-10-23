@@ -118,3 +118,71 @@ func TestDomainInboundRejectsNullDuplicateAndRawSecretErrors(t *testing.T) {
 		}
 	}
 }
+
+// A public VLESS+REALITY node inbound written with only its transport and
+// camouflage target is given its own REALITY key and short ID (11 §8.2,
+// 14 WP2.4); an edit that cannot resend the key keeps it, and no response
+// carries it.
+func TestDomainNodeInboundGetsItsOwnREALITYMaterial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	server := startTestServer(t, path)
+	forbidDomainCLIExecution(server)
+	stream := json.RawMessage(`{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`)
+	request := controlapi.InboundCreateRequest{DomainMutationRequest: domainMutationRequest(0, "90000000000000000000000000000201"), ID: "node-in", Name: "node-in", Protocol: "vless", Purpose: "node", Listen: "203.0.113.5:8443",
+		Native: &controlapi.NativeInboundInput{Settings: json.RawMessage(`{"decryption":"none"}`), StreamSettings: stream}}
+	status, body := requestDomain(t, server, http.MethodPost, controlapi.DomainInboundsPath, request)
+	if status != http.StatusOK {
+		t.Fatalf("create=%d %s", status, body)
+	}
+	material := func() (string, []string) {
+		t.Helper()
+		read, err := configstore.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, _, ok := configstore.FindInbound(read.Inbounds, "node-in")
+		if !ok {
+			t.Fatal("inbound missing")
+		}
+		var block struct {
+			Reality struct {
+				PrivateKey  string   `json:"privateKey"`
+				ShortIDs    []string `json:"shortIds"`
+				ServerNames []string `json:"serverNames"`
+			} `json:"realitySettings"`
+		}
+		if json.Unmarshal(in.Native.StreamSettings, &block) != nil || block.Reality.PrivateKey == "" || len(block.Reality.ShortIDs) != 1 || len(block.Reality.ServerNames) != 1 {
+			t.Fatalf("REALITY material was not provisioned")
+		}
+		return block.Reality.PrivateKey, block.Reality.ShortIDs
+	}
+	key, ids := material()
+	if bytes.Contains(body, []byte(key)) {
+		t.Fatal("the create response carries the REALITY private key")
+	}
+	patch := controlapi.InboundUpdateRequest{DomainMutationRequest: domainMutationRequest(1, "90000000000000000000000000000202"), ID: "node-in",
+		Native: &controlapi.NativeInboundInput{StreamSettings: json.RawMessage(`{"network":"tcp","security":"reality","realitySettings":{}}`)}}
+	status, body = requestDomain(t, server, http.MethodPatch, controlapi.DomainInboundsPath, patch)
+	if status != http.StatusOK || bytes.Contains(body, []byte(key)) {
+		t.Fatalf("edit=%d %s", status, body)
+	}
+	if after, afterIDs := material(); after != key || afterIDs[0] != ids[0] {
+		t.Fatal("an edit without the key replaced the inbound's REALITY identity")
+	}
+	for _, route := range []string{controlapi.DomainInboundsPath, controlapi.DomainLocalPath} {
+		status, body = requestDomain(t, server, http.MethodGet, route, nil)
+		if status != http.StatusOK || bytes.Contains(body, []byte(key)) {
+			t.Fatalf("public read leaked the REALITY key: %d", status)
+		}
+	}
+	missing := request
+	missing.ID, missing.Listen, missing.RequestID, missing.Revision = "node-two", "203.0.113.5:8444", "90000000000000000000000000000203", 2
+	missing.Native = &controlapi.NativeInboundInput{StreamSettings: json.RawMessage(`{"network":"tcp","security":"reality"}`)}
+	status, body = requestDomain(t, server, http.MethodPost, controlapi.DomainInboundsPath, missing)
+	if status == http.StatusOK || !bytes.Contains(body, []byte("config.inbound_reality_target_required")) {
+		t.Fatalf("REALITY without a target=%d %s", status, body)
+	}
+}

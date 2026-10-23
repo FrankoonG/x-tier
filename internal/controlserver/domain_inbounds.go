@@ -29,6 +29,10 @@ func inboundCreateMutation(request controlapi.InboundCreateRequest) domainMutati
 			return nil, domainFailure{code: "config.inbound_duplicate", err: errors.New("the inbound ID already exists")}
 		}
 		in := configstore.InboundConfig{ID: request.ID, Name: request.Name, Protocol: request.Protocol, Purpose: request.Purpose, Listen: request.Listen, CertificateID: request.CertificateID, RouteIntentID: request.RouteIntentID, ManagedUsers: request.ManagedUsers, Native: nativeInboundInput(request.Native), Enabled: true}
+		in, err := configstore.ProvisionNodeREALITY(in, nil)
+		if err != nil {
+			return nil, err
+		}
 		cfg.Inbounds = append(cfg.Inbounds, in)
 		return map[string]any{"inbound": configstore.PublicInboundView(in)}, nil
 	}
@@ -40,6 +44,7 @@ func inboundUpdateMutation(request controlapi.InboundUpdateRequest) domainMutati
 		if !exists {
 			return nil, domainFailure{code: "config.inbound_unknown", err: errors.New("the inbound does not exist")}
 		}
+		previous := in
 		patch := configstore.InboundPatch{Name: request.Name, Protocol: request.Protocol, Purpose: request.Purpose, Listen: request.Listen, CertificateID: request.CertificateID, RouteIntentID: request.RouteIntentID, Native: nativeInboundInput(request.Native)}
 		in, err := configstore.PatchInbound(in, patch)
 		if err != nil {
@@ -47,6 +52,11 @@ func inboundUpdateMutation(request controlapi.InboundUpdateRequest) domainMutati
 		}
 		if request.ManagedUsers != nil {
 			in.ManagedUsers = *request.ManagedUsers
+		}
+		// REALITY server material the request leaves out is kept from the
+		// inbound as it was, or generated for it (11 §8.2).
+		if in, err = configstore.ProvisionNodeREALITY(in, &previous); err != nil {
+			return nil, err
 		}
 		cfg.Inbounds[index] = in
 		return map[string]any{"inbound": configstore.PublicInboundView(in)}, nil
