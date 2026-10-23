@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realmtest"
 	"github.com/FrankoonG/x-tier/internal/transit"
 	"github.com/FrankoonG/x-tier/internal/xraybridge"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
@@ -268,5 +270,56 @@ func TestNestIsRevokedWithItsPrincipalOrTarget(t *testing.T) {
 	closePlane(t, plane)
 	if _, ended := last.ended(5 * time.Second); !ended {
 		t.Fatal("an inner dial survived the plane")
+	}
+}
+
+// On the real data plane: a member's VLESS account on the node listener
+// names an ordinary host:port, Xray hands it to the bridge, and the plane
+// dials the verified address; a target the checker refuses gets nothing
+// back, and neither does the same request before a checker is installed.
+func TestNestOverTheNodeListener(t *testing.T) {
+	tree := realmtest.New(t, realmtest.At(time.Now().UTC()))
+	tree.Realm("P", 2)
+	node := tree.NodeConfig("p1")
+	cfg := node.Config
+	cfg.Revision = 1
+	address := reserveAddress(t)
+	cfg.Inbounds[0].Listen = address
+	inboundID := configstore.EffectiveInboundID(cfg.Inbounds[0])
+	plane, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closePlane(t, plane) })
+	ring := node.Store.KeyRing()
+	if err := plane.ApplyRealms(context.Background(), cfg, &xrayconfig.NodeRealms{Node: node.NodeID, Keys: ring, Realms: []realm.RealmID{node.Realm}},
+		&xrayconfig.RouteRealms{Self: node.NodeID, Keys: ring}, node.Store.KeyGeneration()); err != nil {
+		t.Fatal(err)
+	}
+	account, _ := derivedVLESSAccount(t, ring, node.Realm, node.NodeID, inboundID, 0)
+	echo := startEchoTarget(t)
+	if line, err := dialRealmChannel(t, address, account, "t.example:443"); err == nil {
+		t.Fatalf("nesting without a target checker answered %q", line)
+	}
+	targets := newFakeTargets()
+	targets.allowed["t.example:443"] = echo.address
+	plane.SetTransitTargets(targets)
+	if line, err := dialRealmChannel(t, address, account, "t.example:443"); err != nil || line != "hello" {
+		t.Fatalf("nested dial = %q, %v", line, err)
+	}
+	if line, err := dialRealmChannel(t, address, account, "10.9.9.9:22"); err == nil {
+		t.Fatalf("an unverified target answered %q", line)
+	}
+	if echo.accepted.Load() != 1 {
+		t.Fatalf("target accepted %d streams, want 1", echo.accepted.Load())
+	}
+	refused := uint64(0)
+	for _, rejection := range plane.NodeRejections() {
+		if rejection.Reason == "target_refused" {
+			refused += rejection.Count
+		}
+	}
+	if refused != 2 {
+		t.Fatalf("target refusals counted = %d, want 2", refused)
 	}
 }
