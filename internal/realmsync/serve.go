@@ -172,8 +172,9 @@ func (s *Service) allowSummary(key streamKey) (bool, time.Duration) {
 func refuse(status int, code string) (int, any) { return status, errorBody{Error: code} }
 
 // handle dispatches one request by path and principal class (12 §10.2):
-// stale accounts reach catchup only; grant accounts never deliver rotations
-// or leave requests.
+// stale accounts reach catchup, and push only rotation records of the epoch
+// this node has just left (servePriorPush); grant accounts never deliver
+// rotations or leave requests.
 func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Prefix, request *http.Request, body []byte) (int, any) {
 	if request.Method != http.MethodPost {
 		return refuse(http.StatusMethodNotAllowed, CodeBadRequest)
@@ -188,6 +189,9 @@ func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Pr
 	}
 	if request.URL.Path == PathCatchup {
 		return s.serveCatchup(p, body)
+	}
+	if request.URL.Path == PathPush && (p.Class == realm.ClassStale || p.Class == realm.ClassRealm) && s.previousEpoch(p) {
+		return s.servePriorPush(ctx, p, body)
 	}
 	if p.Class == realm.ClassStale || !s.currentEpoch(p) {
 		return refuse(http.StatusForbidden, CodeForbidden)
@@ -219,6 +223,49 @@ func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Pr
 func (s *Service) currentEpoch(p realm.Principal) bool {
 	info, ok := s.store.Realm(p.Realm)
 	return ok && info.Epoch == p.Epoch
+}
+
+// previousEpoch reports whether a principal was derived at the epoch of its
+// realm this node has just left: this node holds the realm at the next one.
+func (s *Service) previousEpoch(p realm.Principal) bool {
+	info, ok := s.store.Realm(p.Realm)
+	return ok && info.Role == realmstate.RoleMember && p.Epoch+1 == info.Epoch
+}
+
+// servePriorPush takes rotation records of the epoch this node has just left
+// from a principal of that epoch (11 §10.5 rule 1). Two members that rotate
+// at once each push their record with the old epoch's account, and whoever
+// applied the other record first already holds that account as stale: were
+// the push refused, every node would keep the record it saw first and the
+// realm would fork silently. A record taken here is judged with the one
+// already adopted (realmstate.ApplyRotation: the fork window, the disputed
+// initiators, resolve), so a removed member's counter-rotation can only do
+// what the convergence rule allows. Nothing else is accepted: no directory
+// batch, no record of another realm or epoch.
+func (s *Service) servePriorPush(ctx context.Context, p realm.Principal, body []byte) (int, any) {
+	var request PushRequest
+	if decodeStrict(body, &request) != nil || len(request.Rotations) > MaxRotationsPerPush {
+		return refuse(http.StatusBadRequest, CodeBadRequest)
+	}
+	if request.Bundle != nil || len(request.Rotations) == 0 {
+		return refuse(http.StatusForbidden, CodeForbidden)
+	}
+	dir, ok := s.directory(p.Tree)
+	if !ok || dir.Self() != p.Realm {
+		return refuse(http.StatusForbidden, CodeForbidden)
+	}
+	response := PushResponse{}
+	for _, record := range request.Rotations {
+		if record.Header.Realm != p.Realm || record.Header.FromEpoch != p.Epoch {
+			continue
+		}
+		if _, err := s.applyRotation(ctx, record); err == nil {
+			response.Rotations++
+		}
+	}
+	info, _ := s.store.Realm(p.Realm)
+	response.Epoch = info.Epoch
+	return http.StatusOK, response
 }
 
 func (s *Service) serveSummary(dir realmdir.Directory, p realm.Principal, source netip.Prefix, body []byte) (int, any) {

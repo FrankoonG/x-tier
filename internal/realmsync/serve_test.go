@@ -15,6 +15,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmdir"
 	"github.com/FrankoonG/x-tier/internal/realmkey"
 )
 
@@ -282,5 +283,49 @@ func TestTokenNamesOnlyDescribableInbounds(t *testing.T) {
 	token := mustParse(t, text.Bytes())
 	if len(token.Seeds) != 1 || token.Seeds[0].NodeID != a.id() || token.Seeds[0].Inbound.Protocol != realmkey.ProtocolVLESS {
 		t.Fatalf("seeds %d", len(token.Seeds))
+	}
+}
+
+// a kicks b while b kicks a (11 §10.5, 15 realm/kick-concurrent). c takes
+// whichever record arrives first; the other arrives with the old epoch's
+// account, which c already holds as stale. It must still be judged with
+// the first: both initiators are disputed, c writes the resolve and stays
+// alone, and a and b each learn that they are out.
+func TestMutualKicksRemoveBothInitiators(t *testing.T) {
+	n, id, a, b, c := threeMembers(t)
+	ra, err := a.store.Kick(id, []identity.NodeID{b.id()}, realmstate.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, err := b.store.Kick(id, []identity.NodeID{a.id()}, realmstate.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.svc.rotated(id, 1, ra)
+	a.wait()
+	if got := c.info(t, id); got.Epoch != 2 || !slices.Equal(members(t, c, id), ids(a, c)) {
+		t.Fatalf("c after a's record: %+v", got)
+	}
+	b.svc.rotated(id, 1, rb)
+	b.wait()
+	c.wait()
+	for range 3 {
+		n.syncAll(a, b, c)
+	}
+	if got := c.info(t, id); got.Epoch != 2 || got.Status != realmstate.StatusCurrent || !slices.Equal(members(t, c, id), ids(c)) {
+		t.Fatalf("c after both records: %+v, roster %v", got, members(t, c, id))
+	}
+	for _, node := range []*testNode{a, b} {
+		if got := node.info(t, id); got.Status != realmstate.StatusKicked {
+			t.Fatalf("%s after the mutual kick: %+v", node.name, got)
+		}
+	}
+	// A rotation of another epoch, or a directory batch, is still refused
+	// from the old epoch's account.
+	old := realmPrincipal(id, 1)
+	old.Class, old.Tier = realm.ClassStale, ""
+	var push PushResponse
+	if err := rawSession(t, c, "sync", fixed(old)).call(context.Background(), PathPush, PushRequest{Bundle: &realmdir.Bundle{}}, &push); !IsForbidden(err) {
+		t.Fatalf("a directory batch from the old epoch: %v", err)
 	}
 }
