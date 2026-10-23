@@ -28,11 +28,14 @@ func (r *realmInputs) generationDiffers(candidate *realmInputs) bool {
 }
 
 // compileOptions are the compile inputs for r; a nil r compiles without any
-// realm, so node inbounds wait for one and routes wait for a realm.
+// realm, so node inbounds wait for one and routes wait for a realm. The
+// node accounts take their trees from the route views of the same
+// generation when the realm service did not hand them over itself: the
+// trees decide which descendants get grant accounts (12 §9.1).
 func (r *realmInputs) compileOptions(certificates xrayconfig.CertificateSource) xrayconfig.CompileOptions {
 	options := xrayconfig.CompileOptions{Certificates: certificates}
 	if r != nil {
-		options.Realms, options.Routes = r.node, r.routes
+		options.Realms, options.Routes = r.node.WithTreesFrom(r.routes), r.routes
 	}
 	return options
 }
