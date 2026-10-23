@@ -109,6 +109,14 @@ export interface TableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>, 'c
   stickyHeader?: boolean;
   zebra?: boolean;
   bordered?: boolean;
+  /**
+   * Room between the outer columns and the table's edge. `'gutter'` (default)
+   * is wider than a cell's padding, so the first and last values stay off a
+   * card's or frame's border. `'flush'` keeps only the cell padding, for a
+   * table with no frame of its own in a drawer section, where the gutter set
+   * its columns deeper than an unframed grid beside it.
+   */
+  edge?: 'gutter' | 'flush';
   onRowClick?: (
     row: T,
     index: number,
@@ -199,6 +207,7 @@ const TableRoot = forwardRef(function Table<T>(
     stickyHeader = false,
     zebra = false,
     bordered = false,
+    edge = 'gutter',
     onRowClick,
     selection,
     bodySelects = true,
@@ -329,6 +338,7 @@ const TableRoot = forwardRef(function Table<T>(
       data-layout={layout}
       data-zebra={zebra || undefined}
       data-bordered={bordered || undefined}
+      data-edge={edge === 'flush' ? 'flush' : undefined}
       data-sticky-header={stickyHeader || undefined}
       data-interactive={interactive || undefined}
       data-stacked={stacked || undefined}

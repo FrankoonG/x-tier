@@ -60,6 +60,13 @@
     --_edge: var(--stratum-space-12);
   }
 
+  /* No frame to keep off: the outer columns sit on the cell padding alone,
+   * like any unframed grid. After the densities, which set the gutter at the
+   * same specificity. */
+  .stratum-table[data-edge='flush'] {
+    --_edge: var(--_pad-inline);
+  }
+
   /* The gutter between the outer columns and the table's edge is wider than
    * the gap between two columns. With the column padding there, the first
    * and last values ran up against the card's border and read as cut off. A
