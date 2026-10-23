@@ -96,7 +96,7 @@ func TestRealmReadsOfAMember(t *testing.T) {
 				t.Fatalf("p2=%+v", m)
 			}
 		case tree.Node("p3").ID:
-			if m.Online == nil || *m.Online || m.Link.Shape != configops.LinkNone {
+			if m.Online == nil || *m.Online || m.Link.Shape != configops.LinkUnobserved {
 				t.Fatalf("p3=%+v", m)
 			}
 		}

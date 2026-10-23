@@ -72,7 +72,7 @@ var _ RealmState = (*realmstate.Store)(nil)
 
 // RealmLinkObserver is implemented by a runtime that knows how this node
 // currently reaches other nodes (16 §3.3 "链路", §4.7). Without it every
-// link reads "none".
+// link reads "unobserved", as does a node it has not sampled yet.
 type RealmLinkObserver interface {
 	RealmLinks() map[identity.NodeID]LinkView
 }
