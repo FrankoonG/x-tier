@@ -797,23 +797,37 @@ func validateInbound(in InboundConfig) error {
 	return validateNodeListener(in)
 }
 
-// validateNodeListener applies the transport rule of node listeners: without
-// a managed TLS certificate a node listener may only bind an isolated test
-// endpoint, because Xray authentication alone must never become public
-// plaintext.
+// validateNodeListener applies the transport rule of node listeners (12 §8,
+// 11 §8.4): TLS 1.3 with a managed certificate or REALITY with its complete
+// server material may listen anywhere; without either a node listener may
+// only bind an isolated test endpoint, because Xray authentication alone
+// must never become public plaintext.
 func validateNodeListener(in InboundConfig) error {
 	if in.CertificateID != "" && !ValidCertificateID(in.CertificateID) {
 		return configErrorf("config.certificate_id_invalid")
 	}
+	security := NodeListenerSecurity(in)
+	switch security {
+	case NodeSecurityTLS, NodeSecurityNone:
+	case NodeSecurityREALITY:
+		if err := validateNodeREALITY(in); err != nil {
+			return err
+		}
+	default:
+		return configErrorf("config.inbound_node_security_invalid: %s", EffectiveInboundID(in))
+	}
 	if !in.Enabled {
 		return nil
 	}
-	if in.CertificateID == "" {
+	switch security {
+	case NodeSecurityTLS, NodeSecurityREALITY:
+		if err := ValidateTLSListenEndpoint(in.Listen); err != nil {
+			return configErrorf("config.inbound_tls_listen_invalid: %w", err)
+		}
+	default:
 		if err := ValidateIsolatedPlaintextEndpoint(in.Listen); err != nil {
 			return configErrorf("config.inbound_plaintext_scope_invalid: %s: %w", EffectiveInboundID(in), err)
 		}
-	} else if err := ValidateTLSListenEndpoint(in.Listen); err != nil {
-		return configErrorf("config.inbound_tls_listen_invalid: %w", err)
 	}
 	return nil
 }
