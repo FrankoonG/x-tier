@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/controlapi"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
 
@@ -438,6 +439,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRouteSessionError(w, http.StatusForbidden, "webbridge.host_forbidden", "The request host is not allowed.", mutationRequest)
 		return
 	}
+	if len(r.Header.Values(controlapi.TargetNodeHeader)) != 0 && !domainRouteOK {
+		// Only domain routes are run on another node; the session, account,
+		// certificate, status and static paths always answer for this one
+		// and must not quietly act here for a request meant elsewhere.
+		writeRouteSessionError(w, http.StatusForbidden, "webbridge.remote_forbidden", "This action cannot be run on another node.", mutationRequest)
+		return
+	}
 	if path == SessionPath {
 		s.handleWebSession(w, r)
 		return
@@ -496,28 +504,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRouteSessionError(w, http.StatusForbidden, "webbridge.csrf_invalid", "The session check failed.", mutationRequest)
 		return
 	}
-	if domainRouteOK && len(r.Header.Values(controlapi.TargetNodeHeader)) != 0 {
-		// The bridge forwards no request to another node yet (14 WP2.10);
-		// a route remote full control may not call is refused for good.
-		if !domainRoute.RemoteCallable() {
-			writeRouteSessionError(w, http.StatusForbidden, "webbridge.remote_forbidden", "This action cannot be run on another node.", mutationRequest)
-			return
-		}
-		writeRouteSessionError(w, http.StatusNotImplemented, "webbridge.remote_unavailable", "Managing another node is not available.", mutationRequest)
+	// Remote full control (14 WP2.10): the target header passes through to
+	// this node's daemon, which checks its tier over the target and forwards
+	// the request over the realm channel. A route remote full control may
+	// not call is refused here already.
+	target, remote, err := controlapi.ParseTargetNode(r.Header.Values(controlapi.TargetNodeHeader))
+	if remote && !domainRoute.RemoteCallable() {
+		writeRouteSessionError(w, http.StatusForbidden, "webbridge.remote_forbidden", "This action cannot be run on another node.", mutationRequest)
+		return
+	}
+	if err != nil {
+		writeRouteSessionError(w, http.StatusBadRequest, "webbridge.remote_target_invalid", "The target node is invalid.", mutationRequest)
 		return
 	}
 
 	if domainRouteOK {
 		if domainRoute.Method == http.MethodGet {
-			s.handleRead(w, r, path, csrf)
+			s.handleRead(w, r, path, target, csrf)
 		} else {
-			s.handleDomainAction(w, r, domainRoute, session, csrf)
+			s.handleDomainAction(w, r, domainRoute, target, session, csrf)
 		}
 		return
 	}
 	switch path {
 	case controlapi.StatusPath, controlapi.HealthPath:
-		s.handleRead(w, r, path, csrf)
+		s.handleRead(w, r, path, "", csrf)
 	}
 }
 
@@ -716,7 +727,7 @@ func (s *Server) beginRequest() bool {
 	return true
 }
 
-func (s *Server) handleRead(w http.ResponseWriter, r *http.Request, path, csrf string) {
+func (s *Server) handleRead(w http.ResponseWriter, r *http.Request, path string, target identity.NodeID, csrf string) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		writeError(w, http.StatusMethodNotAllowed, "webbridge.method_not_allowed")
@@ -727,7 +738,7 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request, path, csrf s
 		return
 	}
 
-	status, body, err := s.upstream(r.Context(), s.readUpstreamBudget, http.MethodGet, path, nil)
+	status, body, err := s.upstream(r.Context(), s.readUpstreamBudget, http.MethodGet, path, target, nil)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "webbridge.upstream_unavailable")
 		return
@@ -736,7 +747,7 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request, path, csrf s
 	writeUpstreamResponse(w, status, body)
 }
 
-func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, route controlapi.DomainRoute, session, csrf string) {
+func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, route controlapi.DomainRoute, target identity.NodeID, session, csrf string) {
 	if !validJSONContentType(r.Header) {
 		writeDomainBridgeError(w, http.StatusUnsupportedMediaType, "webbridge.content_type_invalid", nil, route.Mutating)
 		return
@@ -784,7 +795,7 @@ func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, rout
 	if route.Mutating {
 		budget = s.mutationUpstreamBudget
 	}
-	status, response, err := s.upstream(r.Context(), budget, route.Method, route.Path, body)
+	status, response, err := s.upstream(r.Context(), budget, route.Method, route.Path, target, body)
 	if err != nil {
 		if route.Mutating {
 			writeMutationUpstreamError(w, body, err)
@@ -800,12 +811,17 @@ func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, rout
 	}
 }
 
-func (s *Server) upstream(parent context.Context, budget time.Duration, method, path string, body []byte) (int, []byte, error) {
+// upstream calls this node's daemon; a non-empty target addresses the
+// request to another node through remote full control.
+func (s *Server) upstream(parent context.Context, budget time.Duration, method, path string, target identity.NodeID, body []byte) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	token, err := s.readControlToken()
 	if err != nil {
 		return 0, nil, fmt.Errorf("webbridge.control_token_unavailable: %w", err)
+	}
+	if target != "" {
+		return controlapi.AuthenticatedTargetRequestTokenContext(ctx, s.controlAddr, token, method, path, target, body)
 	}
 	return controlapi.AuthenticatedRequestTokenContext(ctx, s.controlAddr, token, method, path, body)
 }

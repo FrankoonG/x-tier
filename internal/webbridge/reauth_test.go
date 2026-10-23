@@ -89,7 +89,7 @@ func TestReauthRoutesNeedARecentConfirmation(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		authenticateBrowserRequest(request, session)
 		recorder := httptest.NewRecorder()
-		server.handleDomainAction(recorder, request, route, session.cookie.Value, session.csrf)
+		server.handleDomainAction(recorder, request, route, "", session.cookie.Value, session.csrf)
 		return recorder
 	}
 	expectRefused := func(label string, recorder *httptest.ResponseRecorder) {
@@ -128,29 +128,6 @@ func TestReauthRoutesNeedARecentConfirmation(t *testing.T) {
 	}
 	if upstream.requests.Load() != before+3 {
 		t.Fatal("confirmed reauth routes did not reach the daemon")
-	}
-}
-
-func TestBridgeRefusesRequestsForAnotherNode(t *testing.T) {
-	upstream := newTestUpstream(t)
-	server := startTestBridge(t, upstream)
-	session, _ := bootstrapSession(t, server)
-	before := upstream.requests.Load()
-	for _, tc := range []struct {
-		path   string
-		status int
-		code   string
-	}{
-		{controlapi.DomainIdentityPath, http.StatusForbidden, "webbridge.remote_forbidden"},
-		{controlapi.DomainLocalPath, http.StatusNotImplemented, "webbridge.remote_unavailable"},
-	} {
-		request := newBridgeRequest(t, server, http.MethodGet, tc.path, nil)
-		authenticateBrowserRequest(request, session)
-		request.Header.Set(controlapi.TargetNodeHeader, "node-elsewhere")
-		assertSessionError(t, doBridgeRequest(t, request), tc.status, tc.code)
-	}
-	if upstream.requests.Load() != before {
-		t.Fatal("a request for another node reached this node's daemon")
 	}
 }
 

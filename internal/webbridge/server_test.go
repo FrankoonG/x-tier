@@ -66,6 +66,7 @@ type upstreamRecord struct {
 	method      string
 	path        string
 	contentType string
+	target      []string
 	body        []byte
 }
 
@@ -151,6 +152,7 @@ func (u *testUpstream) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		method:      r.Method,
 		path:        r.URL.Path,
 		contentType: r.Header.Get("Content-Type"),
+		target:      r.Header.Values(controlapi.TargetNodeHeader),
 		body:        append([]byte(nil), body...),
 	}
 
