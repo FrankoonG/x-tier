@@ -93,8 +93,11 @@ export function useRailPages(): RailPage[] {
       ] }],
     },
     {
-      key: 'insights', title: t('console.insights'), icon: <IconArrowBoth />, screens: ['flows'],
-      nav: [{ key: 'insights', entries: [e('flows', t('nav.flows'), 'flows', <IconArrowBoth />)] }],
+      key: 'insights', title: t('console.insights'), icon: <IconArrowBoth />, screens: ['flows', 'transit'],
+      nav: [{ key: 'insights', entries: [
+        e('flows', t('nav.flows'), 'flows', <IconArrowBoth />),
+        e('transit', t('nav.transit'), 'transit', <IconRelay />),
+      ] }],
     },
     {
       key: 'settings', title: t('nav.settings'), icon: <IconSettings />, foot: true,
@@ -111,6 +114,7 @@ export function useRailPages(): RailPage[] {
         ] },
         { key: 'gateway', title: t('console.sec.gateway'), entries: [
           e('connectivity', t('nav.connectivity'), 'connectivity', <IconSignal />),
+          e('transit-settings', t('nav.transitSettings'), 'connectivity', <IconRelay />, { view: 'transit' }),
         ] },
         { key: 'system', title: t('console.sec.system'), entries: [
           ...(remote ? [] : [

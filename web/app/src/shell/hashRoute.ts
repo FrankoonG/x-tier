@@ -3,8 +3,8 @@
  *
  * Bookmarks into pages the realm model removed go to where their content
  * lives now, by `replaceState`, rather than silently landing on the overview.
- * Forwarding has no new home until automatic transit arrives (M4), so it
- * keeps a page that says so. */
+ * Manual forwarding became automatic transit, whose read-only view is
+ * Insights › Transit. A page with no new home would keep one that says so. */
 
 /** Old first segments and where they go now. */
 export const MOVED: Readonly<Record<string, string>> = {
@@ -14,6 +14,7 @@ export const MOVED: Readonly<Record<string, string>> = {
   paths: 'routes',
   profiles: 'inbounds',
   config: 'vpn',
+  forwarding: 'transit',
 };
 
 /** Old views and where they go now. */
@@ -22,7 +23,7 @@ export const MOVED_VIEWS: Readonly<Record<string, string>> = {
 };
 
 /** Old pages with no new home yet. */
-export const RETIRED: ReadonlySet<string> = new Set(['forwarding']);
+export const RETIRED: ReadonlySet<string> = new Set<string>();
 
 export interface ResolvedRoute {
   screen: string;

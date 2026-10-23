@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hashFor, resolveHash } from './hashRoute.ts';
 
-const SCREENS = new Set(['overview', 'realms', 'realm', 'routes', 'inbounds', 'vpn', 'users', 'retired']);
+const SCREENS = new Set(['overview', 'realms', 'realm', 'routes', 'inbounds', 'vpn', 'users', 'transit', 'connectivity', 'retired']);
 const SUBROUTES = { users: ['sessions'], routes: ['list'] };
 const resolve = (hash: string) => resolveHash(hash, SCREENS, SUBROUTES);
 
@@ -25,8 +25,9 @@ test('the route bindings view moved to the inbound editor', () => {
   assert.deepEqual(resolve('#/routes/bindings'), { screen: 'inbounds', sub: null, query: '', replace: '#/inbounds' });
 });
 
-test('forwarding has no new home yet and says so', () => {
-  assert.deepEqual(resolve('#/forwarding'), { screen: 'retired', sub: null, query: '' });
+test('forwarding became the transit view', () => {
+  assert.deepEqual(resolve('#/forwarding'), { screen: 'transit', sub: null, query: '', replace: '#/transit' });
+  assert.deepEqual(resolveHash('#/connectivity/transit', SCREENS, { connectivity: ['mappings', 'transit'] }), { screen: 'connectivity', sub: 'transit', query: '' });
 });
 
 test('the realm page keeps its query', () => {

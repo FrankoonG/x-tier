@@ -55,6 +55,7 @@ import { Connectivity } from './screens/Connectivity';
 import { Realms } from './screens/Realms';
 import { Realm } from './screens/Realm';
 import { RealmMapScreen } from './screens/Map';
+import { Transit } from './screens/Transit';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { Shell } from './shell/Shell';
 import { NavigateContext, ScreenQueryContext, ScreenViewContext } from './shell/view';
@@ -78,6 +79,7 @@ const SCREENS = {
   settings: { title: 'Settings', icon: <IconSettings />, render: () => <Settings /> },
   runtime: { title: 'Daemon', icon: <IconDaemon />, render: () => <Runtime /> },
   flows: { title: 'Flows', icon: <IconArrowBoth />, render: () => <Flows /> },
+  transit: { title: 'Transit', icon: <IconRelay />, render: () => <Transit /> },
   diagnostics: { title: 'Diagnostics', icon: <IconDiagnostics />, render: () => <Diagnostics /> },
   vpn: { title: 'VPN', icon: <IconTunnel />, render: () => <VPN /> },
   connectivity: { title: 'Connectivity', icon: <IconSignal />, render: () => <Connectivity /> },
@@ -91,7 +93,7 @@ type ScreenKey = keyof typeof SCREENS;
 const SCREEN_TITLE_KEYS: Partial<Record<string, MessageKey>> = {
   overview: 'nav.overview', realms: 'nav.realms', realm: 'nav.realm', map: 'nav.map', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity',
   certificates: 'nav.certificates', inbounds: 'nav.inbounds', settings: 'nav.settings',
-  runtime: 'nav.daemon', diagnostics: 'nav.diagnostics', rules: 'nav.rules', dns: 'nav.dns', flows: 'nav.flows', vpn: 'nav.vpn',
+  runtime: 'nav.daemon', diagnostics: 'nav.diagnostics', rules: 'nav.rules', dns: 'nav.dns', flows: 'nav.flows', transit: 'nav.transit', vpn: 'nav.vpn',
   connectivity: 'nav.connectivity', retired: 'retired.title',
 };
 
@@ -115,7 +117,7 @@ const SUBROUTES: Partial<Record<ScreenKey, readonly string[]>> = {
   rules: ['list', 'test'],
   routes: ['list'],
   dns: ['policy', 'geodata', 'resolve'],
-  connectivity: ['mappings', 'profiles', 'probe'],
+  connectivity: ['mappings', 'profiles', 'probe', 'transit'],
   settings: ['limits', 'account'],
 };
 

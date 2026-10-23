@@ -22,6 +22,7 @@ import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog, type MutationSpec } from '../components/MutationDialog';
 import { reviewBulk } from '../components/bulkReview';
 import { ProfileEditor, sourceOption } from './connectivity/ProfileEditor';
+import { TransitSettings } from './connectivity/TransitSettings';
 import {
   PROTOCOL_LABEL, buildProbe, buildProfileInput, leaseProfileId, mappingBlocker, newProfileDraft, usableSources, type ProbeDraft,
   type ProfileDraft,
@@ -40,7 +41,12 @@ const PROBE_FAILURE: Partial<Record<string, MessageKey>> = {
 interface Adding { revision: number; id: string; profileId: string }
 type Row2 = { id: string; profile: ConnectivityProfile };
 
+/** Transit settings are a view of this screen (16 §2.1), with a page of their own. */
 export function Connectivity() {
+  return useScreenView() === 'transit' ? <TransitSettings /> : <ConnectivityMain />;
+}
+
+function ConnectivityMain() {
   const { t } = useT();
   const { revision, revisionRead, epoch, refresh, daemon, daemonError } = useControl();
   const shows = useShows();
