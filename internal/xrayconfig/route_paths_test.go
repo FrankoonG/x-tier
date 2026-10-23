@@ -462,7 +462,7 @@ func TestRouteOutboundBuildsEveryNodeProtocol(t *testing.T) {
 		"short tls pin":       {withPin(tls, "abcd"), placeholderPassword, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			outbound, err := buildRouteOutbound("route-test", tc.locator, tc.locator.Locators[0].Address, tc.account)
+			outbound, err := buildRouteOutbound("route-test", tc.locator, tc.locator.Locators[0].Address, "", tc.account)
 			if (err == nil) != tc.ok {
 				t.Fatalf("built=%v err=%v", outbound != nil, err)
 			}
@@ -471,7 +471,7 @@ func TestRouteOutboundBuildsEveryNodeProtocol(t *testing.T) {
 			}
 		})
 	}
-	if _, err := buildRouteOutbound("route-test", tls, "203.0.113.99:443", placeholderPassword); err == nil {
+	if _, err := buildRouteOutbound("route-test", tls, "203.0.113.99:443", "", placeholderPassword); err == nil {
 		t.Fatal("an address the inbound did not publish was dialled")
 	}
 }

@@ -17,6 +17,10 @@ const MaxGroupLeaves = 16
 // set), so a group may only contain leaves. Nested groups fail closed.
 const MaxGroupDepth = 1
 
+// MaxFateGroup bounds a leaf's fate group name; rendr's NewPeer refuses a
+// longer one.
+const MaxFateGroup = 64
+
 // ErrUnsupportedGroup reports a group shape whose v1 semantics Rendr v2
 // cannot honour. It is returned before any carrier is dialled.
 var ErrUnsupportedGroup = errors.New("rendradapter: path group shape is unsupported by rendr v2")
@@ -58,9 +62,12 @@ func cloneCarrierGroup(binding *CarrierBinding) (*CarrierBinding, error) {
 			if b.Strategy != "" {
 				return nil, errors.New("rendradapter: leaf cannot own group strategy")
 			}
+			if len(b.FateGroup) > MaxFateGroup {
+				return nil, errors.New("rendradapter: fate group name is too long")
+			}
 			return &copy, nil
 		}
-		if b.Dial != nil || len(b.Children) > MaxGroupLeaves {
+		if b.Dial != nil || len(b.Children) > MaxGroupLeaves || b.FateGroup != "" || b.Observer != nil {
 			return nil, errors.New("rendradapter: ambiguous carrier group")
 		}
 		if depth >= MaxGroupDepth {
@@ -139,6 +146,11 @@ func (r *Runtime) peerConfig(peerTag string, binding *CarrierBinding, authority 
 	carriers := make([]rendr.Carrier, 0, len(leaves))
 	for index, leaf := range leaves {
 		var dial func(context.Context) (net.Conn, error)
+		var fateGroup string
+		var observer LaneObserver
+		if leaf != nil {
+			fateGroup, observer = leaf.FateGroup, leaf.Observer
+		}
 		if leaf != nil && leaf.Dial != nil {
 			dial = leaf.Dial
 		} else {
@@ -155,7 +167,7 @@ func (r *Runtime) peerConfig(peerTag string, binding *CarrierBinding, authority 
 		if len(leaves) > 1 && (leaf == nil || leaf.Name == "") {
 			name = fmt.Sprintf("%s-%d", peerTag, index)
 		}
-		carriers = append(carriers, r.laneCarrier(index, name, dial, gate))
+		carriers = append(carriers, r.laneCarrier(index, name, fateGroup, observer, dial, gate))
 	}
 	return rendr.PeerConfig{Carriers: carriers}, groupMode(binding), gate, nil
 }

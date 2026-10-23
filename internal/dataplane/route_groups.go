@@ -25,6 +25,7 @@ func releaseCarrierTree(b *rendradapter.CarrierBinding) {
 // Lane recovery reuses these pins and can never look up a replacement route.
 // A lane through intermediate hops dials the last outbound of its nested
 // chain (xrayconfig, 13 §6.1), which reaches the path's terminal itself.
+// Lanes through a common intermediate node share a fate group (13 §9.4).
 func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, binding xrayconfig.DirectRouteBinding, network string, first *xrayrt.StreamLease, release func() error) (*rendradapter.CarrierBinding, error) {
 	if len(binding.Lanes) == 0 {
 		raw := &rendradapter.CarrierBinding{Dial: func(attempt context.Context) (net.Conn, error) {
@@ -55,7 +56,11 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 				return nil, net.ErrClosed
 			}
 			return pin.Dial(attempt, rendradapter.CarrierTarget)
-		}, Release: done, Name: lane.ID}
+		}, Release: done, Name: lane.ID, FateGroup: lane.FateGroup}
+		// The transit planner hears how the lane's carriers fare (13 §4.4).
+		if lane.Observer != nil {
+			raw.Observer = lane.Observer
+		}
 		// Every lane of one group must reach the same terminal. That is not
 		// pinned here: Rendr v2 binds the session to the instance that
 		// answered its OPEN and refuses a lane that reaches another one

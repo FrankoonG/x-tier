@@ -65,6 +65,12 @@ type realmRuntime struct {
 	// targets is the transit target verifier protocol nesting and port
 	// mapping share (13 §5.4); nil when it could not be built.
 	targets *transit.Verifier
+	// planner decides how routes reach their terminals (13 §4); nil when
+	// its trial instance could not start. plannerDone closes when it
+	// stopped.
+	planner     *transit.Planner
+	trial       *transit.XrayTrial
+	plannerDone chan struct{}
 }
 
 // errRealmIdentity reports a configured node identity that is not the one
@@ -124,6 +130,7 @@ func startRealmRuntime(ctx context.Context, store *statestore.Store, configuredN
 		defer close(runtime.done)
 		service.Run(runCtx)
 	}()
+	runtime.planner, runtime.trial, runtime.plannerDone = startTransitPlanner(runCtx, service, hooks.changed)
 	return runtime, nil
 }
 
@@ -134,7 +141,10 @@ func (r *realmRuntime) close() error {
 	r.cancel()
 	err := r.service.Close()
 	<-r.done
-	return errors.Join(err, r.dialer.Close())
+	if r.plannerDone != nil {
+		<-r.plannerDone
+	}
+	return errors.Join(err, r.dialer.Close(), r.trial.Close())
 }
 
 // realmState is the daemon's view of the realm service.
@@ -160,9 +170,11 @@ type realmState struct {
 }
 
 // realmInputs are the realm service generations a compile depends on: the
-// keys (12 §12.2) and what routes are compiled from (13 §4.1).
+// keys (12 §12.2), what routes are compiled from (13 §4.1) and the transit
+// planner's choices (13 §4.1: a new realisation, a new outbound
+// generation).
 type realmInputs struct {
-	keys, routes uint64
+	keys, routes, transit uint64
 }
 
 func realmInputsOf(service *realmsync.Service) realmInputs {
@@ -285,6 +297,7 @@ func (d *Daemon) realmPending() bool {
 		return true
 	}
 	current := realmInputsOf(service)
+	current.transit = d.transitPlanGeneration()
 	d.realm.mu.Lock()
 	defer d.realm.mu.Unlock()
 	return !d.realm.appliedOK || d.realm.applied != current
@@ -305,6 +318,7 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		// Read the generations before the inputs, so a change in between
 		// is seen as pending and applied again.
 		current := realmInputsOf(service)
+		current.transit = d.transitPlanGeneration()
 		d.realm.mu.Lock()
 		if current != d.realm.lastSeen || d.realm.inputs == 0 {
 			d.realm.inputs++
@@ -312,7 +326,7 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		}
 		generation := d.realm.inputs
 		d.realm.mu.Unlock()
-		if err := plane.ApplyRealms(ctx, cfg, service.NodeRealms(), service.RouteRealms(), generation); err != nil {
+		if err := plane.ApplyRealms(ctx, cfg, service.NodeRealms(), d.routeRealms(service), generation); err != nil {
 			return err
 		}
 		d.realm.mu.Lock()

@@ -27,6 +27,21 @@ type CarrierBinding struct {
 	Name     string
 	Strategy string
 	Children []*CarrierBinding
+	// FateGroup is a leaf's rendr Props.FateGroup: leaves through a common
+	// intermediate node fail together (13 §9.4). At most 64 bytes.
+	FateGroup string
+	// Observer hears a leaf's carriers (13 §4.4): each carrier dialled and
+	// closed, and each dial that failed. It must not block.
+	Observer LaneObserver
+}
+
+// LaneObserver is told what happens to the carriers of one leaf. The
+// transit planner implements it (route.LaneObserver) to learn which
+// realisations work and which are in use.
+type LaneObserver interface {
+	LaneOpened()
+	LaneClosed()
+	LaneFailed(error)
 }
 
 var (
@@ -122,11 +137,19 @@ func (g *laneGate) retire() {
 
 // laneCarrier turns one frozen leaf into a Rendr stream carrier factory. The
 // factory's attempt context is additionally bounded by the flow authority.
-func (r *Runtime) laneCarrier(index int, name string, dial func(context.Context) (net.Conn, error), gate *laneGate) rendr.StreamCarrier {
+// A failed dial is reported to the leaf's observer unless the attempt was
+// cancelled (the flow ended or rendr abandoned the attempt); a carrier it
+// dialled is reported when it opens and again when it closes.
+func (r *Runtime) laneCarrier(index int, name, fateGroup string, observer LaneObserver, dial func(context.Context) (net.Conn, error), gate *laneGate) rendr.StreamCarrier {
+	failed := func(attempt context.Context, err error) {
+		if observer != nil && attempt.Err() == nil {
+			observer.LaneFailed(err)
+		}
+	}
 	return rendr.StreamCarrier{
 		Name: name,
 		// Each X-Tier session owns its carriers: no rendr mux between flows.
-		Props: rendr.Props{CheapSubflow: true},
+		Props: rendr.Props{CheapSubflow: true, FateGroup: fateGroup},
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			if info, ok := rendr.CarrierDialInfo(ctx); ok && info.Probe {
 				return nil, errProbeCarrierRefused
@@ -138,26 +161,47 @@ func (r *Runtime) laneCarrier(index int, name string, dial func(context.Context)
 			stop := context.AfterFunc(gate.authority, cancel)
 			conn, err := dial(attempt)
 			stop()
-			cancel()
 			if err != nil {
 				if conn != nil {
 					_ = conn.Close()
 				}
+				failed(attempt, err)
+				cancel()
 				gate.laneFailed(index, err)
 				return nil, err
 			}
 			if conn == nil {
+				failed(attempt, errCarrierNil)
+				cancel()
 				gate.laneFailed(index, errCarrierNil)
 				return nil, errCarrierNil
 			}
+			cancel()
 			if !gate.open() || r.closing.Load() {
 				_ = conn.Close()
 				return nil, net.ErrClosed
 			}
 			gate.laneOpened(index)
-			return conn, nil
+			if observer == nil {
+				return conn, nil
+			}
+			observer.LaneOpened()
+			return &observedConn{Conn: conn, observer: observer}, nil
 		},
 	}
+}
+
+// observedConn tells its lane's observer once when the carrier closes.
+type observedConn struct {
+	net.Conn
+	observer LaneObserver
+	once     sync.Once
+}
+
+func (c *observedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.observer.LaneClosed)
+	return err
 }
 
 func (r *Runtime) defaultLaneDial(peerTag string) (func(context.Context) (net.Conn, error), error) {
