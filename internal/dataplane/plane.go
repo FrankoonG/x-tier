@@ -189,6 +189,7 @@ type Plane struct {
 	serviceMu         sync.Mutex
 	services          admissionTable
 	realmHandler      atomic.Pointer[RealmHandler]
+	nest              nestState // the protocol-nesting relay (transit_dial.go)
 	nativeRetirements []*nativeRouteLifetime
 	intentRetirements []*intentRouteLifetime
 
@@ -266,6 +267,7 @@ func StartWithCertificates(ctx context.Context, cfg configstore.Config, certific
 		},
 		Carrier:          p,
 		Realm:            p,
+		Nest:             p,
 		UserEgress:       p,
 		PacketEgress:     p,
 		ResolveRoute:     p.resolveInboundRoute,
@@ -1027,6 +1029,7 @@ func (p *Plane) beginClose() {
 		}
 		p.revokeAllCarriers()
 		p.revokeAllServices()
+		p.revokeAllNests()
 		p.setState("stopping")
 		go func() {
 			p.operationWG.Wait()
@@ -1318,6 +1321,7 @@ func (p *Plane) publishOutboundAndRoutes(
 	p.storeRoutesLocked(routes)
 	p.revokeUnauthorizedCarriers(routes)
 	p.revokeUnauthorizedServices(routes)
+	p.revokeUnauthorizedNests(routes)
 	runtime := p.currentRendr()
 	p.applyMu.Unlock()
 	if !revoke || runtime == nil {
@@ -1346,6 +1350,7 @@ func (p *Plane) failStopRoutes(ctx context.Context) error {
 	p.storeRoutesLocked(routes)
 	p.revokeUnauthorizedCarriers(routes)
 	p.revokeUnauthorizedServices(routes)
+	p.revokeUnauthorizedNests(routes)
 	current := p.currentRendr()
 	p.revokeRuntimeCarriers(current)
 	if current != nil {
