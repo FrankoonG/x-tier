@@ -2345,6 +2345,7 @@ export const en = {
   'stratum.table.loading': 'Loading rows',
   'stratum.table.selectAll': 'Select all rows',
   'stratum.table.selectRow': 'Select row',
+  'stratum.table.rowNotSelectable': 'This row cannot be selected',
   'stratum.timeSeriesChart.legend': 'Toggle series',
   'stratum.timeSeriesChart.scrub': 'Chart cursor',
   'stratum.timeSeriesChart.scrubHint': 'Use the arrow keys to move between samples.',

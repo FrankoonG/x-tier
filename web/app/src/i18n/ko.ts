@@ -2345,6 +2345,7 @@ export const ko: Dictionary = {
   'stratum.table.loading': '행 불러오는 중',
   'stratum.table.selectAll': '모든 행 선택',
   'stratum.table.selectRow': '행 선택',
+  'stratum.table.rowNotSelectable': '이 행은 선택할 수 없습니다',
   'stratum.timeSeriesChart.legend': '계열 전환',
   'stratum.timeSeriesChart.scrub': '차트 커서',
   'stratum.timeSeriesChart.scrubHint': '화살표 키로 샘플 사이를 이동하세요.',

@@ -2345,6 +2345,7 @@ export const zh: Dictionary = {
   'stratum.table.loading': '正在加载行',
   'stratum.table.selectAll': '选择所有行',
   'stratum.table.selectRow': '选择行',
+  'stratum.table.rowNotSelectable': '这一行不能选择',
   'stratum.timeSeriesChart.legend': '切换系列',
   'stratum.timeSeriesChart.scrub': '图表光标',
   'stratum.timeSeriesChart.scrubHint': '使用方向键在样本间移动。',

@@ -12,6 +12,7 @@ import type {
 } from 'react';
 import clsx from 'clsx';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import { Tooltip } from '../../components/Tooltip/Tooltip';
 import { isInteractiveDescendant, type SelectionModel } from '../selection';
 import { closestRow, rowIndexOf, useRowNavigation } from '../rowNavigation';
 import {
@@ -125,6 +126,15 @@ export interface TableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>, 'c
   labelSelectAll?: string;
   /** Accessible name for a row checkbox. */
   labelSelectRow?: (row: T, index: number) => string;
+  /**
+   * Whether a row can be selected. A row that cannot keeps its checkbox,
+   * disabled, so the column still says "actions on rows happen here" and the
+   * reason can be given beside it; Space and the row body leave it alone.
+   * Default: every row.
+   */
+  rowSelectable?: (row: T, index: number) => boolean;
+  /** Why a row cannot be selected, shown on its disabled checkbox. */
+  labelRowNotSelectable?: (row: T, index: number) => string;
   caption?: ReactNode;
   /**
    * Keep the caption for assistive technology but do not paint it. Use when a
@@ -194,6 +204,8 @@ const TableRoot = forwardRef(function Table<T>(
     bodySelects = true,
     labelSelectAll = strings.selectAll,
     labelSelectRow = () => strings.selectRow,
+    rowSelectable,
+    labelRowNotSelectable,
     caption,
     captionHidden = false,
     sort = null,
@@ -232,7 +244,7 @@ const TableRoot = forwardRef(function Table<T>(
     if (index < 0 || index >= data.length) return;
     const row = data[index] as T;
     const id = rowIds[index];
-    if (selection && bodySelects && id !== undefined) selection.selectOnly(id);
+    if (selection && bodySelects && id !== undefined && (rowSelectable?.(row, index) ?? true)) selection.selectOnly(id);
     onRowClick?.(row, index, event);
   };
 
@@ -281,7 +293,7 @@ const TableRoot = forwardRef(function Table<T>(
         if (!selection) break;
         event.preventDefault();
         const id = rowIds[index];
-        if (id !== undefined) selection.toggle(id);
+        if (id !== undefined && (rowSelectable?.(data[index] as T, index) ?? true)) selection.toggle(id);
         break;
       }
       case 'Enter':
@@ -469,13 +481,27 @@ const TableRoot = forwardRef(function Table<T>(
                   >
                     {/* The label fills the cell, so the padding is part of the
                         hit target and a near-miss still toggles the box. */}
-                    <label className="stratum-table__select-hit">
-                      <SelectionCheckbox
-                        checked={isSelected}
-                        label={labelSelectRow(row, index)}
-                        onChange={() => selection.toggle(id)}
-                      />
-                    </label>
+                    {(rowSelectable?.(row, index) ?? true) ? (
+                      <label className="stratum-table__select-hit">
+                        <SelectionCheckbox
+                          checked={isSelected}
+                          label={labelSelectRow(row, index)}
+                          onChange={() => selection.toggle(id)}
+                        />
+                      </label>
+                    ) : (
+                      /* A disabled input fires no pointer events, so the
+                          reason hangs on the cell's hit target instead. */
+                      <Tooltip
+                        trigger={
+                          <label className="stratum-table__select-hit" data-disabled="">
+                            <SelectionCheckbox checked={false} disabled label={labelSelectRow(row, index)} onChange={() => {}} />
+                          </label>
+                        }
+                      >
+                        {labelRowNotSelectable?.(row, index) ?? strings.rowNotSelectable}
+                      </Tooltip>
+                    )}
                   </td>
                 )}
 

@@ -45,7 +45,8 @@ export interface DataTableColumn<T> extends TableColumn<T> {
 export interface DataTableProps<T>
   extends Pick<TableProps<T>,
     'rowKey' | 'rowClassName' | 'emptyState' | 'loading' | 'loadingRows' | 'loadingLabel' | 'zebra' | 'stickyHeader'
-    | 'onRowClick' | 'labelSelectAll' | 'labelSelectRow' | 'caption' | 'captionHidden' | 'activeRowKey'> {
+    | 'onRowClick' | 'labelSelectAll' | 'labelSelectRow' | 'rowSelectable' | 'labelRowNotSelectable'
+    | 'caption' | 'captionHidden' | 'activeRowKey'> {
   data: readonly T[];
   columns: readonly DataTableColumn<T>[];
 
@@ -139,14 +140,22 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const first = (currentPage - 1) * pageSize;
   const rows = pagination ? sorted.slice(first, first + pageSize) : sorted;
 
-  const pageIds = useMemo(() => rows.map((row, index) => rowKey(row, index)), [rows, rowKey]);
+  // Select-all reaches only the rows that can be selected.
+  const { rowSelectable } = tableProps;
+  const pageIds = useMemo(
+    () => rows.flatMap((row, index) => (rowSelectable?.(row, index) ?? true) ? [rowKey(row, index)] : []),
+    [rows, rowKey, rowSelectable],
+  );
   const selection = useSelection({
     ids: pageIds,
     value: selected as Set<string> | undefined,
     onChange: onSelectedChange,
   });
   // Selection never outlives its rows.
-  const allIds = useMemo(() => new Set(sorted.map((row, index) => rowKey(row, index))), [sorted, rowKey]);
+  const allIds = useMemo(
+    () => new Set(sorted.flatMap((row, index) => (rowSelectable?.(row, index) ?? true) ? [rowKey(row, index)] : [])),
+    [sorted, rowKey, rowSelectable],
+  );
   useEffect(() => {
     if (!selected || !onSelectedChange) return;
     let stale = false;

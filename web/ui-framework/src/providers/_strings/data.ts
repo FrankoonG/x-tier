@@ -192,6 +192,8 @@ export interface DataStrings {
     loading: string;
     selectAll: string;
     selectRow: string;
+    /** Shown on a row whose checkbox is disabled, when the caller gives no reason. */
+    rowNotSelectable: string;
   };
   timeSeriesChart: {
     legend: string;
@@ -407,6 +409,7 @@ export const dataStrings: DataStrings = {
     loading: 'Loading rows',
     selectAll: 'Select all rows',
     selectRow: 'Select row',
+    rowNotSelectable: 'This row cannot be selected',
   },
   timeSeriesChart: {
     legend: 'Toggle series',

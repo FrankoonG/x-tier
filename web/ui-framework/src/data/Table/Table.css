@@ -291,6 +291,11 @@
     justify-content: center;
     cursor: pointer;
   }
+  /* A row that cannot be selected keeps its box, disabled, with the reason
+   * on hover; the cursor says why the click does nothing. */
+  .stratum-table__select-hit[data-disabled] {
+    cursor: not-allowed;
+  }
 
   /* WCAG 2.2 SC 2.5.8. The painted box is 14px and the cell is 36px wide, so
    * width is never the problem — but at `compact` density the row is about
