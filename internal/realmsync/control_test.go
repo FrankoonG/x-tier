@@ -47,7 +47,7 @@ func (cn *controlNet) DialService(ctx context.Context, target Target, service st
 	cn.network.mu.Lock()
 	server := cn.network.nodes[target.Address]
 	cn.network.mu.Unlock()
-	if server == nil || server.offline || server.id() != target.Node {
+	if server == nil || server.offline.Load() || server.id() != target.Node {
 		return nil, errOffline
 	}
 	if _, ok := server.account(target.Credential); !ok {
@@ -163,12 +163,12 @@ func TestKickedMemberLosesRemoteControl(t *testing.T) {
 	cn := withControl(n, a, b, c)
 	read := ControlRequest{Method: http.MethodGet, Path: "/v1/domain/local"}
 	// c misses the push that would tell it at once.
-	c.offline = true
+	c.offline.Store(true)
 	if _, err := a.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
 		t.Fatal(err)
 	}
 	a.wait()
-	c.offline = false
+	c.offline.Store(false)
 	// Before c learns of the kick it still dials with the old epoch's
 	// account, which b keeps for catch-up: Xray accepts it, control refuses.
 	response, err := c.svc.RemoteControl(context.Background(), b.id(), read)
