@@ -19,6 +19,12 @@ type RouteRuntime interface {
 }
 type routeRuntimeKey struct{}
 
+// RouteChecker is a route runtime that checks a route intent against the
+// realm tree before it is saved (xrayconfig.CheckRouteIntent).
+type RouteChecker interface {
+	CheckRouteIntent(cfg configstore.Config, id string) error
+}
+
 func WithRouteRuntime(ctx context.Context, runtime RouteRuntime) context.Context {
 	return context.WithValue(ctx, routeRuntimeKey{}, runtime)
 }
@@ -144,6 +150,13 @@ func localRoute(g globals, args []string, out io.Writer) error {
 		}
 		if err = compileRouteDraft(g, next); err != nil {
 			return nil, err
+		}
+		if action == "put" && g.ctx != nil {
+			if checker, ok := g.ctx.Value(routeRuntimeKey{}).(RouteChecker); ok {
+				if err = checker.CheckRouteIntent(next, id); err != nil {
+					return nil, err
+				}
+			}
 		}
 		*cfg = next
 		return map[string]any{"action": "route-" + action, "id": id, "inbound_id": inboundID}, nil

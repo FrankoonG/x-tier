@@ -267,6 +267,37 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 	return outbounds, binding, nil
 }
 
+// CheckRouteIntent plans route intent id of cfg against realms as a compile
+// does and returns the refusal only another node sequence fixes: a hand-off
+// that does not follow a member of the realm handing it off
+// (route.handoff_invalid, 13 §8.1). It is checked when a route is saved, so
+// the CLI and the panel's editor get it at once (16 §6.2). Everything else a
+// plan can find depends on what the directory says at the moment and is
+// the compiled route's state. Nil without realm state or for an intent the
+// configuration itself refuses.
+func CheckRouteIntent(cfg configstore.Config, id string, realms *RouteRealms) error {
+	if realms == nil || len(realms.Trees) == 0 {
+		return nil
+	}
+	intent, err := configstore.ResolveRouteIntent(cfg, id)
+	if err != nil {
+		return nil
+	}
+	directory, topology, err := newRouteDirectory(realms)
+	if err != nil {
+		return nil
+	}
+	_, err = route.PlanRoute(topology, planIntent(intent), route.Options{
+		MaxHops: settings.ApplyDefaults(cfg.System).MaxPathHops,
+		Accept:  directory.accept,
+	})
+	var compile *route.CompileError
+	if errors.As(err, &compile) && compile.Code == route.CodeHandoffInvalid {
+		return compile
+	}
+	return nil
+}
+
 // pathChain is the outbound chain of one path, or why it cannot be built.
 type pathChain struct {
 	outbounds   []*core.OutboundHandlerConfig

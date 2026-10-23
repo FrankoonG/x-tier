@@ -172,7 +172,16 @@ func (s *Server) routeIntentPutMutation(request controlapi.RouteIntentPutRequest
 		if !request.Create && !exists {
 			return configstore.Config{}, domainFailure{code: "config.route_intent_unknown", err: errors.New("the route intent does not exist")}
 		}
-		return configstore.PutRouteIntent(cfg, intent)
+		next, err := configstore.PutRouteIntent(cfg, intent)
+		if err != nil {
+			return configstore.Config{}, err
+		}
+		if checker, ok := s.status.(cli.RouteChecker); ok {
+			if err := checker.CheckRouteIntent(next, intent.ID); err != nil {
+				return configstore.Config{}, err
+			}
+		}
+		return next, nil
 	})
 }
 
