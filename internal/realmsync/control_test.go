@@ -162,10 +162,13 @@ func TestKickedMemberLosesRemoteControl(t *testing.T) {
 	n, id, a, b, c := threeMembers(t)
 	cn := withControl(n, a, b, c)
 	read := ControlRequest{Method: http.MethodGet, Path: "/v1/domain/local"}
+	// c misses the push that would tell it at once.
+	c.offline = true
 	if _, err := a.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
 		t.Fatal(err)
 	}
 	a.wait()
+	c.offline = false
 	// Before c learns of the kick it still dials with the old epoch's
 	// account, which b keeps for catch-up: Xray accepts it, control refuses.
 	response, err := c.svc.RemoteControl(context.Background(), b.id(), read)

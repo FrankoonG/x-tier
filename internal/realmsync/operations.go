@@ -347,10 +347,15 @@ func (s *Service) Rotate(id realm.RealmID) (realmstate.RealmInfo, error) {
 // rotated finishes a rotation this node wrote: the directory follows it,
 // the inbounds are rebuilt and the record goes to every reachable holder.
 func (s *Service) rotated(id realm.RealmID, before realm.Epoch, record realmstate.RotationRecord) {
+	// The peers are read before the directory follows the rotation, which
+	// drops the records of the nodes it removed: a removed node is told at
+	// once, as the others are, rather than at its next pull (14 M2 gate:
+	// the kicked node shows "kicked by A").
+	peers := s.rotationPeers(id)
 	s.markRotated(id)
 	s.followRotation(id, before)
 	s.keysChanged()
-	s.goWork(func(ctx context.Context) { s.pushRotation(ctx, record) })
+	s.goWork(func(ctx context.Context) { s.pushRotationTo(ctx, record, peers) })
 }
 
 // applyRotation applies a rotation record received from a peer.

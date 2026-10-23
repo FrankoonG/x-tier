@@ -421,3 +421,18 @@ func TestLongPartitionIsShownAsASplit(t *testing.T) {
 		t.Fatalf("side B merged: roster %v", got)
 	}
 }
+
+// The kicker pushes the rotation to the node it removed too, so the kicked
+// node shows "kicked by A" at once instead of at its next pull.
+func TestKickedNodeIsToldAtOnce(t *testing.T) {
+	_, id, a, _, c := threeMembers(t)
+	if _, err := a.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	c.wait()
+	got := c.info(t, id)
+	if got.Status != realmstate.StatusKicked || !slices.Equal(got.RemovedBy, []identity.NodeID{a.id()}) {
+		t.Fatalf("c right after the kick: %+v", got)
+	}
+}

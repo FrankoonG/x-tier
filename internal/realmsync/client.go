@@ -533,13 +533,23 @@ func (s *Service) behindPeers(home realm.RealmID, peers []peer) []peer {
 // it as their realm account (12 §5.3). Removed nodes whose records are gone
 // learn of it through catchup.
 func (s *Service) pushRotation(ctx context.Context, record realmstate.RotationRecord) {
-	id := record.Header.Realm
-	tree := realm.TreeOf(id)
-	dir, ok := s.directory(tree)
+	s.pushRotationTo(ctx, record, s.rotationPeers(record.Header.Realm))
+}
+
+// rotationPeers is every other node with a live inbound in realm id's
+// directory.
+func (s *Service) rotationPeers(id realm.RealmID) []peer {
+	dir, ok := s.directory(realm.TreeOf(id))
 	if !ok || dir.Self() != id {
-		return
+		return nil
 	}
-	peers := rawPeers(dir, s.now(), id, s.Self())
+	return rawPeers(dir, s.now(), id, s.Self())
+}
+
+// pushRotationTo delivers record to peers, with the credential of the
+// record's old epoch.
+func (s *Service) pushRotationTo(ctx context.Context, record realmstate.RotationRecord, peers []peer) {
+	id := record.Header.Realm
 	limit := make(chan struct{}, rotationFanout)
 	var wg sync.WaitGroup
 	for _, p := range peers {
