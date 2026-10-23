@@ -1210,6 +1210,7 @@ func TestDomainErrorStatusSeparatesRequestShapeFromDomainSemantics(t *testing.T)
 		"config semantics":   {code: "config.inbound_plaintext_scope_invalid", want: http.StatusUnprocessableEntity},
 		"route semantics":    {code: "route.path_invalid", want: http.StatusUnprocessableEntity},
 		"identity semantics": {code: "identity.seed_invalid", want: http.StatusUnprocessableEntity},
+		"busy seed":          {code: "realm.sync_busy", want: http.StatusServiceUnavailable},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/configops/realmfake"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
+	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realmtest"
 )
 
@@ -188,5 +189,53 @@ func TestRealmCLIRefusesOfflineUse(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := cli.Run([]string{"--offline", "--json", "--config", path, "realm", "list"}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "realm.daemon_required") {
 		t.Fatalf("offline realm list=%d %s %s", code, stdout.String(), stderr.String())
+	}
+}
+
+// `realm join` previewed and then applied, as the panel does, needs two
+// seed syncs, which the seed's summary rate allows; past it, the CLI says
+// realm.sync_busy with a readable wait instead of realm.failed.
+func TestRealmCLIJoinPreviewThenApplyAndABusySeed(t *testing.T) {
+	_, runtime, _, conn := startRealmCLIServer(t)
+	treeP := realmtest.New(t, realmtest.Seed(11))
+	p := treeP.Realm("P", 2)
+	treeQ := realmtest.New(t, realmtest.Seed(12))
+	q := treeQ.Realm("Q", 1)
+	tokenOf := func(tree *realmtest.Tree, name string, id realm.RealmID) string {
+		t.Helper()
+		host := realmfake.New(t, tree, name)
+		text, _, err := configops.ExportToken(context.Background(), host, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text.Bytes())
+	}
+	tokenP, tokenQ := tokenOf(treeP, "p1", p.ID), tokenOf(treeQ, "q1", q.ID)
+	runtime.Sponsor(treeP, "p1")
+	runtime.Sponsor(treeQ, "q1")
+	runtime.SyncLimit = 2
+
+	dry := conn
+	dry.DryRun = true
+	if code, stdout, stderr := runRealmCLI(t, dry, tokenP+"\n", "join"); code != 0 || !bytes.Contains(stdout, []byte(`"dry_run":true`)) {
+		t.Fatalf("join preview=%d %s %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := runRealmCLI(t, conn, tokenP+"\n", "join"); code != 0 || !bytes.Contains(stdout, []byte(`"outcome":"applied"`)) {
+		t.Fatalf("join after its preview=%d %s %s", code, stdout, stderr)
+	}
+	if runtime.Syncs() != 2 {
+		t.Fatalf("preview and apply took %d seed syncs, want 2", runtime.Syncs())
+	}
+
+	text := conn
+	text.JSON = false
+	code, stdout, stderr := runRealmCLI(t, text, tokenQ+"\n", "join")
+	want := "realm.sync_busy: a realm member is limiting sync requests from this node; nothing changed, retry in 10 seconds"
+	if code != 1 || strings.TrimSpace(string(stderr)) != want || strings.Contains(string(stdout)+string(stderr), tokenQ[5:20]) {
+		t.Fatalf("join past the seed's rate=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	code, stdout, _ = runRealmCLI(t, conn, tokenQ+"\n", "join")
+	if code != 1 || !bytes.Contains(stdout, []byte(`"error_code":"realm.sync_busy"`)) || !bytes.Contains(stdout, []byte(`"outcome":"not_applied"`)) {
+		t.Fatalf("join past the seed's rate (JSON)=%d %s", code, stdout)
 	}
 }

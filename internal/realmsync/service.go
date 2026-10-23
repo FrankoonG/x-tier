@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -30,7 +31,34 @@ var (
 	ErrNoSeedInbound = errors.New("realmsync: no node inbound can seed a join token")
 	// ErrUnknownRealm reports a realm this node holds no record of.
 	ErrUnknownRealm = errors.New("realmsync: unknown realm")
+	// ErrSyncBusy reports that the peers reached refused the call by their
+	// summary rate (12 §6.2): this node called them too often from its
+	// address. A *SyncBusyError carries when to retry.
+	ErrSyncBusy = errors.New("realmsync: the peer is limiting sync calls from this node")
 )
+
+// SyncBusyError is ErrSyncBusy with the wait the peer asked for.
+type SyncBusyError struct {
+	// RetryAfter is at most SummaryInterval; zero when the peer named no
+	// wait (an older build), in which case SummaryInterval is enough.
+	RetryAfter time.Duration
+}
+
+func (e *SyncBusyError) Error() string {
+	wait := e.RetryAfter
+	if wait <= 0 {
+		wait = SummaryInterval
+	}
+	return ErrSyncBusy.Error() + "; retry in " + strconv.Itoa(retrySeconds(wait)) + "s"
+}
+
+// retrySeconds rounds a wait up to whole seconds, at least one.
+func retrySeconds(wait time.Duration) int {
+	seconds := int((wait + time.Second - 1) / time.Second)
+	return max(seconds, 1)
+}
+
+func (e *SyncBusyError) Is(target error) bool { return target == ErrSyncBusy }
 
 // Default timings (12 §5.3, §2.1; default and changeable).
 const (
@@ -42,9 +70,19 @@ const (
 	PushFanout = 3
 	// CallTimeout bounds one exchange with a peer.
 	CallTimeout = 20 * time.Second
-	// SummaryInterval is the least time between two summary calls of one
-	// principal (12 §6.2).
+	// SummaryInterval is the sustained rate of summary calls of one
+	// principal from one source: one per interval (12 §6.2).
 	SummaryInterval = 10 * time.Second
+	// SummaryBurst is how many summary calls of one principal from one
+	// source are served back to back before the interval applies. The
+	// rate guards the cost of computing heads for a caller that loops; it
+	// is not a "once per 10 s" rule for honest callers. One operator
+	// action can take two summaries in a few seconds (the panel's join
+	// preview, then the apply; or two members behind one NAT sharing the
+	// realm account and address), so the bucket holds two. Sustained
+	// calls still get one summary per SummaryInterval, and a refusal
+	// tells the caller when the next one will be served.
+	SummaryBurst = 2
 	// MaxStreamsPerPrincipal bounds concurrent sync connections of one
 	// principal from one source (12 §6.2).
 	MaxStreamsPerPrincipal = 4

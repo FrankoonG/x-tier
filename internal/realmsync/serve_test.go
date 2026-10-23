@@ -165,13 +165,38 @@ func TestSummaryIsRateLimitedPerPrincipalAndSource(t *testing.T) {
 	ctx := context.Background()
 	a.net.clock.Advance(SummaryInterval * 2)
 	var summary SummaryResponse
-	if err := sess.call(ctx, PathSummary, SummaryRequest{View: id}, &summary); err != nil {
-		t.Fatal(err)
+	summarize := func() error { return sess.call(ctx, PathSummary, SummaryRequest{View: id}, &summary) }
+	for i := range SummaryBurst {
+		if err := summarize(); err != nil {
+			t.Fatalf("summary %d of the burst: %v", i+1, err)
+		}
 	}
-	err := sess.call(ctx, PathSummary, SummaryRequest{View: id}, &summary)
+	err := summarize()
 	var remote *ErrRemote
-	if !errors.As(err, &remote) || remote.Status != http.StatusTooManyRequests {
-		t.Fatalf("second summary within the interval: %v", err)
+	if !errors.As(err, &remote) || remote.Status != http.StatusTooManyRequests || remote.Code != CodeRateLimited {
+		t.Fatalf("summary past the burst: %v", err)
+	}
+	if wait, limited := IsRateLimited(err); !limited || wait != SummaryInterval {
+		t.Fatalf("refusal names wait %v (limited %v), want %v", wait, limited, SummaryInterval)
+	}
+	// A refusal does not use up the bucket: the wait it named is enough.
+	a.net.clock.Advance(4 * time.Second)
+	if wait, _ := IsRateLimited(summarize()); wait != SummaryInterval-4*time.Second {
+		t.Fatalf("second refusal names wait %v", wait)
+	}
+	// Sustained calls get one summary per interval, not a new burst.
+	a.net.clock.Advance(SummaryInterval - 4*time.Second)
+	if err := summarize(); err != nil {
+		t.Fatalf("summary after the interval: %v", err)
+	}
+	if _, limited := IsRateLimited(summarize()); !limited {
+		t.Fatal("a looping caller got a second summary within the interval")
+	}
+	// The count is per principal, not per connection: a new connection
+	// with the same account from the same source shares the bucket.
+	again := rawSession(t, a, "sync", fixed(realmPrincipal(id, 1)))
+	if _, limited := IsRateLimited(again.call(ctx, PathSummary, SummaryRequest{View: id}, &summary)); !limited {
+		t.Fatal("a new connection reset the summary rate")
 	}
 }
 

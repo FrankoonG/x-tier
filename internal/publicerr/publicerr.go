@@ -95,6 +95,11 @@ func MessageCode(code string) string {
 	switch code {
 	case "config.credential_invalid", "config.profile_invalid", "config.credential_reuse_forbidden":
 		return "profile validation failed; credential details were redacted"
+	case "realm.sync_busy":
+		// The wait is bounded by realmsync.SummaryInterval (10 s); the
+		// exact one stays in diagnostics. The CLI redacts messages that
+		// mention seeds or tokens, so this one names neither.
+		return "a realm member is limiting sync requests from this node; nothing changed, retry in 10 seconds"
 	default:
 		return "operation failed (" + code + ")"
 	}

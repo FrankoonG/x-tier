@@ -1054,7 +1054,8 @@ func domainErrorStatus(code string) int {
 	switch {
 	case code == configops.CodeRealmUnknown:
 		return http.StatusNotFound
-	case code == configops.CodeRealmUnavailable, code == configops.CodeRealmSeedUnreachable, code == configops.CodeRealmNoMemberReachable:
+	case code == configops.CodeRealmUnavailable, code == configops.CodeRealmSeedUnreachable, code == configops.CodeRealmNoMemberReachable,
+		code == configops.CodeRealmSyncBusy:
 		return http.StatusServiceUnavailable
 	case code == configops.CodeRealmFailed, code == configops.CodeRealmStateCorrupt, code == configops.CodeRealmOutcomeUnknown:
 		return http.StatusInternalServerError

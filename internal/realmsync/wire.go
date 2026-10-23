@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
 	"github.com/FrankoonG/x-tier/internal/realm"
@@ -113,6 +114,9 @@ type CatchupResponse struct {
 
 type errorBody struct {
 	Error string `json:"error"`
+	// RetryAfter is set on rate_limited: whole seconds until the next
+	// summary is served. Older builds omit it.
+	RetryAfter int `json:"retry_after,omitempty"`
 }
 
 // ErrRemote reports an error status from the peer; Code is one of the fixed
@@ -120,6 +124,19 @@ type errorBody struct {
 type ErrRemote struct {
 	Status int
 	Code   string
+	// RetryAfter is the peer's wait for a rate_limited refusal, bounded
+	// by SummaryInterval whatever the peer sent; zero when it named none.
+	RetryAfter time.Duration
+}
+
+// IsRateLimited reports a refusal by the peer's summary rate and the wait
+// it named.
+func IsRateLimited(err error) (time.Duration, bool) {
+	var remote *ErrRemote
+	if errors.As(err, &remote) && remote.Status == http.StatusTooManyRequests && remote.Code == CodeRateLimited {
+		return remote.RetryAfter, true
+	}
+	return 0, false
 }
 
 func (e *ErrRemote) Error() string {
@@ -203,7 +220,11 @@ func readResponse(r *bufio.Reader, out any) error {
 		default:
 			code = "unknown"
 		}
-		return &ErrRemote{Status: response.StatusCode, Code: code}
+		remote := &ErrRemote{Status: response.StatusCode, Code: code}
+		if code == CodeRateLimited && body.RetryAfter > 0 {
+			remote.RetryAfter = min(time.Duration(body.RetryAfter)*time.Second, SummaryInterval)
+		}
+		return remote
 	}
 	return decodeStrict(data, out)
 }

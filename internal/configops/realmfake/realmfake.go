@@ -44,11 +44,16 @@ type Runtime struct {
 	// Unreachable makes every network step fail as the realm channel
 	// would without a reachable peer.
 	Unreachable bool
+	// SyncLimit, when positive, is how many seed syncs (a join preview or
+	// a join each take one) the sponsors serve before refusing like a seed
+	// whose summary rate this node has used up (12 §6.2).
+	SyncLimit int
 
 	mu       sync.Mutex
 	sponsors map[realm.RealmID]sponsor
 	calls    []string
 	tokens   [][]byte
+	syncs    int
 }
 
 type sponsor struct {
@@ -70,6 +75,13 @@ func (r *Runtime) Sponsor(tree *realmtest.Tree, name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sponsors[node.Realm().ID] = sponsor{tree: tree, node: node}
+}
+
+// Syncs counts the seed syncs the joins and previews took.
+func (r *Runtime) Syncs() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.syncs
 }
 
 // Calls lists the state-changing runtime methods called, in order.
@@ -169,9 +181,16 @@ func (r *Runtime) ExportToken(_ context.Context, id realm.RealmID) (realmkey.Tok
 func (r *Runtime) joinView(token realmkey.JoinToken) (realmstate.JoinView, error) {
 	r.mu.Lock()
 	found, ok := r.sponsors[token.RealmID]
+	busy := ok && !r.Unreachable && r.SyncLimit > 0 && r.syncs >= r.SyncLimit
+	if ok && !r.Unreachable && !busy {
+		r.syncs++
+	}
 	r.mu.Unlock()
 	if !ok || r.Unreachable {
 		return realmstate.JoinView{}, configops.ErrSeedUnreachable
+	}
+	if busy {
+		return realmstate.JoinView{}, fmt.Errorf("%w; retry in 10s", configops.ErrSyncBusy)
 	}
 	members, err := found.node.Store.Members(token.RealmID)
 	if err != nil {
