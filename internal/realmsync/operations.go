@@ -103,6 +103,9 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 	if err != nil {
 		return JoinResult{}, err
 	}
+	if s.sharesTree(view.Tree, "") {
+		return JoinResult{}, realmstate.ErrTreeConflict
+	}
 	joinView := realmstate.JoinView{Tree: view.Tree, Recipients: map[identity.NodeID]realmkey.RecipientPublicKey{}}
 	if rv, ok := view.Realm(token.RealmID); ok {
 		for _, m := range rv.Members {
@@ -137,6 +140,38 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 	_ = s.pushDirectory(ctx, info.Tree, sess, theirs)
 	s.schedulePush(info.Tree)
 	return JoinResult{Preview: preview, Info: &info}, nil
+}
+
+// sharesTree reports whether a realm of snapshot is in the view of a tree,
+// other than except, in which this node is a member: snapshot is then part
+// of that tree, and taking a realm of it would put this node in two realms
+// of one tree (10 §3.3, 12 §3.3). The realmstate checks see only the
+// joined or adopted realm's view, which does not show this node's realm when
+// a last layer hides it: a member of D, below C's mark, taking P's token
+// would otherwise pass, and P's control of the node would reach D. A view
+// that cannot be read counts as shared.
+func (s *Service) sharesTree(snapshot realm.TreeSnapshot, except realm.TreeID) bool {
+	members := map[realm.RealmID]bool{}
+	for _, id := range s.currentRealms() {
+		members[id] = true
+	}
+	env := s.env()
+	for _, tree := range s.Trees() {
+		dir, ok := s.directory(tree)
+		if tree == except || !ok || !members[dir.Self()] {
+			continue
+		}
+		view, err := dir.View(env)
+		if err != nil {
+			return true
+		}
+		for _, listed := range view.Tree.Realms {
+			if _, shared := snapshot.Realm(listed.ID); shared {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // pullForJoin syncs the token realm's directory from a seed into a fresh

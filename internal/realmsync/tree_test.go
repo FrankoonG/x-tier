@@ -458,3 +458,51 @@ func TestLastMemberLeavingDissolves(t *testing.T) {
 		t.Fatalf("E still has parent %s", info.Parent)
 	}
 }
+
+// A node is a member of one realm per tree (10 §3.3, 12 §3.3), whichever
+// side of a last layer it starts from: a member of D taking P's token, or of
+// E taking S's, would put one node in two realms of the tree that P's own
+// view cannot show it, and P's control of that node would reach D's rights.
+func TestJoinRefusedFromBelowALastLayer(t *testing.T) {
+	x := buildExample(t)
+	ctx := context.Background()
+	if _, err := x.p1.svc.SetLastLayer(ctx, x.P, []realm.RealmID{x.C}, true); err != nil {
+		t.Fatal(err)
+	}
+	x.p1.wait()
+	x.settle(3)
+	for _, c := range []struct {
+		joiner  *testNode
+		sponsor *testNode
+		id      realm.RealmID
+		name    string
+	}{{x.d1, x.p1, x.P, "P"}, {x.e1, x.s1, x.S, "S"}, {x.d1, x.c1, x.C, "C"}} {
+		text, err := c.sponsor.svc.Token(c.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.n.clock.Advance(SummaryInterval + 1)
+		if _, err := c.joiner.svc.Join(ctx, mustParse(t, text.Bytes()), true); !errors.Is(err, realmstate.ErrTreeConflict) {
+			t.Fatalf("%s joins %s from below the mark: %v", c.joiner.name, c.name, err)
+		}
+		if _, held := c.joiner.store.Realm(c.id); held {
+			t.Fatalf("%s holds %s after a refused join", c.joiner.name, c.name)
+		}
+	}
+	// Nor can a member of D adopt P into a realm of another tree it is in:
+	// the adoption would merge that tree with D's.
+	X := create(t, x.d1, "X")
+	text, err := x.p1.svc.Token(x.P)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.n.clock.Advance(SummaryInterval + 1)
+	_, err = x.d1.svc.Adopt(ctx, X, mustParse(t, text.Bytes()), true)
+	var conflict *realmstate.TreeConflictError
+	if !errors.As(err, &conflict) || !slices.Equal(conflict.Nodes, []identity.NodeID{x.d1.id()}) {
+		t.Fatalf("d1 adopts P into X: %v", err)
+	}
+	if _, held := x.d1.store.Realm(x.P); held {
+		t.Fatal("a refused adoption left P's key behind")
+	}
+}

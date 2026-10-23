@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
@@ -54,6 +55,11 @@ func (s *Service) Adopt(ctx context.Context, parent realm.RealmID, token realmke
 	childView, err := childDir.View(env)
 	if err != nil {
 		return AdoptResult{}, err
+	}
+	if s.sharesTree(childView.Tree, tree) {
+		// The adopted realm's tree already holds this node in another of
+		// its trees: adopting would merge the two (10 §3.3).
+		return AdoptResult{}, &realmstate.TreeConflictError{Nodes: []identity.NodeID{s.Self()}}
 	}
 	views := realmstate.AdoptView{Child: stateViewOf(childView), Own: s.stateView(tree)}
 	preview, err := s.store.PrepareAdopt(parent, token.RealmID, token.RealmName, token.Epoch, views)
