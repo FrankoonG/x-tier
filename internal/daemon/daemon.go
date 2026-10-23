@@ -86,7 +86,7 @@ type failStoppingRuntimePlane interface {
 }
 
 type Daemon struct {
-	forward           forwardController
+	transit           transitController
 	vpnMu             sync.Mutex
 	vpnServices       map[string]vpn.Service
 	vpnFailures       map[string]string
@@ -194,6 +194,12 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	if err != nil {
 		return nil, fmt.Errorf("daemon.state_retire_legacy: %w", err)
 	}
+	// A retired version 1 lease journal may name kernel tables that would
+	// forward with no owner; they go before anything forwards again.
+	sweptTables, err := sweepLegacyForwarding(ctx, stateStore, nil)
+	if err != nil {
+		return nil, fmt.Errorf("daemon.forwarding_legacy_sweep: %w", err)
+	}
 	assertedIdentity, err := legacyMigrationIdentity(stateStore)
 	if err != nil {
 		return nil, fmt.Errorf("daemon.state_migration_identity: %w", err)
@@ -258,6 +264,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	}
 	d.plane = runtimePlane
 	d.vpnOptions = vpn.Options{Root: opts.VPNRuntimeRoot, HelperExecutable: opts.VPNHelper, CharonExecutable: opts.CharonExecutable}
+	d.transit.swept = sweptTables
 	d.vpnServices = map[string]vpn.Service{}
 	d.vpnFailures = map[string]string{}
 	configuredDigest, err := configstore.ContentDigest(cfg)
@@ -340,7 +347,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 	d.refreshOperationalStateFrom(cfg.Revision, configuredDigest, runtimePlane.Status())
 	d.ensureRealmRuntime(cfg)
 	_ = d.startVPN(daemonCtx, cfg)
-	_ = d.startForward(daemonCtx, cfg)
+	_ = d.startTransit(daemonCtx, cfg)
 	go d.reconcileLoop(cfg.Revision)
 	go d.linkSampleLoop(daemonCtx)
 	go d.serve()
@@ -461,9 +468,11 @@ func (d *Daemon) Status(ctx context.Context) (controlapi.DaemonStatus, error) {
 		}
 	}
 
-	status.Forwarding = d.forwardStatusList(ctx)
+	status.Forwarding = d.transitStatusList(ctx)
 	for _, forward := range status.Forwarding {
-		if forward.State != "active" && status.State == controlapi.DaemonStateRunning {
+		// A lease passing through renewal or revocation is normal; one
+		// whose kernel state is uncertain, or a failed service, is not.
+		if transitLeaseFaulted(forward.State) && status.State == controlapi.DaemonStateRunning {
 			status.State = controlapi.DaemonStateDegraded
 		}
 	}
@@ -556,9 +565,6 @@ func (d *Daemon) Reload(ctx context.Context, expectedRevision int64, dryRun bool
 		d.recordReconcileFailure(cfg.Revision, time.Now())
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.mapping_transition", err)
 	}
-	if err := d.stopForward(applyCtx); err != nil {
-		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
-	}
 	if err := d.stopVPN(applyCtx); err != nil {
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
 	}
@@ -567,7 +573,7 @@ func (d *Daemon) Reload(ctx context.Context, expectedRevision int64, dryRun bool
 		d.recordReconcileFailure(cfg.Revision, time.Now())
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), publicerr.Wrap("service.reload_apply", err)
 	}
-	if err := d.startForward(applyCtx, cfg); err != nil {
+	if err := d.startTransit(applyCtx, cfg); err != nil {
 		return d.reconcileStatusFrom(cfg.Revision, configuredDigest, d.plane.Status()), err
 	}
 	if err := d.startVPN(applyCtx, cfg); err != nil {
@@ -725,11 +731,11 @@ func (d *Daemon) finish(err error) {
 	err = errors.Join(err, d.stopRealmRuntime())
 	if d.plane != nil {
 		cleanupVPN, cancelVPN := context.WithDeadline(context.Background(), shutdownDeadline)
-		vpnErr := errors.Join(d.stopForward(cleanupVPN), d.stopVPN(cleanupVPN))
+		vpnErr := errors.Join(d.stopTransit(cleanupVPN), d.stopVPN(cleanupVPN))
 		cancelVPN()
 		err = errors.Join(err, vpnErr)
 		if vpnErr != nil {
-			err = errors.Join(err, d.stopVPN(context.Background()), d.stopForward(context.Background()))
+			err = errors.Join(err, d.stopVPN(context.Background()), d.stopTransit(context.Background()))
 		}
 		if d.connectivityDone != nil {
 			<-d.connectivityDone
@@ -1073,13 +1079,13 @@ func (d *Daemon) reconcileLoop(initialRevision int64) {
 		applyCtx, cancel := context.WithTimeout(d.ctx, 15*time.Second)
 		err = d.prepareMappingApply(applyCtx, cfg)
 		if err == nil {
-			err = errors.Join(d.stopForward(applyCtx), d.stopVPN(applyCtx))
+			err = d.stopVPN(applyCtx)
 		}
 		if err == nil {
 			err = d.applyPlane(applyCtx, cfg)
 		}
 		if err == nil {
-			err = errors.Join(d.startForward(applyCtx, cfg), d.startVPN(applyCtx, cfg))
+			err = errors.Join(d.startTransit(applyCtx, cfg), d.startVPN(applyCtx, cfg))
 		}
 		cancel()
 		if contextErr := d.ctx.Err(); contextErr != nil {
