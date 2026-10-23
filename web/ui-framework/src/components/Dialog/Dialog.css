@@ -248,6 +248,12 @@
     border-end-start-radius: inherit;
     border-end-end-radius: inherit;
   }
+  /* FormActions is a size container, so it has no content width of its own; as
+   * a shrinkable flex item it collapsed to zero and stacked its buttons. As in
+   * the drawer footer, it takes the full row. */
+  .stratum-dialog__footer > .stratum-form-actions {
+    flex: 1 1 100%;
+  }
 
   /* Fills and shadows are discarded by the OS here, so the panel's edge and the
    * footer divider have to exist as real borders, and the scrim has to be a
