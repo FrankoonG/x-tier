@@ -92,6 +92,8 @@ var expectedDomainRoutes = []string{
 	"DELETE /v1/domain/routes/binding",
 	// Flows
 	"POST /v1/domain/flows",
+	// Transit
+	"GET /v1/domain/transit",
 	// VPN
 	"GET /v1/domain/vpn",
 	"PUT /v1/domain/vpn",

@@ -3,6 +3,7 @@ package xrayconfig
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -108,9 +109,16 @@ func TestAutomaticPathThroughAPortMapping(t *testing.T) {
 	if binding.SecurityDigest != direct.SecurityDigest {
 		t.Fatal("a new realisation retired the route's sessions")
 	}
+	// Explain says the relay maps its port to the terminal (13 §12.3).
+	segments := binding.Plan.Paths[0].Segments
+	if len(segments) != 2 || segments[0].From != route.NodeID(f.a) || segments[0].To != route.NodeID(f.c) || segments[0].Method != route.MethodDirect ||
+		segments[0].Address != "198.51.100.3:41234" || segments[1].Method != route.MethodMapping || segments[1].Listen != "198.51.100.3:41234" ||
+		segments[1].InboundID != "node-main" || segments[1].Address != "10.0.0.7:443" {
+		t.Fatalf("segments=%+v", segments)
+	}
 	encoded, err := json.Marshal(binding)
 	if err != nil || !bytes.Contains(encoded, []byte(`"shape":"relay"`)) || !bytes.Contains(encoded, []byte(`"fate_group":"r:`)) ||
-		bytes.Contains(encoded, []byte("Observer")) {
+		!bytes.Contains(encoded, []byte(`"method":"mapping"`)) || bytes.Contains(encoded, []byte("Observer")) {
 		t.Fatalf("explain: %s", encoded)
 	}
 }
@@ -141,6 +149,10 @@ func TestAutomaticPathNestedThroughARelay(t *testing.T) {
 	if hops[0].Shape != route.ShapeDirect || hops[1].Shape != route.ShapeNested || binding.SecurityDigest != direct.SecurityDigest {
 		t.Fatalf("hops=%+v", hops)
 	}
+	if segments := binding.Plan.Paths[0].Segments; len(segments) != 2 || segments[0].Method != route.MethodDirect || segments[0].InboundID != "edge" ||
+		segments[1].From != route.NodeID(f.c) || segments[1].Method != route.MethodNesting || segments[1].Address != "203.0.113.7:443" {
+		t.Fatalf("segments=%+v", segments)
+	}
 }
 
 // A hand-written path keeps its sequence; its first relay may map a port to
@@ -170,6 +182,13 @@ func TestHandWrittenPathMixesMappingAndNesting(t *testing.T) {
 		binding.SecurityDigest != nested.SecurityDigest {
 		t.Fatalf("hops=%+v", hops)
 	}
+	methods := []route.Method{}
+	for _, segment := range binding.Plan.Paths[0].Segments {
+		methods = append(methods, segment.Method)
+	}
+	if !slices.Equal(methods, []route.Method{route.MethodDirect, route.MethodMapping, route.MethodNesting}) {
+		t.Fatalf("segments=%+v", binding.Plan.Paths[0].Segments)
+	}
 }
 
 func TestAutomaticPathWithNoRealisationIsRefusedAtOnce(t *testing.T) {
@@ -179,6 +198,10 @@ func TestAutomaticPathWithNoRealisationIsRefusedAtOnce(t *testing.T) {
 	if binding.State != RouteStateUnavailable || binding.Error == nil || binding.Error.Code != route.CodeNoPath ||
 		binding.Error.NodeID != f.b.String() || len(outbounds) != 1 || len(binding.Lanes) != 0 {
 		t.Fatalf("binding=%+v", binding)
+	}
+	// A refused route still explains the path as planned.
+	if binding.Plan == nil || len(binding.Plan.Paths[0].Segments) != 1 || binding.Plan.Paths[0].Segments[0].Method != route.MethodDirect {
+		t.Fatalf("plan=%+v", binding.Plan)
 	}
 	message, err := outbounds[0].ProxySettings.GetInstance()
 	if err != nil {

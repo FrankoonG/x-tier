@@ -157,7 +157,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 		Strategy:       string(intent.Strategy),
 	}
 	refuse := func(state string, failure *RouteError, plan *route.Plan) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
-		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, plan, nil
+		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, explained(plan, realms), nil
 		outbound := &core.OutboundHandlerConfig{Tag: binding.OutboundTag, ProxySettings: serial.ToTypedMessage(&blackhole.Config{})}
 		if err := sealRouteBinding(&binding, intent, plan, nil, nil); err != nil {
 			return nil, DirectRouteBinding{}, err
@@ -237,6 +237,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 		}
 	}
 	route.AssignFateGroups(&realised)
+	route.DescribeSegments(&realised, topology.Local)
 	outbounds := make([]*core.OutboundHandlerConfig, 0, len(plan.Paths))
 	credentials := make([]routeCredential, 0, len(plan.Paths))
 	locators := make([]realmdir.InboundLocator, 0, len(plan.Paths))
@@ -275,7 +276,21 @@ func (d *routeDirectory) buildChain(tag string, path *route.PathPlan) pathChain 
 func clonePath(path route.PathPlan) route.PathPlan {
 	path.Hops = slices.Clone(path.Hops)
 	path.Exit = slices.Clone(path.Exit)
+	path.Segments = slices.Clone(path.Segments)
 	return path
+}
+
+// explained is a refused route's plan as route explain shows it: a copy
+// with every path's segments (13 §12.3), so a hand-off or a failed hop
+// still reads as D → C1 ⇒ P1. The plan the binding is sealed with stays
+// as it was.
+func explained(plan *route.Plan, realms *RouteRealms) *route.Plan {
+	if plan == nil || realms == nil {
+		return plan
+	}
+	out := clonePlan(*plan)
+	route.DescribeSegments(&out, route.NodeID(realms.Self))
+	return &out
 }
 
 func clonePlan(plan route.Plan) route.Plan {
@@ -354,6 +369,8 @@ func securityPlan(plan *route.Plan) *route.Plan {
 			path.Hops[hop].Decision.Reasons = nil
 		}
 		path.Exit = slices.Clone(path.Exit)
+		// Segments only restate the hops for route explain.
+		path.Segments = nil
 		out.Paths[index] = path
 	}
 	return &out
