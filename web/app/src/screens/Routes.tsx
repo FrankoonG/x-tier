@@ -15,7 +15,7 @@ import {
   Table,
 } from '@stratum/ui';
 import type { DataTableColumn, PathHop } from '@stratum/ui';
-import { explainRoute, getRoutes, routeMutations, type HopPlan, type RouteExplainResponse, type RouteIntentView, type RoutesResponse } from '../api/routes';
+import { explainRoute, getRoutes, routeMutations, type PathSegment, type RouteExplainResponse, type RouteIntentView, type RoutesResponse } from '../api/routes';
 import { getRealmTrees, type TreeList } from '../api/realms';
 import { describeFailure, type FailureView } from '../api/errors';
 import { useControl } from '../state/store';
@@ -28,9 +28,10 @@ import { MutationDialog, useMutationDialog } from '../components/MutationDialog'
 import { reviewBulk } from '../components/bulkReview';
 import { RouteEditor } from './routes/RouteEditor';
 import { buildRouteIntent, newRouteDraft, routeNodes, STRATEGY_LABEL, type RouteDraft } from './routes/routeDraft';
+import { derivedChains, routeBinding, routeFailure, sharedFate } from './routes/routeChain';
 import { useScreenQuery } from '../shell/view';
 import { useTablePrefs } from '../state/useTablePrefs';
-import { useT } from '../i18n';
+import { useT, type MessageKey } from '../i18n';
 import { shortNodeId } from './realms/realmView';
 
 interface Editing {
@@ -65,6 +66,19 @@ export function Routes() {
   const editorCurrent = current && editing?.revision === read.data?.revision
     && (!editing?.existing || routes?.some((route) => route.id === editing.existing!.id));
   const nodes = useMemo(() => trees.data ? routeNodes(trees.data.trees) : trees.failure ? [] : null, [trees.data, trees.failure]);
+  // The daemon's derivation of every route (13 §7.2): the list shows each
+  // path as derived, and the editor where one failed. One read per route,
+  // a handful at a time; a route that cannot be explained shows as configured.
+  const routeIds = (routes ?? []).map((route) => route.id).join(',');
+  const explains = useDomainRead<Map<string, RouteExplainResponse>>(`routes-explain:${routeIds}`, async () => {
+    const out = new Map<string, RouteExplainResponse>();
+    const ids = routeIds ? routeIds.split(',').slice(0, 64) : [];
+    for (let at = 0; at < ids.length; at += 4) {
+      const batch = await Promise.all(ids.slice(at, at + 4).map((id) => explainRoute(id).catch(() => null)));
+      batch.forEach((explain, index) => { if (explain) out.set(ids[at + index]!, explain); });
+    }
+    return out;
+  }, [routeIds, revision, epoch]);
 
   const nodeLabel = (nodeId: string) => {
     if (nodeId === read.data?.local_node_id) return t('routes.thisNode');
@@ -81,7 +95,8 @@ export function Routes() {
   }, [routes, query, statusFacets]);
 
   const chain = (nodeIds: string[]): PathHop[] => nodeIds.map((id, at) => ({ id: `${at}:${id}`, label: nodeLabel(id), detail: id }));
-  const routeChains = (route: RouteIntentView): PathHop[][] => route.paths.map((path) => chain(path.hops.map((hop) => hop.node_id)));
+  const routeChains = (route: RouteIntentView): PathHop[][] => derivedChains(explains.data?.get(route.id), nodeLabel, t)
+    ?? route.paths.map((path) => chain(path.hops.map((hop) => hop.node_id)));
 
   const loadExplain = async (id: string) => {
     setExplaining({ id, data: null, failure: null });
@@ -230,6 +245,7 @@ export function Routes() {
                 </InlineMessage>}
                 {trees.failure && <FailureNotice failure={trees.failure} variant="inline" />}
                 <RouteEditor existing={editing.existing} draft={editing.draft} catalog={read.data} nodes={nodes}
+                  explain={editing.existing ? explains.data?.get(editing.existing.id) ?? null : null}
                   onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }} />
               </form>
             </TabPanel>
@@ -252,7 +268,12 @@ export function Routes() {
   );
 }
 
-/** The derived route (13 §7.2): per path, every hop's node, inbound, address and shape. */
+/** How a derived segment carries the bytes, in the operator's words (13 §12.3). */
+const SEGMENT_WORD: Record<string, MessageKey> = {
+  direct: 'routes.seg.direct', mapping: 'routes.seg.mapping', nesting: 'routes.seg.nesting', handoff: 'routes.seg.handoff', onward: 'routes.seg.onward',
+};
+
+/** The derived route (13 §7.2, §12.3): per path, every segment, the inbound and address it uses, and how it is carried. */
 function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explaining; nodeLabel: (id: string) => string; onRetry: () => void }) {
   const { t, stateWord } = useT();
   const { data, failure } = explaining;
@@ -260,6 +281,7 @@ function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explainin
   if (!data) return <Row gap="var(--stratum-space-4)"><Spinner size="sm" /> {t('routes.checking')}</Row>;
   const runtime = data.runtime;
   const bindings = (runtime?.published_bindings ?? []).filter((binding) => binding.id === data.route_intent.id);
+  const fates = sharedFate(data);
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-8)' }}>
       <StateMatrix layout="stack" label={t('routes.status')} dimensions={[
@@ -283,18 +305,37 @@ function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explainin
               {t('routes.st.failedAt', { path: binding.error.path_id ?? '—', node: binding.error.node_id ? nodeLabel(binding.error.node_id) : '—' })} <Code>{binding.error.code}</Code>
             </InlineMessage>
           )}
-          {(binding.plan?.paths ?? []).map((path) => (
-            <div key={path.id} style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
-              <PageHeader level={3} size="sm" title={path.automatic ? t('routes.ed.autoPath') : t('routes.st.pathNamed', { path: path.id })} />
-              <Table<HopPlan> data={path.hops} rowKey={(hop, index) => `${index}:${hop.node_id}`} density="compact" layout="fixed" aria-label={t('routes.st.hops')}
-                columns={[
-                  { key: 'node', header: t('routes.st.node'), cell: (hop) => <span style={{ display: 'inline-flex', gap: 'var(--stratum-space-3)', alignItems: 'center' }}>{nodeLabel(hop.node_id)}{!hop.online && <Badge size="xs">{t('realm.offline')}</Badge>}</span> },
-                  { key: 'inbound', header: t('routes.st.inbound'), width: 130, cell: (hop) => hop.inbound_id ? <Code variant="plain">{hop.inbound_id}</Code> : <Absent /> },
-                  { key: 'address', header: t('routes.st.address'), width: 170, cell: (hop) => hop.address ? <Code variant="plain">{hop.address}</Code> : <Absent /> },
-                  { key: 'shape', header: t('routes.st.shape'), width: 110, cell: (hop) => hop.shape ? stateWord(hop.shape) : t('realm.link.direct') },
-                ]} />
-            </div>
-          ))}
+          {(binding.plan?.paths ?? []).map((path) => {
+            const shared = fates.find((ids) => ids.includes(path.id))?.filter((id) => id !== path.id) ?? [];
+            const segments = path.segments?.length ? path.segments
+              : path.hops.map((hop, index) => ({ from: index ? path.hops[index - 1]!.node_id : '', to: hop.node_id, method: index ? 'nesting' : 'direct',
+                inbound_id: hop.inbound_id, protocol: hop.protocol, address: hop.address }));
+            const online = new Map(path.hops.map((hop) => [hop.node_id, hop.online]));
+            return (
+              <div key={path.id} style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
+                <PageHeader level={3} size="sm" title={path.automatic ? t('routes.ed.autoPath') : t('routes.st.pathNamed', { path: path.id })}
+                  description={shared.length ? t('routes.st.sharedFate', { paths: shared.join(t('bulk.separator')) }) : undefined} />
+                {/* One row per segment, as derived: who sends to whom and how (13 §12.3). */}
+                <Table<PathSegment> data={segments} rowKey={(segment, index) => `${index}:${segment.to}`} density="compact" layout="fixed" aria-label={t('routes.st.hops')}
+                  columns={[
+                    { key: 'segment', header: t('routes.st.segment'), cell: (segment) => (
+                      <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 'var(--stratum-space-2) var(--stratum-space-3)', alignItems: 'center' }}>
+                        <span>{segment.from ? nodeLabel(segment.from) : t('routes.thisNode')}</span>
+                        <span aria-hidden="true" style={{ color: 'var(--stratum-text-muted)' }}>{segment.method === 'handoff' ? '⇒' : '→'}</span>
+                        <span>{nodeLabel(segment.to)}</span>
+                        {online.get(segment.to) === false && <Badge size="xs">{t('realm.offline')}</Badge>}
+                      </span>
+                    ) },
+                    { key: 'method', header: t('routes.st.method'), width: 96, cell: (segment) => <Tag size="sm">{segment.method === 'mapping' && segment.listen
+                      ? t('routes.seg.mappingPort', { port: segment.listen.slice(segment.listen.lastIndexOf(':') + 1) })
+                      : t(SEGMENT_WORD[segment.method] ?? 'routes.seg.direct')}</Tag> },
+                    { key: 'inbound', header: t('routes.st.inbound'), width: 100, cell: (segment) => segment.inbound_id ? <Code variant="plain">{segment.inbound_id}</Code> : <Absent /> },
+                    { key: 'address', header: t('routes.st.address'), width: 176, cell: (segment) => segment.address
+                      ? <Code variant="plain" style={{ whiteSpace: 'nowrap' }}>{segment.address}</Code> : <Absent /> },
+                  ]} />
+              </div>
+            );
+          })}
         </div>
       ))}
     </div>

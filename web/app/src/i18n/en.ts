@@ -3543,6 +3543,16 @@ export const en = {
   'transitSettings.err.mark': 'A mark from 1 to 4294967295.',
   'transitSettings.err.egressPorts': 'One port range, such as 50000-50999.',
   'transitSettings.err.overlap': 'It overlaps the mapping port range.',
+  'routes.seg.mapping': 'mapping',
+  'routes.seg.mappingPort': 'mapping :{port}',
+  'routes.seg.nesting': 'nesting',
+  'routes.seg.direct': 'direct',
+  'routes.seg.handoff': 'hand-off',
+  'routes.seg.onward': 'after the hand-off',
+  'routes.st.segment': 'Segment',
+  'routes.st.method': 'Way',
+  'routes.st.sharedFate': 'Shares a transit node with {paths}: if it fails, they fail together.',
+  'routes.ed.bondSharedRelay': 'Paths {paths} of this bond pass the same transit node, so their bandwidth does not add up.',
 } as const;
 
 export type MessageKey = keyof typeof en;

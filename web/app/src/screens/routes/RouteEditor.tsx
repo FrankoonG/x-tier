@@ -4,11 +4,13 @@
  * strategy, only once there are two paths. Which inbound and address each
  * hop uses is the daemon's derivation and is never typed in. */
 import {
-  Button, Checkbox, ChainBuilder, Combobox, Field, Fieldset, FormGrid, IconPlus, IconTrash, InlineMessage, Input,
+  Button, Checkbox, ChainBuilder, Code, Combobox, Field, Fieldset, FormGrid, IconPlus, IconTrash, InlineMessage, Input,
   Row, SegmentedControl,
 } from '@stratum/ui';
 import type { ChainOption, SelectOption } from '@stratum/ui';
-import type { RouteIntentView, RoutesResponse } from '../../api/routes';
+import type { RouteExplainResponse, RouteIntentView, RoutesResponse } from '../../api/routes';
+import { adviseCode } from '../../api/errors';
+import { routeFailure, sharedFate } from './routeChain';
 import { useT } from '../../i18n';
 import { TierBadge } from '../../components/TierBadge';
 import { tierText } from '../../components/tier';
@@ -21,12 +23,22 @@ interface Props {
   catalog: RoutesResponse;
   /** Nodes from the realm directory, or null when it could not be read. */
   nodes: RouteNode[] | null;
+  /**
+   * The daemon's derivation of the saved route, if it has one: where it
+   * failed (shown on that path, 16 §6.2) and which paths share a transit
+   * node (13 §9.4). It describes what was saved, not the draft.
+   */
+  explain?: RouteExplainResponse | null;
 }
 
 const grid = { display: 'grid', gap: 'var(--stratum-space-7)' } as const;
 
-export function RouteEditor({ existing, draft, onChange, catalog, nodes }: Props) {
+export function RouteEditor({ existing, draft, onChange, catalog, nodes, explain = null }: Props) {
   const { t } = useT();
+  const failure = routeFailure(explain);
+  const failureText = (nodeId?: string) => failure ? `${adviseCode(failure.code).title}${nodeId ? ` (${nodes?.find((node) => node.nodeId === nodeId)?.name || nodeId.slice(17, 25)})` : ''}` : '';
+  const savedPathIds = new Set(existing?.paths.map((path) => path.id) ?? []);
+  const sharedPaths = sharedFate(explain).filter((ids) => ids.every((id) => draft.paths.some((path) => path.id === id)));
   const set = <K extends keyof RouteDraft>(key: K, value: RouteDraft[K]) => onChange({ ...draft, [key]: value });
   const label = (node: RouteNode) => node.name || node.nodeId.slice(17, 25);
   const tierWord = (node: RouteNode) => {
@@ -108,6 +120,10 @@ export function RouteEditor({ existing, draft, onChange, catalog, nodes }: Props
                     resolveOptions={(chain) => viaOptions(chain)} maxSteps={Math.max(1, catalog.limits.max_hops - 1)} minSteps={1}
                     placeholder={t('routes.ed.chooseVia')} labelAdd={t('routes.ed.addVia')} labelEmptyChain={t('routes.ed.noVia')}
                     showPreview={false} />}
+                {/* The daemon refused this saved path: why, on the path itself. */}
+                {failure?.pathId === path.id && savedPathIds.has(path.id) && (
+                  <InlineMessage variant="danger">{failureText(failure.nodeId)} <Code variant="plain">{failure.code}</Code></InlineMessage>
+                )}
                 <Row gap="var(--stratum-space-4)" justify="space-between">
                   <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>
                     {t('routes.ed.endsAtExit', { node: terminal ? label(terminal) : t('routes.ed.notSet') })}
@@ -128,6 +144,10 @@ export function RouteEditor({ existing, draft, onChange, catalog, nodes }: Props
                 items={catalog.limits.strategies.map((value) => ({ value, children: t(STRATEGY_LABEL[value]) }))} />
             </Field>
           )}
+          {draft.paths.length > 1 && draft.strategy === 'bond' && sharedPaths.length > 0 && (
+            <InlineMessage variant="warning">{t('routes.ed.bondSharedRelay', { paths: sharedPaths.map((ids) => ids.join(t('bulk.separator'))).join('; ') })}</InlineMessage>
+          )}
+          {failure && !failure.pathId && <InlineMessage variant="danger">{failureText(failure.nodeId)} <Code variant="plain">{failure.code}</Code></InlineMessage>}
         </div>
       </Fieldset>
     </div>
