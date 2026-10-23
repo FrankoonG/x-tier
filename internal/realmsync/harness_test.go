@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,7 +63,9 @@ type testNode struct {
 	recv    realmkey.RecipientKey
 	store   *realmstate.Store
 	svc     *Service
-	offline bool
+	// offline is flipped by a test while background work of other nodes
+	// may be dialling this one.
+	offline atomic.Bool
 	keys    int
 	// routes counts route generation moves (OnRoutesChanged).
 	routes int
@@ -294,7 +297,7 @@ func (n *network) DialService(ctx context.Context, target Target, service string
 	n.mu.Lock()
 	server := n.nodes[target.Address]
 	n.mu.Unlock()
-	if server == nil || server.offline || server.id() != target.Node {
+	if server == nil || server.offline.Load() || server.id() != target.Node {
 		return nil, errOffline
 	}
 	if _, ok := server.account(target.Credential); !ok {
@@ -359,7 +362,7 @@ func join(t *testing.T, sponsor, node *testNode, id realm.RealmID) realmstate.Re
 func (n *network) syncAll(nodes ...*testNode) {
 	for range 2 {
 		for _, node := range nodes {
-			if node.offline {
+			if node.offline.Load() {
 				continue
 			}
 			n.clock.Advance(SummaryInterval + time.Second)

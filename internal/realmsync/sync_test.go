@@ -185,12 +185,15 @@ func TestKickPushesTheRotationAndTheKickedNodeLearnsIt(t *testing.T) {
 
 func TestOfflineMemberCatchesUpAndRepublishes(t *testing.T) {
 	n, id, a, b, c := threeMembers(t)
-	c.offline = true
+	c.offline.Store(true)
 	if _, err := a.svc.Rotate(id); err != nil {
 		t.Fatal(err)
 	}
+	// b's announce at the new epoch runs in b's background work; let it
+	// find c offline too.
 	a.wait()
-	c.offline = false
+	b.wait()
+	c.offline.Store(false)
 	if got := c.info(t, id); got.Epoch != 1 {
 		t.Fatalf("offline member moved: %+v", got)
 	}
@@ -514,18 +517,22 @@ func TestLongPartitionIsShownAsASplit(t *testing.T) {
 		join(t, a, node, id)
 	}
 	n.syncAll(a, b, c, d)
-	c.offline, d.offline = true, true
+	c.offline.Store(true)
+	d.offline.Store(true)
 	if _, err := a.svc.Kick(id, []identity.NodeID{b.id()}); err != nil {
 		t.Fatal(err)
 	}
 	a.wait()
-	c.offline, d.offline = false, false
-	a.offline, b.offline = true, true
+	c.offline.Store(false)
+	d.offline.Store(false)
+	a.offline.Store(true)
+	b.offline.Store(true)
 	if _, err := c.svc.Kick(id, []identity.NodeID{d.id()}); err != nil {
 		t.Fatal(err)
 	}
 	c.wait()
-	a.offline, b.offline = false, false
+	a.offline.Store(false)
+	b.offline.Store(false)
 	n.clock.Advance(realmstate.ForkWindow + time.Minute)
 	for range 2 {
 		n.syncAll(a, c)
