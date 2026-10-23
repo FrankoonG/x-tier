@@ -378,28 +378,67 @@ func (s *Service) syncTree(ctx context.Context, tree realm.TreeID) bool {
 
 // pushTree pushes this node's view to up to PushFanout current members.
 func (s *Service) pushTree(ctx context.Context, tree realm.TreeID) {
+	s.pushTreeTo(ctx, tree, map[identity.NodeID]bool{})
+}
+
+// pushTreeTo pushes this node's view to current members not in done until
+// PushFanout members in done took it, adding each member that takes it. It
+// returns how many members it tried that did not take it.
+func (s *Service) pushTreeTo(ctx context.Context, tree realm.TreeID, done map[identity.NodeID]bool) int {
 	dir, ok := s.directory(tree)
 	if !ok {
-		return
+		return 0
 	}
 	home := dir.Self()
 	info, ok := s.store.Realm(home)
 	if !ok || info.Status != realmstate.StatusCurrent || info.Role != realmstate.RoleMember {
-		return
+		return 0
 	}
-	pushed := 0
+	failed := 0
 	for _, p := range s.memberPeers(dir, home) {
-		if pushed >= PushFanout {
-			return
+		if len(done) >= PushFanout {
+			return 0
+		}
+		if done[p.node] {
+			continue
 		}
 		sess, err := s.open(ctx, home, info.Epoch, p)
 		if err != nil {
+			failed++
 			continue
 		}
 		if _, err := s.exchange(ctx, tree, sess); err == nil {
-			pushed++
+			done[p.node] = true
+		} else {
+			failed++
 		}
 		_ = sess.Close()
+	}
+	return failed
+}
+
+// announce pushes tree's view right after this node adopted a new epoch:
+// until its card republished at the epoch arrives, every other member sees
+// it as behind and compiles no route towards it (12 §3.3), so the card goes
+// out at once rather than after PushDebounce. A member whose listeners do
+// not run the new epoch's accounts yet refuses the connection, and one may
+// be briefly unreachable; both are tried again after announceRetry,
+// doubling, instead of at the next periodic exchange.
+func (s *Service) announce(ctx context.Context, tree realm.TreeID) {
+	done := map[identity.NodeID]bool{}
+	delay := s.announceRetry
+	for attempt := 1; ; attempt++ {
+		if s.pushTreeTo(ctx, tree, done) == 0 || attempt >= announceAttempts {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay *= 2
 	}
 }
 
@@ -583,19 +622,33 @@ func (s *Service) afterApplied(ctx context.Context, id realm.RealmID, before rea
 			return
 		}
 	}
+	republished := false
 	if applied.KeysChanged {
-		s.followRotation(id, before)
+		republished = s.followRotation(id, before)
 		s.keysChanged()
 	}
-	for _, record := range applied.Publish {
-		record := record
-		s.goWork(func(ctx context.Context) { s.pushRotation(ctx, record) })
+	generation := s.store.KeyGeneration()
+	if !republished && len(applied.Publish) == 0 {
+		return
 	}
+	// As for a rotation this node wrote (rotated): what it announces at the
+	// new epoch goes out once its own listeners take that epoch's accounts.
+	tree, publish := realm.TreeOf(id), applied.Publish
+	s.goWork(func(ctx context.Context) {
+		s.awaitInstalled(ctx, generation)
+		for _, record := range publish {
+			s.pushRotation(ctx, record)
+		}
+		if republished {
+			s.announce(ctx, tree)
+		}
+	})
 }
 
 // followRotation applies the realm's last adopted rotation to its
-// directory and republishes this node's records.
-func (s *Service) followRotation(id realm.RealmID, before realm.Epoch) {
+// directory and republishes this node's records. It reports whether any
+// record was republished; the caller announces them (announce).
+func (s *Service) followRotation(id realm.RealmID, before realm.Epoch) bool {
 	info, ok := s.store.Realm(id)
 	tree := realm.TreeOf(id)
 	s.mu.Lock()
@@ -611,10 +664,5 @@ func (s *Service) followRotation(id realm.RealmID, before realm.Epoch) {
 	changed := s.publishLocked(tree)
 	s.mu.Unlock()
 	s.refreshRoutes()
-	if changed {
-		// Until the card republished at the new epoch arrives, every other
-		// member sees this node as behind and compiles no route towards it
-		// (12 §3.3), so it goes out at once rather than after PushDebounce.
-		s.goWork(func(ctx context.Context) { s.pushTree(ctx, tree) })
-	}
+	return changed
 }

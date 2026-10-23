@@ -64,6 +64,18 @@ type testNode struct {
 	svc     *Service
 	offline bool
 	keys    int
+	// routes counts route generation moves (OnRoutesChanged).
+	routes int
+	// gated: the node's listener runs only the keys of the generation
+	// install last took (installed, epochs), as a data plane that has not
+	// applied a newer keyring yet. refused counts accounts it turned away;
+	// waiting counts AwaitKeys calls that had to wait.
+	gated     bool
+	waiting   int
+	installed uint64
+	epochs    map[realm.RealmID]realm.Epoch
+	applied   chan struct{}
+	refused   int
 }
 
 func newNetwork(t *testing.T) *network {
@@ -111,7 +123,9 @@ func (node *testNode) open() {
 		t.Fatal(err)
 	}
 	svc, err := Open(Config{Store: store, Identity: node.ident, Recipient: node.recv.Public(), Dialer: node.net,
-		OnKeysChanged: func() { node.net.mu.Lock(); node.keys++; node.net.mu.Unlock() }, Now: node.net.clock.Now})
+		OnKeysChanged:   func() { node.net.mu.Lock(); node.keys++; node.net.mu.Unlock() },
+		OnRoutesChanged: func() { node.net.mu.Lock(); node.routes++; node.net.mu.Unlock() },
+		AwaitKeys:       node.awaitKeys, Now: node.net.clock.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +144,80 @@ func (node *testNode) local() LocalInfo {
 }
 
 func (node *testNode) id() identity.NodeID { return node.ident.NodeID() }
+
+// gate makes the node's listener run the keys it holds now until install
+// is called, as a data plane slow to apply a new keyring.
+func (node *testNode) gate() {
+	node.net.mu.Lock()
+	node.gated = true
+	node.net.mu.Unlock()
+	node.install()
+}
+
+// install has a gated node's listener take the keys it holds now.
+func (node *testNode) install() {
+	epochs := map[realm.RealmID]realm.Epoch{}
+	for _, info := range node.store.Realms() {
+		epochs[info.ID] = info.Epoch
+	}
+	generation := node.store.KeyGeneration()
+	node.net.mu.Lock()
+	node.installed, node.epochs = generation, epochs
+	if node.applied != nil {
+		close(node.applied)
+	}
+	node.applied = make(chan struct{})
+	node.net.mu.Unlock()
+}
+
+// awaitKeys is Config.AwaitKeys: at once unless the node is gated.
+func (node *testNode) awaitKeys(ctx context.Context, generation uint64) error {
+	for {
+		node.net.mu.Lock()
+		if !node.gated || node.installed >= generation {
+			node.net.mu.Unlock()
+			return nil
+		}
+		applied := node.applied
+		node.waiting++
+		node.net.mu.Unlock()
+		select {
+		case <-applied:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (node *testNode) refusals() int {
+	node.net.mu.Lock()
+	defer node.net.mu.Unlock()
+	return node.refused
+}
+
+func (node *testNode) waits() int {
+	node.net.mu.Lock()
+	defer node.net.mu.Unlock()
+	return node.waiting
+}
+
+// dropPendingPushes cancels the node's debounced push (schedulePush).
+func (node *testNode) dropPendingPushes() {
+	s := node.svc
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	if s.pushTimer != nil {
+		s.pushTimer.Stop()
+		s.pushTimer = nil
+	}
+	s.pushPending = map[realm.TreeID]bool{}
+}
+
+func (node *testNode) routeMoves() int {
+	node.net.mu.Lock()
+	defer node.net.mu.Unlock()
+	return node.routes
+}
 
 // wait lets background work (rotation pushes) finish.
 func (node *testNode) wait() { node.svc.workers.Wait() }
@@ -155,13 +243,27 @@ func (node *testNode) account(credential realmkey.InboundCredential) (realm.Prin
 		return realm.Principal{}, false
 	}
 	ring := node.store.KeyRing()
+	node.net.mu.Lock()
+	gated, installed := node.gated, node.epochs
+	node.net.mu.Unlock()
 	for _, id := range ring.Realms() {
 		info, ok := node.store.Realm(id)
 		if !ok || info.Role != realmstate.RoleMember || (info.Status != realmstate.StatusCurrent && info.Status != realmstate.StatusBehind) {
 			continue
 		}
 		current, _ := ring.Current(id)
+		if gated {
+			// The listener knows only the epochs up to the installed one.
+			epoch, known := installed[id]
+			if !known {
+				continue
+			}
+			current.Epoch = epoch
+		}
 		for _, held := range ring.Epochs(id) {
+			if gated && held.Epoch > current.Epoch {
+				continue
+			}
 			root, err := realmkey.DeriveRoot(held.Key, id, held.Epoch)
 			if err != nil {
 				continue
@@ -196,6 +298,9 @@ func (n *network) DialService(ctx context.Context, target Target, service string
 		return nil, errOffline
 	}
 	if _, ok := server.account(target.Credential); !ok {
+		n.mu.Lock()
+		server.refused++
+		n.mu.Unlock()
 		return nil, errOffline // Xray authentication fails silently
 	}
 	client, peer := net.Pipe()

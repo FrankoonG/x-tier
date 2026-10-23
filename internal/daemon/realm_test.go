@@ -27,6 +27,8 @@ type realmPlane struct {
 	plainApply  int
 	handler     dataplane.RealmHandler
 	applied     chan struct{}
+	// held, when set, holds ApplyRealms until it is closed.
+	held chan struct{}
 }
 
 func (p *realmPlane) Close() error { return nil }
@@ -41,7 +43,17 @@ func (p *realmPlane) Apply(context.Context, configstore.Config) error {
 	p.plainApply++
 	return nil
 }
-func (p *realmPlane) ApplyRealms(_ context.Context, _ configstore.Config, node *xrayconfig.NodeRealms, routes *xrayconfig.RouteRealms, generation uint64) error {
+func (p *realmPlane) ApplyRealms(ctx context.Context, _ configstore.Config, node *xrayconfig.NodeRealms, routes *xrayconfig.RouteRealms, generation uint64) error {
+	p.mu.Lock()
+	held := p.held
+	p.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	p.mu.Lock()
 	p.generations = append(p.generations, generation)
 	p.realms = append(p.realms, slices.Clone(node.Realms))
@@ -171,6 +183,51 @@ func TestRealmGenerationIsAppliedLikeARevision(t *testing.T) {
 	plane.mu.Unlock()
 	if plain != 0 {
 		t.Fatalf("a realm-aware plane got %d plain applies", plain)
+	}
+}
+
+// The realm service announces a new epoch only once this node's listeners
+// run its accounts (realmsync.Config.AwaitKeys): awaitRealmKeys returns
+// when the plane applied the key generation, not when it was committed.
+func TestAwaitRealmKeysWaitsForThePlane(t *testing.T) {
+	d, plane, _ := realmTestDaemon(t, true)
+	service := d.Realms()
+	if service == nil {
+		t.Fatalf("realm service did not start: %v", d.RealmServiceError())
+	}
+	waitApplied(t, plane, func(uint64, []realm.RealmID) bool { return true })
+	before := service.KeyGeneration()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := d.awaitRealmKeys(ctx, before); err != nil {
+		t.Fatalf("an applied generation is awaited: %v", err)
+	}
+	release := make(chan struct{})
+	plane.mu.Lock()
+	plane.held = release
+	plane.mu.Unlock()
+	created, err := service.Create("R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := service.KeyGeneration()
+	if generation == before {
+		t.Fatal("creating a realm did not move the key generation")
+	}
+	short, cancelShort := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancelShort()
+	if err := d.awaitRealmKeys(short, generation); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("awaitRealmKeys before the plane applied the keys = %v", err)
+	}
+	plane.mu.Lock()
+	plane.held = nil
+	plane.mu.Unlock()
+	close(release)
+	if err := d.awaitRealmKeys(ctx, generation); err != nil {
+		t.Fatalf("awaitRealmKeys after the plane applied the keys = %v", err)
+	}
+	if _, realms, _ := plane.last(); !slices.Contains(realms, created.ID) {
+		t.Fatalf("the plane runs realms %v without the new one", realms)
 	}
 }
 
