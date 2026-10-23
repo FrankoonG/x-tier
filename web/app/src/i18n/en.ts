@@ -3193,6 +3193,8 @@ export const en = {
   'mut.checkPassedRealm': 'Check passed.',
   'mut.realm.applied': 'Applied.',
   'mut.unknown.realm': 'The daemon may have made this change. Re-read the realm before asking again.',
+  'stratum.pathChain.handoff': 'handed off',
+  'stratum.pathChain.handoffDetail': 'Handed off: the hops after this point are carried by another node and are not observed from here.',
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -1,10 +1,19 @@
 import { forwardRef, useMemo, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import { Tooltip } from '../../components/Tooltip/Tooltip';
 import './PathChain.css';
 
 /** Reachability of a single hop, independent of every other hop. */
 export type HopStatus = 'ok' | 'degraded' | 'broken' | 'unknown';
+
+/**
+ * How a hop is joined to the one before it. `transit` (the default) is an
+ * ordinary hop drawn with `separator`. `handoff` means the previous hop hands
+ * the traffic on and what follows is carried by someone else: drawn `⇒`, with
+ * a tooltip saying the rest is not observed from here.
+ */
+export type PathJoint = 'transit' | 'handoff';
 
 export interface PathHop {
   /** Stable key. Also used as the default label. */
@@ -14,6 +23,8 @@ export interface PathHop {
   status?: HopStatus;
   /** Optional detail surfaced via `title` — latency, transport, address. */
   detail?: string;
+  /** Joint between the previous hop and this one. Ignored on the first hop. */
+  joint?: PathJoint;
 }
 
 export interface PathChainProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'children'> {
@@ -109,8 +120,12 @@ export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function Pa
   }, [resolved, maxInlineHops]);
 
   const summary = resolved
-    .map((h) => `${h.label ?? h.id} (${strings[h.effective]})`)
-    .join(` ${separator} `);
+    .map((h, i) => {
+      const text = `${h.label ?? h.id} (${strings[h.effective]})`;
+      if (i === 0) return text;
+      return h.joint === 'handoff' ? ` ⇒ ${strings.handoff}: ${text}` : ` ${separator} ${text}`;
+    })
+    .join('');
 
   const renderHop = (h: (typeof resolved)[number], index: number) => (
     <span
@@ -128,15 +143,28 @@ export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function Pa
     </span>
   );
 
-  const sep = (key: string) => (
-    <span key={key} className="stratum-path-chain__sep" aria-hidden="true">
-      {separator}
-    </span>
-  );
+  const sep = (key: string, joint?: PathJoint) =>
+    joint === 'handoff' ? (
+      <Tooltip
+        key={key}
+        placement="top"
+        trigger={
+          <span className="stratum-path-chain__sep" data-joint="handoff" aria-hidden="true">
+            ⇒
+          </span>
+        }
+      >
+        {strings.handoffDetail}
+      </Tooltip>
+    ) : (
+      <span key={key} className="stratum-path-chain__sep" aria-hidden="true">
+        {separator}
+      </span>
+    );
 
   const inline: ReactNode[] = [];
   elided.head.forEach((h, i) => {
-    if (i > 0) inline.push(sep(`hs-${i}`));
+    if (i > 0) inline.push(sep(`hs-${i}`, h.joint));
     inline.push(renderHop(h, i));
   });
   if (elided.hidden > 0) {
@@ -152,7 +180,7 @@ export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function Pa
     );
   }
   elided.tail.forEach((h, i) => {
-    inline.push(sep(`ts-${i}`));
+    inline.push(sep(`ts-${i}`, h.joint));
     inline.push(renderHop(h, elided.head.length + elided.hidden + i));
   });
 

@@ -3193,4 +3193,6 @@ export const zh: Dictionary = {
   'mut.checkPassedRealm': '检查通过。',
   'mut.realm.applied': '已生效。',
   'mut.unknown.realm': '守护进程可能已经执行了这个变更。再次请求前请先重新读取这个域。',
+  'stratum.pathChain.handoff': '已交接',
+  'stratum.pathChain.handoffDetail': '已交接：此后的各跳由另一个节点承担，本节点观测不到。',
 };

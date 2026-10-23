@@ -3193,4 +3193,6 @@ export const ko: Dictionary = {
   'mut.checkPassedRealm': '확인 통과.',
   'mut.realm.applied': '적용됨.',
   'mut.unknown.realm': '데몬이 이 변경을 이미 했을 수 있습니다. 다시 요청하기 전에 영역을 다시 읽으세요.',
+  'stratum.pathChain.handoff': '인계됨',
+  'stratum.pathChain.handoffDetail': '인계됨: 이 지점 이후의 홉은 다른 노드가 맡으며 여기서는 관측되지 않습니다.',
 };

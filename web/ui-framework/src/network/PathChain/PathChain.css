@@ -74,6 +74,17 @@
     cursor: default;
   }
 
+  /* A handoff joint: the hops after it are carried by someone else. It is
+   * the one joint drawn in the text colour, and it takes the pointer so its
+   * tooltip can be read. */
+  .stratum-path-chain__sep[data-joint='handoff'] {
+    padding-inline: var(--stratum-space-1);
+    font-family: var(--stratum-font-sans);
+    font-weight: var(--stratum-weight-semibold);
+    color: var(--stratum-text-secondary);
+    cursor: help;
+  }
+
   .stratum-path-chain__overflow {
     flex-shrink: 0;
     padding: 0 var(--stratum-space-2);

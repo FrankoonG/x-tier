@@ -248,7 +248,7 @@ export type { HealthBarProps, HealthBarSize, HealthSegment, HealthStatus } from 
 export { ByteSize, Count, Duration, Identifier, Latency, Percent, Rate, Timestamp } from './network/Metric/Metric';
 export type { ByteSizeProps, CountProps, DurationProps, IdentifierProps, LatencyProps, MetricBaseProps, PercentProps, RateProps, TimestampProps } from './network/Metric/Metric';
 export { PathChain } from './network/PathChain/PathChain';
-export type { HopStatus, PathChainProps, PathHop } from './network/PathChain/PathChain';
+export type { HopStatus, PathChainProps, PathHop, PathJoint } from './network/PathChain/PathChain';
 export { PortRangeInput } from './network/PortRangeInput/PortRangeInput';
 export type { PortRangeInputProps, PortRangeValidation } from './network/PortRangeInput/PortRangeInput';
 export { MAX_PORT_NUMBER, MIN_PORT_NUMBER, countPorts, formatPortRange, formatPortRanges, mergePortRanges, parsePortList, portInRanges, portRangesEqual } from './network/PortRangeInput/portRange';

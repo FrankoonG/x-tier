@@ -59,6 +59,10 @@ export interface NetworkStrings {
     subordinated: (hop: string, status: string) => string;
     alternates: (count: number) => string;
     moreHops: (count: number) => string;
+    /** Name of a handoff joint, read in the summary. */
+    handoff: string;
+    /** Tooltip on a handoff joint. */
+    handoffDetail: string;
   };
   degradationLadder: {
     active: string;
@@ -358,6 +362,8 @@ export const networkStrings: Omit<NetworkStrings, 'address' | 'portList'> = {
     subordinated: (hop, status) => `${hop} — reports ${status}, unreachable via this path`,
     alternates: (count) => `${count} alternate path${count === 1 ? '' : 's'}`,
     moreHops: (count) => `${count} more hop${count === 1 ? '' : 's'}`,
+    handoff: 'handed off',
+    handoffDetail: 'Handed off: the hops after this point are carried by another node and are not observed from here.',
   },
   degradationLadder: {
     active: 'in use',
