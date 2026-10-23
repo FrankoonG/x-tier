@@ -19,6 +19,7 @@ import (
 	"net"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -219,11 +220,12 @@ func GenerateTLSCertificate(id, name string, domains []string, days int) (TLSCer
 	return TLSCertificateRecord{ID: id, Name: name, CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), PrivateKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateDER}))}, nil
 }
 
+// validateTLSInventory accepts an inventory with the panel binding, or one
+// without any binding: a node whose panel never started may hold the
+// certificates x-tier generated for its own node inbounds (11 §8.2), and
+// EnsurePanelTLS adds the panel binding when the panel first starts.
 func validateTLSInventory(inventory *TLSInventory) error {
-	if inventory == nil || inventory.Version != 1 || inventory.Revision < 0 || inventory.Revision > 9007199254740990 || len(inventory.Certificates) == 0 || len(inventory.Certificates) > MaxTLSCertificates || inventory.Bindings == nil {
-		return ErrTLSUnavailable
-	}
-	if _, err := NormalizeTLSHosts(inventory.PanelHosts); err != nil {
+	if inventory == nil || inventory.Version != 1 || inventory.Revision < 0 || inventory.Revision > 9007199254740990 || len(inventory.Certificates) > MaxTLSCertificates || inventory.Bindings == nil {
 		return ErrTLSUnavailable
 	}
 	for id, record := range inventory.Certificates {
@@ -233,6 +235,18 @@ func validateTLSInventory(inventory *TLSInventory) error {
 		if _, _, err := parseTLSRecord(record, false); err != nil {
 			return ErrTLSUnavailable
 		}
+	}
+	if len(inventory.Bindings) == 0 {
+		if len(inventory.PanelHosts) != 0 {
+			return ErrTLSUnavailable
+		}
+		return nil
+	}
+	if len(inventory.Certificates) == 0 {
+		return ErrTLSUnavailable
+	}
+	if _, err := NormalizeTLSHosts(inventory.PanelHosts); err != nil {
+		return ErrTLSUnavailable
 	}
 	if len(inventory.Bindings) != 1 || inventory.Bindings["panel"] == "" {
 		return ErrTLSUnavailable
@@ -506,6 +520,9 @@ func (s *Store) EnsurePanelTLS(panelHosts, bootstrapHosts []string) error {
 	if err != nil {
 		return err
 	}
+	if inventory != nil && inventory.Bindings["panel"] == "" {
+		return s.bindFirstPanelLocked(inventory, hosts, bootstrapHosts)
+	}
 	if inventory != nil {
 		if _, err := TLSRecordForServer(inventory.Certificates[inventory.Bindings["panel"]], hosts); err != nil {
 			return err
@@ -535,6 +552,87 @@ func (s *Store) EnsurePanelTLS(panelHosts, bootstrapHosts []string) error {
 		return errors.Join(ErrTLSUnavailable, err)
 	}
 	payload, _ := json.Marshal(inventory)
+	if err := s.CreateExclusive(TLSCertificates, payload); err != nil {
+		return errors.Join(ErrTLSUnavailable, err)
+	}
+	return nil
+}
+
+// bindFirstPanelLocked gives an inventory created without a panel (it holds
+// only generated node inbound certificates) its first panel certificate,
+// exactly as a first start would have. The caller holds tlsMu.
+func (s *Store) bindFirstPanelLocked(inventory *TLSInventory, hosts, bootstrapHosts []string) error {
+	id := "panel-default"
+	for suffix := 2; ; suffix++ {
+		if _, exists := inventory.Certificates[id]; !exists {
+			break
+		}
+		if suffix > MaxTLSCertificates+1 {
+			return ErrTLSInvalid
+		}
+		id = "panel-default-" + strconv.Itoa(suffix)
+	}
+	record, err := GenerateTLSCertificate(id, "Local panel", bootstrapHosts, 365)
+	if err != nil {
+		return err
+	}
+	if _, err := TLSRecordForServer(record, hosts); err != nil {
+		return err
+	}
+	if err := inventory.AddCertificate(record); err != nil {
+		return err
+	}
+	inventory.Bindings = map[string]string{"panel": id}
+	inventory.PanelHosts = hosts
+	inventory.Revision++
+	if err := validateTLSInventory(inventory); err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(inventory)
+	if err := s.Replace(TLSCertificates, payload); err != nil {
+		return errors.Join(ErrTLSUnavailable, err)
+	}
+	return nil
+}
+
+// AddGeneratedCertificates stores certificates x-tier generated for its own
+// node or both inbounds (11 §8.2: a self-signed ECDSA P-256 certificate per
+// inbound, never derived from a realm key). A node without an inventory yet
+// gets one without a panel binding. The records' IDs must be new.
+func (s *Store) AddGeneratedCertificates(records []TLSCertificateRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	s.tlsMu.Lock()
+	defer s.tlsMu.Unlock()
+	inventory, err := s.ReadTLSInventory()
+	if err != nil {
+		return err
+	}
+	created := inventory == nil
+	if created {
+		inventory = &TLSInventory{Version: 1, Certificates: map[string]TLSCertificateRecord{}, Bindings: map[string]string{}, PanelHosts: []string{}}
+	} else {
+		inventory.Revision++
+	}
+	for _, record := range records {
+		if err := inventory.AddCertificate(record); err != nil {
+			return err
+		}
+	}
+	if err := validateTLSInventory(inventory); err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(inventory)
+	if !created {
+		if err := s.Replace(TLSCertificates, payload); err != nil {
+			return errors.Join(ErrTLSUnavailable, err)
+		}
+		return nil
+	}
+	if err := s.CreateExclusive(TLSEnrollment, []byte(tlsEnrollmentMarker)); err != nil {
+		return errors.Join(ErrTLSUnavailable, err)
+	}
 	if err := s.CreateExclusive(TLSCertificates, payload); err != nil {
 		return errors.Join(ErrTLSUnavailable, err)
 	}

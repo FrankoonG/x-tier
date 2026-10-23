@@ -185,3 +185,55 @@ func TestTLSIdentifiersAndHostNamesNeverBecomePaths(t *testing.T) {
 		}
 	}
 }
+
+// A node whose panel never started stores the certificates generated for
+// its own node inbounds in an inventory without a panel binding; the panel
+// binds its own certificate when it first starts, and a damaged
+// enrollment still never regenerates.
+func TestGeneratedCertificatesWithoutAPanel(t *testing.T) {
+	store := openTestStore(t, filepath.Join(canonicalTempDir(t), "tls.json"))
+	t.Cleanup(func() { _ = store.Close() })
+	first, err := GenerateTLSCertificate("inbound-a", "Inbound a", []string{"203.0.113.5"}, 825)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddGeneratedCertificates([]TLSCertificateRecord{first}); err != nil {
+		t.Fatalf("first generated certificate: %v", err)
+	}
+	inventory, err := store.ReadTLSInventory()
+	if err != nil || inventory == nil || len(inventory.Bindings) != 0 || inventory.Revision != 0 {
+		t.Fatalf("panel-less inventory = %+v, %v", inventory, err)
+	}
+	if certificate, key, err := store.LoadCertificate("inbound-a"); err != nil || len(certificate) == 0 || len(key) == 0 {
+		t.Fatalf("generated certificate is not loadable: %v", err)
+	}
+	second, _ := GenerateTLSCertificate("inbound-b", "Inbound b", []string{"x-tier.invalid"}, 825)
+	if err := store.AddGeneratedCertificates([]TLSCertificateRecord{second}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddGeneratedCertificates([]TLSCertificateRecord{second}); !errors.Is(err, ErrTLSExists) {
+		t.Fatalf("a generated certificate replaced an existing ID: %v", err)
+	}
+	if err := store.EnsurePanelTLS(tlsTestHosts, tlsTestHosts); err != nil {
+		t.Fatalf("first panel start on a panel-less inventory: %v", err)
+	}
+	inventory, _ = store.ReadTLSInventory()
+	if inventory.Bindings["panel"] != "panel-default" || len(inventory.Certificates) != 3 || inventory.Revision != 2 {
+		t.Fatalf("panel binding not added: %+v", inventory.Bindings)
+	}
+	if _, err := store.LoadTLSBinding("panel", "localhost"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsurePanelTLS(tlsTestHosts, tlsTestHosts); err != nil {
+		t.Fatal(err)
+	}
+
+	path, _ := store.DiagnosticPath(TLSCertificates)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	third, _ := GenerateTLSCertificate("inbound-c", "Inbound c", []string{"x-tier.invalid"}, 825)
+	if err := store.AddGeneratedCertificates([]TLSCertificateRecord{third}); !errors.Is(err, ErrTLSUnavailable) {
+		t.Fatalf("a missing enrolled inventory was silently recreated: %v", err)
+	}
+}
