@@ -175,11 +175,19 @@ func (s *Service) credential(id realm.RealmID, epoch realm.Epoch, node identity.
 
 // open dials one of the peer's inbounds with the key of id at epoch.
 func (s *Service) open(ctx context.Context, id realm.RealmID, epoch realm.Epoch, p peer) (*session, error) {
+	return s.openCredential(ctx, p, func(locator realmdir.InboundLocator) (realmkey.InboundCredential, error) {
+		return s.credential(id, epoch, p.node, locator)
+	})
+}
+
+// openCredential dials one of the peer's inbounds with the account derive
+// returns for it.
+func (s *Service) openCredential(ctx context.Context, p peer, derive func(realmdir.InboundLocator) (realmkey.InboundCredential, error)) (*session, error) {
 	if s.dialer == nil {
 		return nil, ErrDial
 	}
 	for _, locator := range p.inbounds {
-		credential, err := s.credential(id, epoch, p.node, locator)
+		credential, err := derive(locator)
 		if err != nil {
 			continue
 		}
@@ -469,7 +477,7 @@ func (s *Service) catchupTree(ctx context.Context, tree realm.TreeID) {
 		return
 	}
 	before := info.Epoch
-	applied, err := s.store.Catchup(home, sources, realmstate.View{})
+	applied, err := s.store.Catchup(home, sources, s.stateView(tree))
 	if err != nil {
 		return
 	}
@@ -613,35 +621,130 @@ func (s *Service) pushRotationTo(ctx context.Context, record realmstate.Rotation
 // the rotation (12 §3.3, §3.4), this node republishes under the new epoch,
 // records written while settling are pushed, and the inbounds are rebuilt.
 func (s *Service) afterApplied(ctx context.Context, id realm.RealmID, before realm.Epoch, applied realmstate.Applied) {
-	if info, ok := s.store.Realm(id); ok && info.Status == realmstate.StatusLeft {
-		// A member rotated this node out at its request: it deletes the
-		// realm's keys and state now (11 §10.2).
-		if result, err := s.store.Leave(id, false); err == nil && result.Removed {
-			s.forget(realm.TreeOf(id))
-			s.keysChanged()
-			return
+	s.afterAppliedBatch(ctx, s.treeOf(id), []appliedRealm{{id: id, before: before, applied: applied}})
+}
+
+// appliedRealm is one realm a received record or chain changed.
+type appliedRealm struct {
+	id      realm.RealmID
+	before  realm.Epoch
+	applied realmstate.Applied
+}
+
+// applyRotations applies rotation records received together, all of tree,
+// then makes the directory follow everything they changed at once: a
+// cascade shares one removed set and cut, and its realms must be followed
+// in one step so the values in force are carried before the removed
+// nodes' streams go (realmdir.Directory.ApplyRotations). It returns how
+// many records were taken.
+func (s *Service) applyRotations(ctx context.Context, tree realm.TreeID, records []realmstate.RotationRecord) int {
+	var changed []appliedRealm
+	taken := 0
+	for _, record := range records {
+		id := record.Header.Realm
+		before, _ := s.store.Realm(id)
+		applied, err := s.store.ApplyRotation(record, s.stateView(tree))
+		if err != nil {
+			continue
+		}
+		taken++
+		if applied.KeysChanged {
+			s.markRotated(id)
+		}
+		changed = append(changed, appliedRealm{id: id, before: before.Epoch, applied: applied})
+	}
+	if len(changed) > 0 {
+		s.afterAppliedBatch(ctx, tree, changed)
+	}
+	return taken
+}
+
+// applyRotation applies one rotation record received from a peer.
+func (s *Service) applyRotation(ctx context.Context, record realmstate.RotationRecord) (realmstate.Applied, error) {
+	id := record.Header.Realm
+	tree := s.treeOf(id)
+	before, _ := s.store.Realm(id)
+	applied, err := s.store.ApplyRotation(record, s.stateView(tree))
+	if err != nil {
+		return applied, err
+	}
+	if applied.KeysChanged {
+		s.markRotated(id)
+	}
+	s.afterAppliedBatch(ctx, tree, []appliedRealm{{id: id, before: before.Epoch, applied: applied}})
+	return applied, nil
+}
+
+// afterAppliedBatch finishes changes of realms' keys in tree: a realm this
+// node left at its request is dropped (11 §10.2), one it held as an
+// ancestor and was cut or removed from is dropped with what lies below it
+// (11 §12), and the directory follows the others in one step, this node
+// republishes under the new epochs, records written while settling are
+// pushed, the inbounds are rebuilt and the tree is reconciled.
+func (s *Service) afterAppliedBatch(ctx context.Context, tree realm.TreeID, changed []appliedRealm) {
+	befores := map[realm.RealmID]realm.Epoch{}
+	var publish []realmstate.RotationRecord
+	keysChanged := false
+	for _, c := range changed {
+		info, known := s.store.Realm(c.id)
+		if known && info.Status == realmstate.StatusLeft && info.Role == realmstate.RoleMember {
+			// A member rotated this node out at its request: it deletes the
+			// realm's keys and state now (11 §10.2).
+			if result, err := s.store.Leave(c.id, false); err == nil && result.Removed {
+				s.forget(realm.TreeOf(c.id))
+				s.keysChanged()
+				return
+			}
+		}
+		if known && info.Role == realmstate.RoleAncestor && (info.Status == realmstate.StatusKicked || info.Status == realmstate.StatusLeft) {
+			// A realm this node held as an ancestor rotated without it: its
+			// realm was cut (a release, a detach, a last layer) or it was
+			// removed. Nothing of that realm or below it stays here
+			// (11 §12 "多余的封装不收").
+			if _, err := s.store.DropBelow(c.id, s.stateView(tree)); err == nil {
+				if last := info.LastRotation; last != nil {
+					s.cutFromDirectory(tree, c.id, last.FromEpoch, last.Cut)
+				}
+				keysChanged = true
+			}
+			continue
+		}
+		s.noteSuspects(c.id, c.applied.Suspects)
+		publish = append(publish, c.applied.Publish...)
+		if c.applied.KeysChanged {
+			if _, seen := befores[c.id]; !seen {
+				befores[c.id] = c.before
+			}
+			keysChanged = true
 		}
 	}
 	republished := false
-	if applied.KeysChanged {
-		republished = s.followRotation(id, before)
+	if len(befores) > 0 {
+		republished = s.followAdopted(tree, befores, true)
+	}
+	if keysChanged {
 		s.keysChanged()
+		s.refreshRoutes()
 	}
 	generation := s.store.KeyGeneration()
-	if !republished && len(applied.Publish) == 0 {
+	if !republished && len(publish) == 0 {
+		s.scheduleReconcile(tree)
 		return
 	}
-	// As for a rotation this node wrote (rotated): what it announces at the
-	// new epoch goes out once its own listeners take that epoch's accounts.
-	tree, publish := realm.TreeOf(id), applied.Publish
+	// As for a rotation this node wrote (finishRecords): what it announces
+	// at the new epoch goes out once its own listeners take that epoch's
+	// accounts.
+	var jobs []pushJob
+	if len(publish) > 0 {
+		jobs = s.rotationJobs(tree, publish, s.stateView(tree))
+	}
 	s.goWork(func(ctx context.Context) {
 		s.awaitInstalled(ctx, generation)
-		for _, record := range publish {
-			s.pushRotation(ctx, record)
-		}
+		s.runJobs(ctx, tree, jobs, nil)
 		if republished {
 			s.announce(ctx, tree)
 		}
+		s.reconcileTree(ctx, tree)
 	})
 }
 
@@ -649,20 +752,5 @@ func (s *Service) afterApplied(ctx context.Context, id realm.RealmID, before rea
 // directory and republishes this node's records. It reports whether any
 // record was republished; the caller announces them (announce).
 func (s *Service) followRotation(id realm.RealmID, before realm.Epoch) bool {
-	info, ok := s.store.Realm(id)
-	tree := realm.TreeOf(id)
-	s.mu.Lock()
-	dir, held := s.dirs[tree]
-	if ok && held && info.LastRotation != nil && info.Epoch > before && info.LastRotation.ToEpoch == info.Epoch {
-		rotation := realmdir.Rotation{Realm: id, From: info.LastRotation.FromEpoch, To: info.LastRotation.ToEpoch,
-			Removed: slices.Clone(info.LastRotation.Removed)}
-		if next, err := dir.ApplyRotations(s.env(), []realmdir.Rotation{rotation}, s.now()); err == nil {
-			s.dirs[tree] = next
-			_ = s.saveLocked()
-		}
-	}
-	changed := s.publishLocked(tree)
-	s.mu.Unlock()
-	s.refreshRoutes()
-	return changed
+	return s.followAdopted(s.treeOf(id), map[realm.RealmID]realm.Epoch{id: before}, true)
 }

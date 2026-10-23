@@ -176,6 +176,10 @@ func (b *fakeBackend) token(realm.RealmID, string, realm.Epoch, []realmkey.Token
 func (b *fakeBackend) tokenKey(realmkey.JoinToken) keyMaterial { return nil }
 func (b *fakeBackend) keyRing() *realmkey.KeyRing              { return nil }
 
+func (b *fakeBackend) installGrant(realmkey.Grant) (bool, error)     { return false, errors.ErrUnsupported }
+func (b *fakeBackend) forgetGrant(realm.RealmID, realm.RealmID) bool { return false }
+func (b *fakeBackend) grantPairs() [][2]realm.RealmID                { return nil }
+
 // memoryState is an in-memory Persistence with the statestore semantics that
 // matter here: compare-and-swap revisions, restored objects, and injected
 // failures that stop a commit before it writes (a crash between commits).

@@ -2,7 +2,6 @@ package realmsync
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -95,69 +94,9 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 	if token.Key.IsZero() || !token.RealmID.Valid() || len(token.Seeds) == 0 {
 		return JoinResult{}, realmstate.ErrInvalidArgument
 	}
-	if s.dialer == nil {
-		return JoinResult{}, ErrUnreachable
-	}
-	root, err := realmkey.DeriveRoot(token.Key, token.RealmID, token.Epoch)
+	sess, dir, env, theirs, err := s.seedSync(ctx, token)
 	if err != nil {
-		return JoinResult{}, realmstate.ErrInvalidArgument
-	}
-	directoryKey, err := root.DirectoryKey()
-	if err != nil {
-		return JoinResult{}, realmstate.ErrInvalidArgument
-	}
-	env := realmdir.Env{Keys: tokenKeys{realm: token.RealmID, key: directoryKey}, Now: s.now()}
-	var (
-		sess    *session
-		dir     realmdir.Directory
-		theirs  map[addressbook.Digest]position
-		busy    *SyncBusyError
-		lastErr error = ErrUnreachable
-	)
-	for _, seed := range token.Seeds {
-		locator := seedLocator(seed)
-		credential, err := realmkey.DeriveInboundCredential(root, realmkey.InboundTarget{Node: seed.NodeID,
-			InboundID: locator.InboundID, Protocol: seed.Inbound.Protocol})
-		if err != nil {
-			continue
-		}
-	addresses:
-		for _, address := range orderedAddresses(locator) {
-			candidate, err := s.dial(ctx, Target{Node: seed.NodeID, Locator: locator, Address: address, Credential: credential})
-			if err != nil {
-				continue
-			}
-			pulled, heads, err := s.pullForJoin(ctx, candidate, env, token)
-			if err != nil {
-				_ = candidate.Close()
-				if errors.Is(err, ErrTokenSuperseded) {
-					return JoinResult{}, err
-				}
-				if wait, limited := IsRateLimited(err); limited {
-					// The seed counts this node's calls by account and
-					// source, so its other addresses refuse alike; another
-					// seed may still answer.
-					if busy == nil || wait < busy.RetryAfter {
-						busy = &SyncBusyError{RetryAfter: wait}
-					}
-					break addresses
-				}
-				lastErr = err
-				continue
-			}
-			sess, dir, theirs = candidate, pulled, heads
-			break
-		}
-		if sess != nil {
-			break
-		}
-	}
-	if sess == nil {
-		if busy != nil {
-			// Waiting clears a busy seed; prefer it over other failures.
-			return JoinResult{}, busy
-		}
-		return JoinResult{}, lastErr
+		return JoinResult{}, err
 	}
 	defer sess.Close()
 	view, err := dir.View(env)
@@ -271,6 +210,15 @@ type LeaveResult struct {
 // this node out; with none reachable the realm stays "leaving" and the
 // request is retried, or the caller uses force (11 K5).
 func (s *Service) Leave(ctx context.Context, id realm.RealmID, force bool) (LeaveResult, error) {
+	info, known := s.store.Realm(id)
+	if known && info.Role != realmstate.RoleMember {
+		// A descendant held as an ancestor is left by releasing it.
+		return LeaveResult{}, realmstate.ErrNotMember
+	}
+	if known && !force && info.Status == realmstate.StatusCurrent && info.Members == 1 {
+		// The last member leaves: the realm dissolves (10 §2.4).
+		s.dissolve(ctx, info)
+	}
 	result, err := s.store.Leave(id, force)
 	if err != nil {
 		return LeaveResult{}, err
@@ -320,71 +268,40 @@ func (s *Service) forget(tree realm.TreeID) {
 }
 
 // Kick removes nodes from a realm with one rotation and pushes it at once
-// to every reachable key holder (10 §2.5, 11 §10.2).
+// to every reachable key holder (10 §2.5, 11 §10.2). The realm may be this
+// node's own or a descendant it holds (an ancestor acts as a member, 10
+// §4.3); every descendant the removed nodes held a key of rotates with it
+// (11 §10.4).
 func (s *Service) Kick(id realm.RealmID, nodes []identity.NodeID) (realmstate.RealmInfo, error) {
-	before, _ := s.store.Realm(id)
-	record, err := s.store.Kick(id, nodes, realmstate.View{})
+	_, err := s.writeBatch(s.treeOf(id), func(view realmstate.View) (realmstate.RotationRecord, error) {
+		return s.store.Kick(id, nodes, view)
+	})
 	if err != nil {
 		return realmstate.RealmInfo{}, err
 	}
-	s.rotated(id, before.Epoch, record)
 	info, _ := s.store.Realm(id)
 	return info, nil
 }
 
 // Rotate resets a realm's key without removing anyone (10 T1).
 func (s *Service) Rotate(id realm.RealmID) (realmstate.RealmInfo, error) {
-	before, _ := s.store.Realm(id)
-	record, err := s.store.Rotate(id, realmstate.View{})
+	_, err := s.writeBatch(s.treeOf(id), func(view realmstate.View) (realmstate.RotationRecord, error) {
+		return s.store.Rotate(id, view)
+	})
 	if err != nil {
 		return realmstate.RealmInfo{}, err
 	}
-	s.rotated(id, before.Epoch, record)
 	info, _ := s.store.Realm(id)
 	return info, nil
 }
 
-// rotated finishes a rotation this node wrote: the directory follows it,
-// the inbounds are rebuilt and the record goes to every reachable holder.
-//
-// The record goes out only once this node's own listeners take the new
-// epoch's accounts (bounded by installWait): a member that applies it
-// announces its card at once with the new account, and a listener still on
-// the old epoch would refuse that, leaving this node's routes towards the
-// member down until the next periodic exchange.
-func (s *Service) rotated(id realm.RealmID, before realm.Epoch, record realmstate.RotationRecord) {
-	// The peers are read before the directory follows the rotation, which
-	// drops the records of the nodes it removed: a removed node is told at
-	// once, as the others are, rather than at its next pull (14 M2 gate:
-	// the kicked node shows "kicked by A").
-	peers := s.rotationPeers(id)
-	s.markRotated(id)
-	republished := s.followRotation(id, before)
-	generation := s.store.KeyGeneration()
-	s.keysChanged()
-	tree := realm.TreeOf(id)
-	s.goWork(func(ctx context.Context) {
-		s.awaitInstalled(ctx, generation)
-		s.pushRotationTo(ctx, record, peers)
-		if republished {
-			s.announce(ctx, tree)
-		}
-	})
-}
-
-// applyRotation applies a rotation record received from a peer.
-func (s *Service) applyRotation(ctx context.Context, record realmstate.RotationRecord) (realmstate.Applied, error) {
-	id := record.Header.Realm
-	before, _ := s.store.Realm(id)
-	applied, err := s.store.ApplyRotation(record, realmstate.View{})
-	if err != nil {
-		return applied, err
+// treeOf returns the tree in which this node holds id; a realm it holds no
+// record of is keyed as its own tree.
+func (s *Service) treeOf(id realm.RealmID) realm.TreeID {
+	if info, ok := s.store.Realm(id); ok {
+		return info.Tree
 	}
-	if applied.KeysChanged {
-		s.markRotated(id)
-	}
-	s.afterApplied(ctx, id, before.Epoch, applied)
-	return applied, nil
+	return realm.TreeOf(id)
 }
 
 // markRotated opens the fork window during which probeForks looks for

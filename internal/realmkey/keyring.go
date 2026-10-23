@@ -271,6 +271,15 @@ func (r *KeyRing) InstallGrant(grant Grant) error {
 	return nil
 }
 
+// ForgetGrant drops the grant from ancestor to grantee, if held: the
+// ancestor no longer recognises the grantee (a last layer between them, a
+// release or a detach), so the grant opens nothing any more.
+func (r *KeyRing) ForgetGrant(ancestor, grantee realm.RealmID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.grants, grantKey{ancestor, grantee})
+}
+
 // ReplaceAll makes r hold exactly what src holds, in place, so every holder
 // of r sees the change. The realm store uses it when it reloads the
 // committed keyring after a failed commit: a fresh ring would leave the

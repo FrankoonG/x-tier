@@ -36,6 +36,13 @@ type keyBackend interface {
 	token(id realm.RealmID, name string, epoch realm.Epoch, seeds []realmkey.TokenSeed) (realmkey.TokenText, error)
 	tokenKey(token realmkey.JoinToken) keyMaterial
 	keyRing() *realmkey.KeyRing
+
+	// installGrant records an unwrapped forward grant; the result says
+	// whether the ring changed. forgetGrant drops one; grantPairs lists
+	// the (ancestor, grantee) pairs held.
+	installGrant(grant realmkey.Grant) (bool, error)
+	forgetGrant(ancestor, grantee realm.RealmID) bool
+	grantPairs() [][2]realm.RealmID
 }
 
 var errForeignKey = errors.New("realmstate: key material from another backend")
@@ -199,3 +206,29 @@ func (b *realmkeyBackend) token(id realm.RealmID, name string, epoch realm.Epoch
 func (b *realmkeyBackend) tokenKey(token realmkey.JoinToken) keyMaterial { return realKey{token.Key} }
 
 func (b *realmkeyBackend) keyRing() *realmkey.KeyRing { return b.ring }
+
+func (b *realmkeyBackend) installGrant(grant realmkey.Grant) (bool, error) {
+	if held, ok := b.ring.Grant(grant.Ancestor(), grant.Grantee()); ok && held.Equal(grant) {
+		return false, nil
+	}
+	if err := b.ring.InstallGrant(grant); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (b *realmkeyBackend) forgetGrant(ancestor, grantee realm.RealmID) bool {
+	if _, ok := b.ring.Grant(ancestor, grantee); !ok {
+		return false
+	}
+	b.ring.ForgetGrant(ancestor, grantee)
+	return true
+}
+
+func (b *realmkeyBackend) grantPairs() [][2]realm.RealmID {
+	var out [][2]realm.RealmID
+	for _, grant := range b.ring.Grants() {
+		out = append(out, [2]realm.RealmID{grant.Ancestor(), grant.Grantee()})
+	}
+	return out
+}

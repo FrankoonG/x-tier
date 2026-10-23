@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/realm"
@@ -209,6 +210,8 @@ func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Pr
 		return s.servePush(ctx, p, body)
 	case PathLeave:
 		return s.serveLeave(ctx, p, body)
+	case PathTree:
+		return s.serveTree(ctx, p, body)
 	}
 	return refuse(http.StatusNotFound, CodeNotFound)
 }
@@ -308,22 +311,46 @@ func (s *Service) serveFetch(dir realmdir.Directory, p realm.Principal, body []b
 // servePush ingests a batch with the source the account proves (12 §3.2):
 // a realm account vouches for this node's realm, a grant account for
 // nothing, so a descendant pushes only what this node verifies by MAC.
-// Rotation records come only from realm accounts, for this node's realm.
+// Rotation and hand-over records come from realm and grant accounts of this
+// node's tree, for realms it holds there: a rotation proves itself by the
+// MAC of the epoch it leaves and its signature, a hand-over by its signature
+// and the tree (realmstate.Store.ApplyHandover), so a descendant's member
+// can deliver its realm's rotation up to the ancestors holding the key
+// (11 §10.2).
 func (s *Service) servePush(ctx context.Context, p realm.Principal, body []byte) (int, any) {
 	var request PushRequest
-	if decodeStrict(body, &request) != nil || len(request.Rotations) > MaxRotationsPerPush {
+	if decodeStrict(body, &request) != nil || len(request.Rotations) > MaxRotationsPerPush || len(request.Handovers) > MaxHandoversPerPush {
 		return refuse(http.StatusBadRequest, CodeBadRequest)
 	}
-	if len(request.Rotations) > 0 && p.Class != realm.ClassRealm {
+	if (len(request.Rotations) > 0 || len(request.Handovers) > 0) && p.Class != realm.ClassRealm && p.Class != realm.ClassGrant {
+		return refuse(http.StatusForbidden, CodeForbidden)
+	}
+	if p.Class == realm.ClassGrant && slices.ContainsFunc(request.Rotations, func(r realmstate.RotationRecord) bool { return r.Header.Realm == p.Realm }) {
+		// A descendant delivers the rotations of its own realm and below,
+		// never of the realm that granted it.
 		return refuse(http.StatusForbidden, CodeForbidden)
 	}
 	response := PushResponse{}
+	var held []realmstate.RotationRecord
 	for _, record := range request.Rotations {
-		if record.Header.Realm != p.Realm {
+		if info, ok := s.store.Realm(record.Header.Realm); ok && info.Tree == p.Tree {
+			held = append(held, record)
+		}
+	}
+	response.Rotations = s.applyRotations(ctx, p.Tree, held)
+	for _, record := range request.Handovers {
+		result, err := s.store.ApplyHandover(p.Tree, record, s.stateView(p.Tree))
+		if err != nil {
 			continue
 		}
-		if _, err := s.applyRotation(ctx, record); err == nil {
-			response.Rotations++
+		response.Handovers++
+		response.Taken = append(response.Taken, result.Held...)
+		for _, key := range record.Header.Keys {
+			s.noteSuspects(key.Realm, result.Suspects)
+		}
+		if len(result.Installed) > 0 {
+			s.keysChanged()
+			s.scheduleReconcile(p.Tree)
 		}
 	}
 	if request.Bundle != nil {
@@ -352,14 +379,48 @@ func (s *Service) serveLeave(ctx context.Context, p realm.Principal, body []byte
 	if decodeStrict(body, &request) != nil || request.Request.Realm != p.Realm || request.Request.Epoch != p.Epoch {
 		return refuse(http.StatusBadRequest, CodeBadRequest)
 	}
-	info, _ := s.store.Realm(p.Realm)
-	record, err := s.store.RotateForLeave(request.Request, realmstate.View{})
+	_, err := s.writeBatch(p.Tree, func(view realmstate.View) (realmstate.RotationRecord, error) {
+		return s.store.RotateForLeave(request.Request, view)
+	})
 	if err != nil {
 		return refuse(http.StatusConflict, CodeUnavailable)
 	}
-	s.rotated(p.Realm, info.Epoch, record)
 	after, _ := s.store.Realm(p.Realm)
 	return http.StatusOK, LeaveResponse{Epoch: after.Epoch}
+}
+
+// serveTree acts on a release or dissolution request (11 §11.3). On a
+// member of the child, reached with the child's realm account, the child
+// rotates with every ancestor cut; on a member of the dissolved realm's
+// parent, reached with the dissolved realm's grant, the dissolved realm is
+// dropped. Who asked is checked against this node's view (realmstate).
+func (s *Service) serveTree(_ context.Context, p realm.Principal, body []byte) (int, any) {
+	var delivery TreeDelivery
+	if decodeStrict(body, &delivery) != nil {
+		return refuse(http.StatusBadRequest, CodeBadRequest)
+	}
+	request := delivery.Request
+	switch {
+	case p.Class == realm.ClassRealm && p.Realm == request.Realm:
+		_, err := s.writeBatch(p.Tree, func(view realmstate.View) (realmstate.RotationRecord, error) {
+			return s.store.ExecuteTreeRequest(request, view)
+		})
+		if err != nil {
+			return refuse(http.StatusConflict, CodeUnavailable)
+		}
+	case p.Class == realm.ClassGrant && request.Kind == realmstate.TreeDissolve && p.Grantee == request.Realm:
+		info, _ := s.store.Realm(request.Realm)
+		view := s.stateView(p.Tree)
+		if _, err := s.store.DropDissolved(request, view); err != nil {
+			return refuse(http.StatusConflict, CodeUnavailable)
+		}
+		s.cutFromDirectory(p.Tree, request.Realm, info.Epoch, realmstate.CutAbove(request.Realm, view))
+		s.keysChanged()
+	default:
+		return refuse(http.StatusForbidden, CodeForbidden)
+	}
+	info, _ := s.store.Realm(p.Realm)
+	return http.StatusOK, TreeResponse{Epoch: info.Epoch}
 }
 
 // serveCatchup returns the rotation chain the principal may fetch, decided

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
@@ -170,13 +171,23 @@ type Service struct {
 	streams   map[streamKey]int
 	rotatedAt map[realm.RealmID]time.Time
 	leaves    map[realm.RealmID]realmstate.LeaveRequest
+	// reconciling marks the trees a reconcileTree runs for; reconcileAgain
+	// asks the running one for another pass. suspects holds hidden
+	// recipients per realm since first seen (resetSuspects).
+	reconciling    map[realm.TreeID]bool
+	reconcileAgain map[realm.TreeID]bool
+	suspects       map[realm.RealmID]map[identity.NodeID]time.Time
 
 	pushMu      sync.Mutex
 	pushPending map[realm.TreeID]bool
 	pushTimer   *time.Timer
 
-	lifeMu  sync.Mutex
-	closed  bool
+	lifeMu sync.Mutex
+	closed bool
+	// active counts the background workers running now. Unlike workers,
+	// it may be read while new work starts (a timer or a served request
+	// starting work when none runs).
+	active  atomic.Int64
 	ctx     context.Context
 	cancel  context.CancelFunc
 	workers sync.WaitGroup
@@ -276,8 +287,10 @@ func (s *Service) goWork(f func(ctx context.Context)) {
 		return
 	}
 	s.workers.Add(1)
+	s.active.Add(1)
 	go func() {
 		defer s.workers.Done()
+		defer s.active.Add(-1)
 		f(s.ctx)
 	}()
 }
@@ -480,8 +493,10 @@ func (s *Service) observeLocked(dir realmdir.Directory) {
 		return
 	}
 	for _, rv := range view.Realms {
+		// Realms held as an ancestor keep their rosters too: an ancestor
+		// acting in a descendant seals to every member (10 §4.3).
 		info, known := s.store.Realm(rv.ID)
-		if !rv.Held || !known || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusCurrent {
+		if !rv.Held || !known || info.Status != realmstate.StatusCurrent {
 			continue
 		}
 		for _, m := range rv.Members {
@@ -517,6 +532,9 @@ func (s *Service) ingest(ctx context.Context, tree realm.TreeID, source realmdir
 	result, err := s.ingestLocked(ctx, tree, source, bundle)
 	if result.Applied > 0 || len(result.Pruned) > 0 {
 		s.refreshRoutes()
+		// The tree may have changed: a link, a mark, a grant, a new
+		// holder (reconcileTree).
+		s.scheduleReconcile(tree)
 	}
 	return result, err
 }
