@@ -175,7 +175,8 @@ export function Transit() {
         loading={read.pristine && read.loading} aria-label={t('transit.caption')}
         emptyState={<EmptyState headingLevel={2} size="sm"
           title={t(rows === null ? 'transit.notObserved' : rows.length ? 'transit.empty.noMatch' : 'transit.empty.none')}
-          description={rows === null ? notObserved ?? (daemonError ? t('transit.why.unreachable') : read.failure?.title ?? t('transit.empty.notReadYet'))
+          // A failure the notice above already names is not said again here.
+          description={rows === null ? notObserved ?? (daemonError ? t('transit.why.unreachable') : read.failure ? undefined : t('transit.empty.notReadYet'))
             : rows.length ? t('transit.empty.tryOther') : t('transit.empty.help')} />} />
       <Drawer open={chosen !== null} onOpenChange={(next) => !next && setOpen(null)} side="right" size="md"
         title={chosen ? (chosen.target ? t('transit.drawerTitle', { target: nodeLabel(chosen.target) }) : t('transit.drawerNesting')) : ''}
