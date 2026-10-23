@@ -219,6 +219,9 @@ type DomainError struct {
 	Preparations []MutationPreparation `json:"preparations,omitempty"`
 	// Operation is the 1-based position of the batch operation that failed.
 	Operation int `json:"operation,omitempty"`
+	// Nodes are the nodes a refusal names, when it names any: the nodes an
+	// adoption would put in two realms of one tree (10 §3.3).
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 type MutationPreparation struct {

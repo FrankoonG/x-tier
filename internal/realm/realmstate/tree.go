@@ -209,6 +209,10 @@ func (e *TreeConflictError) Error() string {
 
 func (e *TreeConflictError) Is(target error) bool { return target == ErrTreeConflict }
 
+// RefusedNodes names the nodes in conflict for the refusal's answer
+// (10 §3.3: the refusal lists them). NodeIDs are not secret.
+func (e *TreeConflictError) RefusedNodes() []identity.NodeID { return slices.Clone(e.Nodes) }
+
 // ErrTreeCycle reports an adoption that would make a realm its own ancestor.
 var ErrTreeCycle = errors.New("realmstate: adoption would make a realm its own ancestor")
 
