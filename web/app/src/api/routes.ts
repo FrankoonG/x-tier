@@ -65,6 +65,26 @@ export interface HopPlan {
   online: boolean;
 }
 
+/**
+ * How one segment of a derived path carries the bytes (route.Segment, 13
+ * §12.3): `direct` from this node, `mapping` through a port the previous hop
+ * maps, `nesting` inside the stream to the previous hop, `handoff` where the
+ * previous hop ends this node's session and starts its own, `onward` after a
+ * hand-off, which this node does not derive.
+ */
+export type SegmentMethod = 'direct' | 'mapping' | 'nesting' | 'handoff' | 'onward';
+
+export interface PathSegment {
+  from: string;
+  to: string;
+  method: SegmentMethod | string;
+  inbound_id?: string;
+  protocol?: string;
+  address?: string;
+  /** The port `from` maps for this node (mapping). */
+  listen?: string;
+}
+
 export interface PathPlan {
   id: string;
   automatic: boolean;
@@ -72,6 +92,9 @@ export interface PathPlan {
   hops: HopPlan[];
   rendr_terminal: string;
   exit?: string[];
+  /** Names the paths that share an intermediate node (13 §9.4). */
+  fate_group?: string;
+  segments?: PathSegment[];
 }
 
 export interface RouteBindingView {
@@ -118,7 +141,18 @@ export function getRoutes(): Promise<RoutesResponse> {
 }
 
 export function explainRoute(id: string): Promise<RouteExplainResponse> {
-  return postDomainRead<RouteExplainResponse>(ROUTES.explain, { id });
+  return postDomainRead<RouteExplainResponse>(ROUTES.explain, { id }).then((read) => ({
+    ...read,
+    runtime: read.runtime ? {
+      ...read.runtime,
+      published_bindings: (read.runtime.published_bindings ?? []).map((binding) => binding.plan ? {
+        ...binding,
+        plan: { ...binding.plan, paths: (binding.plan.paths ?? []).map((path) => ({
+          ...path, hops: path.hops ?? [], exit: path.exit ?? [], segments: path.segments ?? [],
+        })) },
+      } : binding),
+    } : null,
+  }));
 }
 
 export const routeMutations = {

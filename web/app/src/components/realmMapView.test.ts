@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RealmSummary, TreeNodeView, TreeView } from '../api/realms.ts';
-import { aboveCut, defaultExpanded, findNode, linkOverlay, relayingNodes, revealRealm, routeOverlays, topRealm, treeCounts } from './realmMapView.ts';
+import { aboveCut, defaultExpanded, findNode, handoffMember, linkOverlay, relayingNodes, revealRealm, routeOverlays, topRealm, treeCounts } from './realmMapView.ts';
 
 const id = (c: string) => 'realm-' + c.repeat(26);
 const realm = (name: string, over: Partial<RealmSummary> = {}): RealmSummary => ({
@@ -52,12 +52,13 @@ test('revealing a deep realm opens every realm above it', () => {
   assert.ok(open.has(id('e')) && open.has(id('d')));
 });
 
-test('the line to a node follows the daemon\'s link and never invents one', () => {
+test("the line to a node follows the daemon's link and never invents one", () => {
   assert.deepEqual(linkOverlay(view, 'd2'), { id: 'link', through: ['d1', 'd2'], segments: [{ status: 'ok', kind: 'direct', latency_ms: 1.4 }] });
   const mapped = linkOverlay(view, 'e1')!;
   assert.deepEqual(mapped.through, ['d1', 'd2', 'e1']);
-  assert.equal(mapped.segments[0]!.port, 40711);
-  assert.equal(mapped.segments[0]!.status, 'degraded');
+  assert.deepEqual(mapped.segments.map((segment) => segment.kind), ['direct', 'mapped'], 'the relayed leg carries the mapping');
+  assert.equal(mapped.segments[1]!.port, 40711);
+  assert.equal(mapped.segments[1]!.status, 'degraded');
   const handoff = linkOverlay(view, 'p1')!;
   assert.deepEqual(handoff.through, ['d1', 'c1'], 'drawn to the first hop only');
   assert.deepEqual(handoff.handoff, { group: id('p'), realm: id('c') });
@@ -66,6 +67,25 @@ test('the line to a node follows the daemon\'s link and never invents one', () =
   assert.deepEqual(linkOverlay(view, 's1')!.segments, [{ status: 'unknown', kind: 'none' }], 'no link is unknown, not idle');
   const fresh = { ...view, nodes: [...view.nodes, node('s2', id('s'), { display_name: 'fresh', link: { shape: 'unobserved' } })] };
   assert.equal(linkOverlay(fresh, 's2'), null, 'a link nobody has measured gets no line');
+});
+
+test('a node above a last layer is drawn to the best-reached member of the first-hop realm, then handed off', () => {
+  // The daemon names no hand-off node for p3: the tier and first-hop realm say where it happens.
+  const above = { ...view, nodes: [...view.nodes,
+    node('c2', id('c'), { display_name: 'clinic-b', link: { shape: 'mapped', via: 'd2', port: 41000, healthy: true } }),
+    node('c3', id('c'), { display_name: 'clinic-down', online: false, link: { shape: 'direct', healthy: true } }),
+    node('p3', id('p'), { display_name: 'tokyo', tier: 'via_forward', first_hop_realm: id('c'), link: { shape: 'unobserved' } }),
+  ] };
+  assert.equal(handoffMember(above, above.nodes.find((item) => item.node_id === 'p3')!)?.node_id, 'c1', 'direct and healthy beats relayed; offline is never chosen');
+  const line = linkOverlay(above, 'p3')!;
+  assert.deepEqual(line.through, ['d1', 'c1']);
+  assert.deepEqual(line.handoff, { group: id('p'), realm: id('c') });
+  const onlyRelayed = { ...above, nodes: above.nodes.filter((item) => item.node_id !== 'c1') };
+  const relayed = linkOverlay(onlyRelayed, 'p3')!;
+  assert.deepEqual(relayed.through, ['d1', 'd2', 'c2'], "the leg to the hand-off node follows that node's own way");
+  assert.deepEqual(relayed.segments.map((segment) => segment.kind), ['direct', 'mapped']);
+  const nobody = { ...above, nodes: above.nodes.filter((item) => item.realm_id !== id('c')) };
+  assert.equal(linkOverlay(nobody, 'p3'), null, 'no member to hand off at: no line');
 });
 
 test('relays, search, counts and the top realm', () => {
@@ -77,12 +97,20 @@ test('relays, search, counts and the top realm', () => {
   assert.equal(topRealm(view)?.name, 'P');
 });
 
-test('a highlighted route draws one tagged line per path through the hops in view', () => {
+test('a highlighted route draws one tagged line per path, segment by segment as derived', () => {
   const lines = routeOverlays(view, [
-    { id: 'a', hops: [{ node_id: 'd2', shape: 'direct', online: true }, { node_id: 'e1', shape: 'mapped', online: true }] },
+    { id: 'a', hops: [{ node_id: 'd2', method: 'direct', online: true }, { node_id: 'e1', method: 'mapping', port: 40711, online: true }] },
     { id: 'b', hops: [{ node_id: 'gone', online: true }] },
     { id: 'c', hops: [{ node_id: 'p2', online: false }] },
+    { id: 'd', hops: [{ node_id: 'c1', method: 'direct', online: true }], exit: ['p1'] },
   ]);
-  assert.deepEqual(lines.map((line) => [line.tag, line.through]), [['p1', ['d1', 'd2', 'e1']], ['p3', ['d1', 'p2']]]);
+  assert.deepEqual(lines.map((line) => [line.tag, line.through]), [['p1', ['d1', 'd2', 'e1']], ['p3', ['d1', 'p2']], ['p4', ['d1', 'c1']]]);
+  assert.deepEqual(lines[0]!.segments.map((segment) => [segment.kind, segment.port]), [['direct', undefined], ['mapped', 40711]]);
   assert.equal(lines[1]!.segments[0]!.status, 'broken');
+  assert.deepEqual(lines[2]!.handoff, { group: id('p'), realm: id('c') }, 'a hand-off ends at the hand-off node with a tail');
+});
+
+test("the top realm is the daemon's when it names one", () => {
+  assert.equal(topRealm({ ...view, top: id('c') })?.name, 'C');
+  assert.equal(topRealm({ ...view, top: id('z') })?.name, 'P', 'an unknown top falls back to the chain');
 });

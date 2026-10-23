@@ -118,12 +118,64 @@ function linkStatus(link: LinkView): OverlayStatus {
   return 'unknown';
 }
 
+/** A way of reaching a node that can be drawn: one somebody measured or decided. */
+function drawable(link: LinkView): boolean {
+  return link.shape === 'direct' || link.shape === 'mapped' || link.shape === 'nested';
+}
+
+/**
+ * The legs of this node's current way to `target`, from the daemon's link:
+ * straight to it, or to the transit node first and on through a port it
+ * maps or nested inside the stream to it. The relayed leg carries the label,
+ * as a route's derived segments do (13 §12.3).
+ */
+function waySegments(self: string, target: TreeNodeView, nodes: Map<string, TreeNodeView>): Pick<OverlaySpec, 'through' | 'segments'> {
+  const link = target.link;
+  const status = linkStatus(link);
+  const latency = link.latency_ms !== undefined ? { latency_ms: link.latency_ms } : {};
+  if ((link.shape === 'mapped' || link.shape === 'nested') && link.via && nodes.has(link.via)) {
+    return { through: [self, link.via, target.node_id], segments: [
+      { status, kind: 'direct' },
+      { status, kind: link.shape, ...(link.port ? { port: link.port } : {}), ...latency },
+    ] };
+  }
+  return { through: [self, target.node_id], segments: [{ status, kind: link.shape === 'direct' ? 'direct' : link.shape, ...latency }] };
+}
+
+/**
+ * The member of the first-hop realm a line to a via-forward node is drawn
+ * through (16 §4.5): this node reaches nodes above a last layer only through
+ * a member of that last-layer realm. Which member carries a session is
+ * chosen per session; the map draws the one this node reaches best now, so
+ * the reader sees where the hand-off happens. The tier and the first-hop
+ * realm are the daemon's; only the choice of card to draw through is made
+ * here.
+ */
+export function handoffMember(view: TreeView, target: TreeNodeView): TreeNodeView | null {
+  const realm = target.first_hop_realm ?? realmIndex(view).get(target.realm_id)?.first_hop_realm;
+  if (!realm) return null;
+  const rank = (node: TreeNodeView) => [node.link.healthy === false ? 1 : 0, node.link.shape === 'direct' ? 0 : 1, node.link.latency_ms ?? Number.MAX_VALUE];
+  const candidates = view.nodes.filter((node) => node.realm_id === realm && !node.self && node.online && drawable(node.link));
+  candidates.sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i]! - rb[i]!;
+    return (a.display_name || a.node_id).localeCompare(b.display_name || b.node_id);
+  });
+  return candidates[0] ?? null;
+}
+
 /**
  * The line from this node to `target` (16 §4.5), from the daemon's current
  * link to it. Offline targets and this node get none. A node with no current
  * link gets a line marked unknown and "not connected": the absence is a
  * fact, but it is not drawn as idle or as broken. A link nobody has measured
  * yet gets no line: there is no path to draw (16 §4.4).
+ *
+ * A node above a last layer (tier via_forward) is drawn to a member of the
+ * first-hop realm, with a hand-off mark there and a dotted tail to the
+ * target's realm: past the hand-off the traffic is that realm's, and this
+ * node does not observe it.
  */
 export function linkOverlay(view: TreeView, target: string): OverlaySpec | null {
   const nodes = nodeIndex(view);
@@ -131,29 +183,21 @@ export function linkOverlay(view: TreeView, target: string): OverlaySpec | null 
   const node = nodes.get(target);
   if (!self || !node || node.self || !node.online) return null;
   const link = node.link;
-  const status = linkStatus(link);
+  const realm = realmIndex(view).get(node.realm_id);
+  const viaForward = (node.tier ?? realm?.tier) === 'via_forward';
+  const firstHopRealm = node.first_hop_realm ?? realm?.first_hop_realm;
+  if (link.shape === 'handoff' || (viaForward && !drawable(link))) {
+    const hop = link.shape === 'handoff' && link.via ? nodes.get(link.via) ?? null : handoffMember(view, node);
+    if (!hop) return null;
+    const leg = drawable(hop.link) ? waySegments(self.node_id, hop, nodes)
+      : { through: [self.node_id, hop.node_id], segments: [{ status: linkStatus(link), kind: 'direct' }] };
+    return { id: 'link', ...leg, handoff: { group: node.realm_id, ...(firstHopRealm ? { realm: firstHopRealm } : {}) } };
+  }
   switch (link.shape) {
     case 'direct':
-      return { id: 'link', through: [self.node_id, node.node_id], segments: [{ status, kind: 'direct', ...(link.latency_ms !== undefined ? { latency_ms: link.latency_ms } : {}) }] };
     case 'mapped':
     case 'nested':
-      if (link.via && nodes.has(link.via)) {
-        return { id: 'link', through: [self.node_id, link.via, node.node_id], segments: [
-          { status, kind: link.shape, ...(link.port ? { port: link.port } : {}) },
-          { status, kind: link.shape, ...(link.latency_ms !== undefined ? { latency_ms: link.latency_ms } : {}) },
-        ] };
-      }
-      return { id: 'link', through: [self.node_id, node.node_id], segments: [{ status, kind: link.shape }] };
-    case 'handoff': {
-      // Drawn to the first hop only: past it the traffic is the first hop
-      // realm's, and this node does not observe it (16 §4.5).
-      const realm = realmIndex(view).get(node.realm_id);
-      if (link.via && nodes.has(link.via)) {
-        return { id: 'link', through: [self.node_id, link.via], segments: [{ status, kind: 'handoff' }],
-          handoff: { group: node.realm_id, realm: realm?.first_hop_realm } };
-      }
-      return null;
-    }
+      return { id: 'link', ...waySegments(self.node_id, node, nodes) };
     case 'unobserved':
       return null;
     default:
@@ -161,15 +205,30 @@ export function linkOverlay(view: TreeView, target: string): OverlaySpec | null 
   }
 }
 
+export interface ExplainedHop {
+  node_id: string;
+  /** The segment into this hop: direct, mapping, nesting (route.Segment). */
+  method?: string;
+  /** The port the previous hop maps for this node (mapping). */
+  port?: number;
+  online: boolean;
+}
+
 export interface ExplainedPath {
   id: string;
-  hops: { node_id: string; shape?: string; online: boolean }[];
+  hops: ExplainedHop[];
+  /** Nodes after a hand-off, which the hand-off node derives (13 §8). */
+  exit?: string[];
 }
+
+const SEGMENT_KIND: Readonly<Record<string, string>> = { direct: 'direct', mapping: 'mapped', nesting: 'nested', mapped: 'mapped', nested: 'nested' };
 
 /**
  * The lines of a highlighted route (16 §4.5): one per path, each from this
- * node through its hops, tagged p1, p2 …. Hops the map does not show are
- * skipped; a path with nothing left to draw is dropped.
+ * node through its hops, tagged p1, p2 …, every segment drawn as the
+ * daemon derived it. A path that hands off ends at the hand-off node, with a
+ * tail to the realm of the first node after it. Hops the map does not show
+ * are skipped; a path with nothing left to draw is dropped.
  */
 export function routeOverlays(view: TreeView, paths: readonly ExplainedPath[]): OverlaySpec[] {
   const nodes = nodeIndex(view);
@@ -179,10 +238,15 @@ export function routeOverlays(view: TreeView, paths: readonly ExplainedPath[]): 
   paths.forEach((path, index) => {
     const hops = path.hops.filter((hop) => nodes.has(hop.node_id) && hop.node_id !== self.node_id);
     if (!hops.length) return;
+    const after = (path.exit ?? []).map((id) => nodes.get(id)).find(Boolean);
+    // The hand-off node's realm carries the rest: the tail says so.
+    const carrier = nodes.get(hops[hops.length - 1]!.node_id)!.realm_id;
     out.push({
       id: `path-${index}`, tag: `p${index + 1}`,
       through: [self.node_id, ...hops.map((hop) => hop.node_id)],
-      segments: hops.map((hop) => ({ status: hop.online ? 'unknown' : 'broken', kind: hop.shape || 'direct' })),
+      segments: hops.map((hop) => ({ status: hop.online ? 'unknown' : 'broken', kind: SEGMENT_KIND[hop.method ?? ''] ?? 'direct',
+        ...(hop.port ? { port: hop.port } : {}) })),
+      ...(after ? { handoff: { group: after.realm_id, realm: carrier } } : {}),
     });
   });
   return out;
@@ -193,9 +257,11 @@ export function treeCounts(view: TreeView): { realms: number; nodes: number; onl
   return { realms: view.realms.length, nodes: view.nodes.length, online: view.nodes.filter((node) => node.self || node.online).length };
 }
 
-/** The top realm of the view, which names the tree (16 §2.2). */
+/** The top realm of the view, which names the tree (16 §2.2): the daemon's `top`, else the end of this node's chain. */
 export function topRealm(view: TreeView): RealmSummary | null {
   const realms = realmIndex(view);
+  const named = view.top ? realms.get(view.top) : undefined;
+  if (named) return named;
   let cursor = realms.get(view.self_realm) ?? view.realms[0];
   for (let guard = 0; cursor?.parent && guard < 64; guard++) {
     const parent = realms.get(cursor.parent);

@@ -110,6 +110,13 @@ export function RealmMap(props: RealmMapProps) {
       if (node.self) return '';
       if (!node.online) return t('realm.offline');
       const via = node.link.via ? nodeName.get(node.link.via) ?? shortNodeId(node.link.via) : '';
+      // Above a last layer this node reaches it only by a hand-off (16 §4.4);
+      // the realm that carries it is the daemon's first_hop_realm.
+      const firstHop = node.first_hop_realm ?? view.realms.find((realm) => realm.realm_id === node.realm_id)?.first_hop_realm;
+      if (node.link.shape !== 'direct' && node.link.shape !== 'mapped' && node.link.shape !== 'nested'
+        && (node.tier ?? view.realms.find((realm) => realm.realm_id === node.realm_id)?.tier) === 'via_forward' && firstHop) {
+        return t('map.handoffAt', { realm: realmName.get(firstHop) ?? shortRealmId(firstHop) });
+      }
       switch (node.link.shape) {
         case 'direct': return node.link.latency_ms !== undefined ? t('map.direct', { ms: formatMs(node.link.latency_ms) }) : t('realm.link.direct');
         case 'mapped': return t('realm.link.mapped', { via });
@@ -155,11 +162,12 @@ export function RealmMap(props: RealmMapProps) {
     id: overlay.id,
     through: overlay.through,
     ...(overlay.tag ? { tag: overlay.tag } : {}),
-    segments: overlay.segments.map((segment, index) => ({
+    // The relayed leg says how it is relayed; a direct leg its latency.
+    segments: overlay.segments.map((segment) => ({
       status: segment.status,
       kind: segment.kind,
-      label: segment.kind === 'mapped' && index === 0 && segment.port ? t('map.seg.mapped', { port: segment.port })
-        : segment.kind === 'nested' && index === 0 ? t('map.seg.nested')
+      label: segment.kind === 'mapped' ? (segment.port ? t('map.seg.mapped', { port: segment.port }) : t('map.seg.mappedPlain'))
+        : segment.kind === 'nested' ? t('map.seg.nested')
           : segment.kind === 'none' ? t('realm.link.none')
             : segment.latency_ms !== undefined ? t('map.seg.ms', { ms: formatMs(segment.latency_ms) }) : undefined,
     })),

@@ -27,19 +27,40 @@ import { FailureNotice } from '../components/FailureNotice';
 import { RealmMap } from '../components/RealmMap';
 import { NodeDrawer, type NodeFacts } from '../components/NodeDrawer';
 import {
-  defaultExpanded, findNode, linkOverlay, revealRealm, routeOverlays, topRealm, treeCounts, type ExplainedPath,
+  defaultExpanded, findNode, handoffMember, linkOverlay, revealRealm, routeOverlays, topRealm, treeCounts, type ExplainedPath,
 } from '../components/realmMapView';
 import { replaceScreenQuery, useNavigate, useScreenQuery } from '../shell/view';
 import { useT } from '../i18n';
 import { counted, shortNodeId, shortRealmId } from './realms/realmView';
 
-/** Below this frame width the drawer covers the map instead of docking beside it. */
-const DOCK_MIN = 960;
+/**
+ * Below this frame width the drawer covers the map instead of docking beside
+ * it. The docked drawer is 26rem; above this the map keeps at least ~400 px,
+ * enough to read a realm frame and pan to the rest.
+ */
+const DOCK_MIN = 820;
+
+/** A mapped port, from the `host:port` a mapping segment names. */
+function portOf(listen: string | undefined): number | undefined {
+  const port = Number(listen?.slice(listen.lastIndexOf(':') + 1));
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+}
 
 function explainedPaths(explain: RouteExplainResponse | null): ExplainedPath[] {
   if (!explain) return [];
   const binding = explain.runtime?.published_bindings?.find((item) => item.plan?.paths?.length);
-  if (binding?.plan) return binding.plan.paths.map((path) => ({ id: path.id, hops: path.hops.map((hop) => ({ node_id: hop.node_id, shape: hop.shape, online: hop.online })) }));
+  // Each hop is drawn the way its derived segment carries it (13 §12.3).
+  if (binding?.plan) {
+    return binding.plan.paths.map((path) => ({
+      id: path.id,
+      hops: path.hops.map((hop) => {
+        const segment = path.segments?.find((item) => item.to === hop.node_id && item.method !== 'handoff' && item.method !== 'onward');
+        const port = segment?.method === 'mapping' ? portOf(segment.listen) : undefined;
+        return { node_id: hop.node_id, online: hop.online, ...(segment ? { method: segment.method } : {}), ...(port ? { port } : {}) };
+      }),
+      ...(path.exit?.length ? { exit: path.exit } : {}),
+    }));
+  }
   // Not running yet: the configured hops, with nothing claimed about them.
   return explain.route_intent.paths.map((path) => ({
     id: path.id,
@@ -110,9 +131,14 @@ export function RealmMapScreen() {
   const nameOf = (id: string) => view?.nodes.find((node) => node.node_id === id)?.display_name || undefined;
   const chosen = view && selected ? view.nodes.find((node) => node.node_id === selected) ?? null : null;
   const chosenRealm = chosen && view ? view.realms.find((realm) => realm.realm_id === chosen.realm_id) ?? null : null;
+  // A node above a last layer is reached by a hand-off at a member of the
+  // first-hop realm; the drawer names the member the map draws through.
+  const handoffAt = chosen && view && (chosen.tier ?? chosenRealm?.tier) === 'via_forward'
+    && !['direct', 'mapped', 'nested', 'handoff'].includes(chosen.link.shape) ? handoffMember(view, chosen) : null;
   const facts: NodeFacts | null = chosen ? {
     node_id: chosen.node_id, display_name: chosen.display_name, self: chosen.self, online: chosen.online, behind: chosen.behind,
-    epoch: chosenRealm?.epoch, public_address: chosen.public_address, addresses: chosen.addresses, transit: chosen.transit, link: chosen.link,
+    epoch: chosenRealm?.epoch, public_address: chosen.public_address, addresses: chosen.addresses, transit: chosen.transit,
+    link: handoffAt ? { shape: 'handoff', via: handoffAt.node_id } : chosen.link,
   } : null;
 
   const runSearch = (text: string) => {
