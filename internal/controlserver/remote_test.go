@@ -340,3 +340,18 @@ func TestRemoteLimitsMatchTheControlServer(t *testing.T) {
 		t.Fatal("the forward budget does not fit between execution and write budgets")
 	}
 }
+
+// A remote caller reads the target's state but not its realms: those are
+// the local-only realm routes' data, possibly of another tree.
+func TestRemoteLocalReadOmitsTheTargetsRealms(t *testing.T) {
+	fixture := newRealmFixture(t)
+	status, body := requestDomain(t, fixture.server, http.MethodGet, controlapi.DomainLocalPath, nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"realms":`)) || !bytes.Contains(body, []byte(fixture.j.ID)) {
+		t.Fatalf("local read=%d %s", status, body)
+	}
+	recorder := httptest.NewRecorder()
+	fixture.server.ServeRemoteControl(recorder, httptest.NewRequest(http.MethodGet, controlapi.DomainLocalPath, nil), testRealmCaller(t, realm.ClassRealm, ""))
+	if recorder.Code != http.StatusOK || bytes.Contains(recorder.Body.Bytes(), []byte(`"realms"`)) || bytes.Contains(recorder.Body.Bytes(), []byte(fixture.j.ID)) {
+		t.Fatalf("remote read=%d %s", recorder.Code, recorder.Body.Bytes())
+	}
+}

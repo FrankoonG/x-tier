@@ -179,6 +179,12 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 			// The realm summary replaces the peer counts (16 §6.1).
 			"realms": configops.LocalRealms(s.realmRuntime()),
 		}
+		if _, remote := remoteCallerFrom(r.Context()); remote {
+			// A remote caller does not read this node's realms: the realm
+			// routes are local-only (11 §14.2), and the caller may control
+			// this node from one tree while it is also in another.
+			delete(payload, "realms")
+		}
 	case controlapi.DomainIdentityPath:
 		identityStatus, err := s.inspectDomainIdentityView(cfg)
 		if err != nil {
