@@ -208,17 +208,17 @@ export function Realm() {
 
   // The ⋯ menu: every item exists only here.
   const othersOnline = realm?.members_online === null ? null : Math.max(0, (realm?.members_online ?? 0) - 1);
-  const menuItems = !realm ? [] : [
-    ...(operate ? [
-      <MenuItem key="rename" onSelect={() => setRenaming(true)}>{t('realm.rename')}</MenuItem>,
-      <MenuItem key="rotate" onSelect={reviewRotate}>{t('realm.rotate')}</MenuItem>,
-    ] : []),
+  const everyday = !realm || !operate ? [] : [
+    <MenuItem key="rename" onSelect={() => setRenaming(true)}>{t('realm.rename')}</MenuItem>,
+    <MenuItem key="rotate" onSelect={reviewRotate}>{t('realm.rotate')}</MenuItem>,
+  ];
+  // What takes this node or this realm out of the tree: below one rule.
+  const leaving = !realm ? [] : [
     // Detaching is this realm's own act (10 §3.4), done by one of its members.
     ...(treeOps && realm.parent ? [
       <MenuItem key="detach" danger onSelect={reviewDetach}>{t('realm.detach')}</MenuItem>,
     ] : []),
     ...(held && realm.role === 'member' && (memberHere || kicked) ? [
-      ...(operate ? [<MenuSeparator key="sep" />] : []),
       ...(kicked || (realm.status === 'current' && !realm.leaving) || realm.members === 1
         ? [<MenuItem key="leave" danger onSelect={() => reviewLeave(false)}>{t(kicked ? 'realm.removeRecord' : 'realm.leave')}</MenuItem>] : []),
       // Leaving needs a member that answers and the current key; with nobody
@@ -227,6 +227,7 @@ export function Realm() {
         ? [<MenuItem key="leave-local" danger onSelect={() => reviewLeave(true)}>{t('realm.leaveLocal')}</MenuItem>] : []),
     ] : []),
   ];
+  const menuItems = [...everyday, ...(everyday.length && leaving.length ? [<MenuSeparator key="sep" />] : []), ...leaving];
 
   const banner = realm ? realmBanner(realm, read.data?.directory.available ?? false) : null;
   const bannerText = (): { title: string; body: string } | null => {
