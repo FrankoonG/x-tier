@@ -73,8 +73,14 @@ func quic(c route.Candidate) bool {
 
 // evaluate decides one target's realisation.
 func (p *Planner) evaluate(ctx context.Context, key targetKey) {
+	p.mu.Lock()
+	parked := false
+	if t := p.targets[key]; t != nil {
+		parked = t.parked
+	}
+	p.mu.Unlock()
 	choice, ok := p.search(ctx, key)
-	p.decide(key, choice, ok && ctx.Err() == nil)
+	p.decide(key, choice, ok && ctx.Err() == nil, parked)
 }
 
 // search finds the target's best realisation (13 §4.2): its first direct
@@ -333,7 +339,7 @@ func (p *Planner) isUnmappable(tree realm.TreeID, node route.NodeID) bool {
 // the target is evaluated again once that has passed. A target on a
 // transit node is tried directly again after DirectRetry; one nothing
 // reaches, after TrialFailureTTL.
-func (p *Planner) decide(key targetKey, choice route.Realisation, ok bool) {
+func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked bool) {
 	now := p.cfg.Now()
 	p.mu.Lock()
 	t := p.targets[key]
@@ -355,12 +361,13 @@ func (p *Planner) decide(key targetKey, choice route.Realisation, ok bool) {
 	moved := false
 	switch {
 	case t.decided && t.current == choice:
-	case t.decided && now.Sub(t.changed) < MinRealisationInterval:
+	case t.decided && now.Sub(t.changed) < MinRealisationInterval && !(t.stopgap && choice.Shape == route.ShapeMapped):
 		later(t.changed.Add(MinRealisationInterval))
 		p.mu.Unlock()
 		return
 	default:
 		t.current, t.decided, t.changed, moved = choice, true, now, true
+		t.stopgap = parked
 	}
 	switch choice.Shape {
 	case route.ShapeDirect:

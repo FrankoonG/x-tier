@@ -152,6 +152,12 @@ type targetState struct {
 	// parked: a mapping lapsed while nothing used the target; mapping is
 	// requested again only once a lane carries something.
 	parked bool
+	// stopgap: the current realisation was decided while parked, without
+	// asking for the mapping 13 §4.2 prefers. Once a lane carries something
+	// the mapping replaces it at once, not after MinRealisationInterval:
+	// the interval damps flapping, and this is the use the parking waited
+	// for (13 §5.5: a lapsed mapping is asked for again when needed).
+	stopgap bool
 }
 
 type mappingState struct {

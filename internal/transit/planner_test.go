@@ -529,6 +529,28 @@ func TestPlannerLapsesAnIdleMappingAndAsksAgainOnUse(t *testing.T) {
 	}
 }
 
+// A session right after an idle mapping lapsed gets the mapping back at
+// once: the nesting decided while parked is a stopgap, not a change the
+// minimum interval holds back (13 §5.5, 15 transit/mapping-cleanup).
+func TestPlannerTakesTheMappingBackRightAfterALapse(t *testing.T) {
+	f := newPlanFixture(t)
+	f.allow("direct r", "mapped r1@", "nested r1>")
+	mapped := f.realise(f.tn)
+	if mapped.Shape != route.ShapeMapped {
+		t.Fatalf("realisation %+v", mapped)
+	}
+	f.advance(MappingIdle + time.Second)
+	if got := f.current(f.tn); got.Shape != route.ShapeNested {
+		t.Fatalf("realisation %+v after the mapping lapsed", got)
+	}
+	f.observe(route.HopPlan{Node: route.NodeID(f.relays[0]), InboundID: "r1-main", Address: "198.51.100.10:443", Shape: route.ShapeDirect},
+		route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeNested}).LaneOpened()
+	f.advance(time.Second)
+	if got := f.current(f.tn); got.Shape != route.ShapeMapped {
+		t.Fatalf("realisation %+v a second after use, want the mapping back", got)
+	}
+}
+
 // A hand-written path's first relay maps a port only when the planner holds
 // one; the path itself is never rewritten (13 §7.2).
 func TestPlannerMapsTheFirstRelayOfAHandWrittenPath(t *testing.T) {
