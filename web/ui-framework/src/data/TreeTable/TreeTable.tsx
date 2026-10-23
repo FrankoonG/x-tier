@@ -115,6 +115,8 @@ export interface TreeTableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>
   stickyHeader?: boolean;
   zebra?: boolean;
   bordered?: boolean;
+  /** Draws the list surface (border and radius) DataTable uses on a list page. */
+  framed?: boolean;
   onRowClick?: (
     row: T,
     info: TreeRowInfo,
@@ -194,6 +196,7 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
     stickyHeader = false,
     zebra = false,
     bordered = false,
+    framed = false,
     onRowClick,
     selection,
     labelSelectAll = strings.selectAll,
@@ -372,7 +375,7 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
     ...style,
   };
 
-  return (
+  const table = (
     <table
       // Placed before the spread: after it, the `undefined` branches would win
       // the object literal and delete a consumer's own attribute instead of
@@ -551,6 +554,9 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
       </tbody>
     </table>
   );
+  // The list-page frame DataTable draws, so a tree list reads as one of the
+  // panel's lists rather than a bare table on the page background.
+  return framed ? <div className="stratum-tree-table__surface">{table}</div> : table;
 });
 
 export const TreeTable = TreeTableRoot as <T>(

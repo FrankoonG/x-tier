@@ -18,6 +18,18 @@
  * the whole point and they only ever appear once per row.
  * ------------------------------------------------------------------------- */
 @layer stratum.components {
+  /* Same frame as .stratum-data-table__surface, for a list page. */
+  .stratum-tree-table__surface {
+    min-inline-size: 0;
+    overflow-x: auto;
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-xl);
+  }
+  .stratum-tree-table__surface > .stratum-table {
+    inline-size: 100%;
+  }
+
   .stratum-tree-table {
     --stratum-tree-indent: 20px;
     --_guide-color: var(--stratum-text-subtle);

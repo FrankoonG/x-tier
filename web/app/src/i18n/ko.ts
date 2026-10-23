@@ -3191,6 +3191,6 @@ export const ko: Dictionary = {
   'overview.att.realmAlone': '영역 {name}의 다른 구성원이 온라인이 아닙니다.',
   'overview.realmMembers': '영역 구성원',
   'overview.realmsUnavailable': '영역 서비스 실행 안 됨',
-  'overview.inRealms': '온라인, 영역 {realms}개 · 트리 {trees}개',
+  'overview.inRealms': '온라인 · 영역 {realms}개 · 트리 {trees}개',
   'state.waiting_for_realm': '영역 대기 중',
 };

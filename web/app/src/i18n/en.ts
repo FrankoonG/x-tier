@@ -3191,7 +3191,7 @@ export const en = {
   'overview.att.realmAlone': 'No other member of realm {name} is online.',
   'overview.realmMembers': 'Realm members',
   'overview.realmsUnavailable': 'Realm service not running',
-  'overview.inRealms': 'online, in {realms} realms · {trees} trees',
+  'overview.inRealms': 'online · realms: {realms} · trees: {trees}',
   'state.waiting_for_realm': 'waiting for a realm',
 } as const;
 
