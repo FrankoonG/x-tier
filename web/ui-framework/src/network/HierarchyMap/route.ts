@@ -169,7 +169,13 @@ function groupEdge(
   const middle = centreX(g);
   const inset = Math.min(32, g.width / 4);
   let cx = Math.min(g.x + g.width - inset, Math.max(g.x + inset, fromX));
-  if (Math.abs(cx - middle) < 24) cx = fromX <= middle ? middle - 40 : middle + 40;
+  // From below, an open subtree's stem leaves this edge at its middle with
+  // the collapse handle on it: land clear of the handle, not on it.
+  const clear = fromBelow && layout.stems.some((s) => s.groupId === g.id) ? STEM_CLEAR : 24;
+  if (Math.abs(cx - middle) < clear) {
+    const side = fromX <= middle ? -1 : 1;
+    cx = Math.min(g.x + g.width - inset, Math.max(g.x + inset, middle + side * Math.max(40, clear)));
+  }
   if (fromBelow) return [{ x: cx, y: g.y + g.height }, { x: cx, y: bandY(layout, g.depth) }];
   return [{ x: cx, y: g.y }, { x: cx, y: bandY(layout, g.depth - 1) }];
 }
@@ -322,6 +328,9 @@ export function roundedPath(points: Point[], radius = 12): string {
  * which sits in a band between levels and so in free space. Falls back to the
  * longest run of any direction.
  */
+/** How far a pill set beside a vertical run sits from the line. */
+const LABEL_BESIDE = 62;
+
 export interface LabelAnchor extends Point {
   /** The pill sits clear of every box. */
   clear: boolean;
@@ -332,28 +341,37 @@ export interface LabelAnchor extends Point {
 export function labelAnchor(points: Point[], boxes: readonly Rect[] = []): LabelAnchor | null {
   if (points.length === 0) return null;
   if (points.length === 1) return { ...points[0]!, clear: false, run: [points[0]!, points[0]!] };
-  // Rank: a run clear of every box beats one inside a box; then horizontal
-  // (room for a pill) beats vertical; then longer beats shorter.
-  let best: { a: Point; b: Point; score: number } | null = null;
+  // Rank: a spot clear of every box beats one inside a box; then horizontal
+  // (room for a pill) beats vertical; then longer beats shorter, and on a
+  // vertical run the pill on the line beats one beside it.
+  let best: { a: Point; b: Point; spot: Point; score: number } | null = null;
   for (let i = 1; i < points.length; i += 1) {
     const a = points[i - 1]!;
     const b = points[i]!;
     const len = Math.hypot(b.x - a.x, b.y - a.y);
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    // The label is a pill centred on the run; it is clear when that pill
-    // (about 88 by 24 world pixels) touches no box.
-    const clear = !boxes.some(
-      (r) => mid.x + 44 > r.x && mid.x - 44 < r.x + r.width && mid.y + 12 > r.y && mid.y - 12 < r.y + r.height,
-    );
     const horizontal = a.y === b.y && len >= 48;
-    const score = (clear ? 2e6 : 0) + (horizontal ? 1e6 : 0) + len;
-    if (!best || score > best.score) best = { a, b, score };
+    // A vertical run can also carry its pill beside the line, clear of a
+    // handle or a mark that sits on the line itself.
+    const spots = a.x === b.x && a.y !== b.y
+      ? [mid, { x: mid.x - LABEL_BESIDE, y: mid.y }, { x: mid.x + LABEL_BESIDE, y: mid.y }]
+      : [mid];
+    spots.forEach((spot, k) => {
+      // The label is a pill centred on the spot; it is clear when that pill
+      // (about 88 by 24 world pixels) touches no box.
+      const clear = !boxes.some(
+        (r) => spot.x + 44 > r.x && spot.x - 44 < r.x + r.width && spot.y + 12 > r.y && spot.y - 12 < r.y + r.height,
+      );
+      const score = (clear ? 2e6 : 0) + (horizontal ? 1e6 : 0) + len - (k > 0 ? 0.5 : 0);
+      if (!best || score > best.score) best = { a, b, spot, score };
+    });
   }
+  const chosen = best!;
   return {
-    x: (best!.a.x + best!.b.x) / 2,
-    y: (best!.a.y + best!.b.y) / 2,
-    clear: best!.score >= 2e6,
-    run: [best!.a, best!.b],
+    x: chosen.spot.x,
+    y: chosen.spot.y,
+    clear: chosen.score >= 2e6,
+    run: [chosen.a, chosen.b],
   };
 }
 

@@ -32,8 +32,11 @@ import {
   type PlacedPlaceholder,
   type PlacedSlot,
   type Point,
+  type Rect,
 } from './layout';
-import { labelAnchor, offsetRoute, routeBetween, roundedPath, spreadLabels, type LabelAnchor, type RouteEnd } from './route';
+import {
+  labelAnchor, offsetRoute, routeBetween, roundedPath, spreadLabels, STEM_CLEAR, type LabelAnchor, type RouteEnd,
+} from './route';
 import './HierarchyMap.css';
 
 /* -------------------------------------------------------------------------- */
@@ -1257,7 +1260,19 @@ function buildRoutes(
   };
 
   const out: BuiltSegment[] = [];
-  const boxes = [...layout.groups, ...layout.placeholders];
+  // A label keeps off the boxes and off the tree's own labels: the collapse
+  // handle on each open stem and the last-layer mark beside a cut.
+  const marks: Rect[] = [
+    ...layout.stems.map((st) => ({ x: st.x - STEM_CLEAR + 8, y: st.y - 12, width: (STEM_CLEAR - 8) * 2, height: 24 })),
+    ...layout.connectors
+      .filter((c) => !c.toPlaceholder && groups.get(c.to)?.boundaryAbove === 'cut')
+      .map((c) => {
+        const last = c.points[c.points.length - 1]!;
+        const y = last.y - Math.min(24, layout.options.levelGap / 4);
+        return { x: last.x - 12, y: y - 12, width: 112, height: 24 };
+      }),
+  ];
+  const boxes = [...layout.groups, ...layout.placeholders, ...marks];
   const lanes = overlays.length;
   overlays.forEach((overlay, overlayIndex) => {
     const lane = lanes > 1 ? overlayIndex - (lanes - 1) / 2 : 0;

@@ -275,6 +275,17 @@ test('an overlay leaving a group keeps clear of the collapse handle on its stem'
         if (crossesHandle) assert.ok(Math.abs(a.x - stem.x) >= STEM_CLEAR, `${parentItems}/${childItems}: drops ${Math.abs(a.x - stem.x)} from the stem`);
       }
     }
+    // A hand-off tail from a child card up into the parent's edge.
+    for (const slot of c.slots) {
+      const points = routeBetween(layout, { kind: 'slot', group: c, slot }, { kind: 'group', group: p });
+      for (let i = 1; i < points.length; i += 1) {
+        const a = points[i - 1];
+        const b = points[i];
+        if (a.x !== b.x) continue;
+        const crossesHandle = Math.min(a.y, b.y) < stem.y + 12 && Math.max(a.y, b.y) > stem.y - 12;
+        if (crossesHandle) assert.ok(Math.abs(a.x - stem.x) >= STEM_CLEAR, `${parentItems}/${childItems}: hand-off lands ${Math.abs(a.x - stem.x)} from the stem`);
+      }
+    }
   }
 });
 
