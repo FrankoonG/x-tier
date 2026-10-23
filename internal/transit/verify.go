@@ -302,7 +302,34 @@ func (v *Verifier) treeFor(principal realm.Principal) (*treeIndex, *index, error
 	if !ok || tree.self != principal.Realm {
 		return nil, nil, ErrTargetUnknown
 	}
+	if !tree.current(idx.keys, principal) {
+		return nil, nil, ErrPrincipal
+	}
 	return tree, idx, nil
+}
+
+// current reports whether principal is an account this node serves now, as
+// the inbound compiler derives it (12 §9.1): this node holds its realm's key
+// at the principal's epoch and, for a forward grant, the grantee's key at
+// the grantee epoch, and its realm still recognises the grantee. The data
+// plane re-classes a replaced account only when it applies the next realm
+// generation; until then the account still resolves as realm or grant, and
+// neither a mapping nor a nesting dial may be had on it (12 §12.2, no grace
+// period), nor may one made on it still hold.
+func (tree *treeIndex) current(keys *realmkey.KeyRing, principal realm.Principal) bool {
+	if keys == nil {
+		return false
+	}
+	held, ok := keys.Current(principal.Realm)
+	if !ok || held.Epoch != principal.Epoch {
+		return false
+	}
+	if principal.Class != realm.ClassGrant {
+		return true
+	}
+	grantee, ok := keys.Current(principal.Grantee)
+	return ok && grantee.Epoch == principal.GranteeEpoch &&
+		realm.Evaluate(principal.Grantee, principal.Realm, tree.snapshot).Tier == realm.TierDirectForward
 }
 
 // verify proves one candidate inbound at one published address.
@@ -621,6 +648,7 @@ type index struct {
 type treeIndex struct {
 	id        realm.TreeID
 	self      realm.RealmID
+	snapshot  realm.TreeSnapshot
 	epochs    map[realm.RealmID]realm.Epoch
 	byAddress map[string][]candidate
 	byInbound map[inboundKey]candidate
@@ -666,7 +694,7 @@ func buildIndex(snapshot *Snapshot) *index {
 		if err != nil {
 			continue
 		}
-		tree := &treeIndex{id: view.Tree.Tree, self: view.Self, epochs: map[realm.RealmID]realm.Epoch{},
+		tree := &treeIndex{id: view.Tree.Tree, self: view.Self, snapshot: view.Tree, epochs: map[realm.RealmID]realm.Epoch{},
 			byAddress: map[string][]candidate{}, byInbound: map[inboundKey]candidate{}}
 		for _, r := range view.Tree.Realms {
 			tree.epochs[r.ID] = r.Epoch

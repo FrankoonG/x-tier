@@ -570,3 +570,56 @@ func TestTargetErrorsNameNothing(t *testing.T) {
 		}
 	}
 }
+
+// An account the data plane has not re-classed yet is still a realm or grant
+// account there; the verifier itself holds the epochs (12 §12.2, no grace
+// period). After its realm or, for a grant, the grantee rotates, neither a
+// nesting dial nor a mapping is had on the old account, and a target proven
+// for it no longer holds.
+func TestVerifyRefusesAccountsOfReplacedEpochs(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		principal func(f *fixture) realm.Principal
+		rotate    func(f *fixture) realm.RealmID
+	}{
+		{"realm account after its realm rotated", func(f *fixture) realm.Principal { return f.realmPr }, func(f *fixture) realm.RealmID { return f.p }},
+		{"grant after the granting realm rotated", func(f *fixture) realm.Principal { return f.grantPrincipal }, func(f *fixture) realm.RealmID { return f.p }},
+		{"grant after the grantee rotated", func(f *fixture) realm.Principal { return f.grantPrincipal }, func(f *fixture) realm.RealmID { return f.c }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			principal := tc.principal(f)
+			verified, err := f.verifier.VerifyAddress(ctx, principal, "10.1.0.5", 443, NetworkTCP)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.keys.Install(tc.rotate(f), realm.FirstEpoch+1, newKey(t), f.now); err != nil {
+				t.Fatal(err)
+			}
+			f.publish()
+			probes := f.probes.Load()
+			_, err = f.verifier.VerifyAddress(ctx, principal, "10.1.0.5", 443, NetworkTCP)
+			wantCode(t, err, ErrPrincipal)
+			_, err = f.verifier.VerifyLocator(ctx, principal, Target{Node: f.tn, InboundID: "t-main", Address: "10.1.0.5:443"}, NetworkTCP)
+			wantCode(t, err, ErrPrincipal)
+			if f.verifier.Still(principal, verified) {
+				t.Fatal("a proof made for a replaced account still holds")
+			}
+			if f.probes.Load() != probes {
+				t.Fatal("a replaced account made this node probe")
+			}
+		})
+	}
+	// A grant to a realm this node's realm does not recognise is refused even
+	// with keys held: S is P's sibling.
+	f := newFixture(t)
+	if err := f.keys.Install(f.s, realm.FirstEpoch, newKey(t), f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.publish()
+	sibling := f.grantPrincipal
+	sibling.Grantee = f.s
+	_, err := f.verifier.VerifyAddress(ctx, sibling, "10.1.0.5", 443, NetworkTCP)
+	wantCode(t, err, ErrPrincipal)
+}
