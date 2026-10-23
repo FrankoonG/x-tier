@@ -24,6 +24,9 @@ const (
 	PathPush    = "/v1/sync/push"
 	PathLeave   = "/v1/sync/leave"
 	PathCatchup = "/v1/sync/catchup"
+	// PathTree carries a release or dissolution request across a parent
+	// link (11 §11.3).
+	PathTree = "/v1/sync/tree"
 )
 
 // Wire limits. A request carries at most one directory batch
@@ -35,8 +38,12 @@ const (
 	MaxBodyBytes = 4 << 20
 	// MaxHeaderBytes bounds the request line and headers of one request.
 	MaxHeaderBytes = 8 << 10
-	// MaxRotationsPerPush bounds the rotation records of one push.
-	MaxRotationsPerPush = 4
+	// MaxRotationsPerPush bounds the rotation records of one push. A
+	// cascade goes in as few pushes as the body limit allows, so a
+	// receiver follows it in one step (applyRotations).
+	MaxRotationsPerPush = 16
+	// MaxHandoversPerPush bounds the hand-over records of one push.
+	MaxHandoversPerPush = 4
 	// MaxStreamsPerFetch bounds the streams one fetch may name.
 	MaxStreamsPerFetch = 4096
 )
@@ -76,20 +83,37 @@ type FetchResponse struct {
 	Bundle realmdir.Bundle `json:"bundle"`
 }
 
-// PushRequest delivers records. Rotations are accepted only from a realm
-// account and only for the serving node's realm.
+// PushRequest delivers records. Rotations and hand-overs are accepted from
+// realm and grant accounts of the serving node's tree, for realms the
+// serving node holds; each record proves itself (MAC and signature for a
+// rotation, signature and the tree for a hand-over).
 type PushRequest struct {
 	Bundle    *realmdir.Bundle            `json:"bundle,omitempty"`
 	Rotations []realmstate.RotationRecord `json:"rotations,omitempty"`
+	Handovers []realmstate.HandoverRecord `json:"handovers,omitempty"`
 }
 
 // PushResponse counts what a push did. Skipped records are only counted.
 type PushResponse struct {
-	Applied   int         `json:"applied"`
-	Duplicate int         `json:"duplicate"`
-	Skipped   int         `json:"skipped"`
-	Rotations int         `json:"rotations"`
-	Epoch     realm.Epoch `json:"epoch"`
+	Applied   int `json:"applied"`
+	Duplicate int `json:"duplicate"`
+	Skipped   int `json:"skipped"`
+	Rotations int `json:"rotations"`
+	// Handovers counts the hand-over records the node verified; Taken
+	// lists the realms of them whose keys it holds now at their epochs.
+	Handovers int             `json:"handovers,omitempty"`
+	Taken     []realm.RealmID `json:"taken,omitempty"`
+	Epoch     realm.Epoch     `json:"epoch"`
+}
+
+// TreeDelivery carries a signed release or dissolution request (11 §11.3).
+type TreeDelivery struct {
+	Request realmstate.TreeRequest `json:"request"`
+}
+
+// TreeResponse says the serving node acted on the request.
+type TreeResponse struct {
+	Epoch realm.Epoch `json:"epoch"`
 }
 
 // LeaveDelivery carries a member's signed leave request (11 §10.2).

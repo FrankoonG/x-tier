@@ -222,6 +222,13 @@ func (node *testNode) routeMoves() int {
 	return node.routes
 }
 
+// finish has the node push and follow a record the test wrote through its
+// store, as an operation does.
+func (node *testNode) finish(record realmstate.RotationRecord) {
+	tree := node.svc.treeOf(record.Header.Realm)
+	node.svc.finishRecords(tree, []realmstate.RotationRecord{record}, node.svc.stateView(tree))
+}
+
 // wait lets background work (rotation pushes) finish.
 func (node *testNode) wait() { node.svc.workers.Wait() }
 
@@ -286,6 +293,44 @@ func (node *testNode) account(credential realmkey.InboundCredential) (realm.Prin
 			}
 			return p, true
 		}
+		if p, ok := node.grantAccount(id, current, target, presented); ok {
+			return p, true
+		}
+	}
+	return realm.Principal{}, false
+}
+
+// grantAccount resolves a presented credential against the grant accounts
+// the node's inbound carries for the descendants its realm id recognises
+// (12 §9.1), as the compiled principal table would: one per recognised
+// descendant, for the current epochs of both.
+func (node *testNode) grantAccount(id realm.RealmID, current realmkey.EpochKey, target realmkey.InboundTarget, presented string) (realm.Principal, bool) {
+	view := node.svc.stateView(realm.TreeOf(id))
+	root, err := realmkey.DeriveRoot(current.Key, id, current.Epoch)
+	if err != nil {
+		return realm.Principal{}, false
+	}
+	for _, listed := range view.Tree.Realms {
+		if listed.ID == id || realm.Evaluate(id, listed.ID, view.Tree).Tier != realm.TierFullControl {
+			continue
+		}
+		info, held := node.store.Realm(listed.ID)
+		if !held || info.Status != realmstate.StatusCurrent {
+			continue
+		}
+		grant, err := root.ForwardGrant(listed.ID, info.Epoch)
+		if err != nil {
+			continue
+		}
+		mine, err := realmkey.DeriveInboundCredential(grant, target)
+		if err != nil {
+			continue
+		}
+		match := false
+		_ = mine.WithAccount(func(account string) error { match = account == presented; return nil })
+		if match {
+			return mine.Principal(), true
+		}
 	}
 	return realm.Principal{}, false
 }
@@ -300,14 +345,18 @@ func (n *network) DialService(ctx context.Context, target Target, service string
 	if server == nil || server.offline.Load() || server.id() != target.Node {
 		return nil, errOffline
 	}
-	if _, ok := server.account(target.Credential); !ok {
+	principal, ok := server.account(target.Credential)
+	if !ok {
 		n.mu.Lock()
 		server.refused++
 		n.mu.Unlock()
 		return nil, errOffline // Xray authentication fails silently
 	}
 	client, peer := net.Pipe()
-	conn := &fakeConn{Conn: peer, service: service, server: server, credential: target.Credential}
+	// The data plane counts streams per account handle and source; every
+	// harness connection shares one source, so the handle is the account's.
+	handle, _ := principal.Handle()
+	conn := &fakeConn{Conn: peer, service: service, server: server, credential: target.Credential, handle: handle}
 	go func() { _ = server.svc.ServeConn(context.Background(), conn) }()
 	return client, nil
 }

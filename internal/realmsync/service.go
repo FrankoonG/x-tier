@@ -170,6 +170,12 @@ type Service struct {
 	streams   map[streamKey]int
 	rotatedAt map[realm.RealmID]time.Time
 	leaves    map[realm.RealmID]realmstate.LeaveRequest
+	// reconciling marks the trees a reconcileTree runs for; reconcileAgain
+	// asks the running one for another pass. suspects holds hidden
+	// recipients per realm since first seen (resetSuspects).
+	reconciling    map[realm.TreeID]bool
+	reconcileAgain map[realm.TreeID]bool
+	suspects       map[realm.RealmID]map[identity.NodeID]time.Time
 
 	pushMu      sync.Mutex
 	pushPending map[realm.TreeID]bool
@@ -480,8 +486,10 @@ func (s *Service) observeLocked(dir realmdir.Directory) {
 		return
 	}
 	for _, rv := range view.Realms {
+		// Realms held as an ancestor keep their rosters too: an ancestor
+		// acting in a descendant seals to every member (10 §4.3).
 		info, known := s.store.Realm(rv.ID)
-		if !rv.Held || !known || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusCurrent {
+		if !rv.Held || !known || info.Status != realmstate.StatusCurrent {
 			continue
 		}
 		for _, m := range rv.Members {
@@ -517,6 +525,9 @@ func (s *Service) ingest(ctx context.Context, tree realm.TreeID, source realmdir
 	result, err := s.ingestLocked(ctx, tree, source, bundle)
 	if result.Applied > 0 || len(result.Pruned) > 0 {
 		s.refreshRoutes()
+		// The tree may have changed: a link, a mark, a grant, a new
+		// holder (reconcileTree).
+		s.scheduleReconcile(tree)
 	}
 	return result, err
 }

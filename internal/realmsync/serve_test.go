@@ -242,8 +242,8 @@ func TestConcurrentKicksConverge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.svc.rotated(id, 1, ra)
-	b.svc.rotated(id, 1, rb)
+	a.finish(ra)
+	b.finish(rb)
 	a.wait()
 	b.wait()
 	for range 3 {
@@ -301,12 +301,12 @@ func TestMutualKicksRemoveBothInitiators(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.svc.rotated(id, 1, ra)
+	a.finish(ra)
 	a.wait()
 	if got := c.info(t, id); got.Epoch != 2 || !slices.Equal(members(t, c, id), ids(a, c)) {
 		t.Fatalf("c after a's record: %+v", got)
 	}
-	b.svc.rotated(id, 1, rb)
+	b.finish(rb)
 	b.wait()
 	c.wait()
 	for range 3 {

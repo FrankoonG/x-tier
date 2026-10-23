@@ -253,7 +253,7 @@ func TestRotationDeliveryIsIdempotentAndOrdered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.svc.rotated(id, 1, first)
+	a.finish(first)
 	a.wait()
 	before := b.keys
 	// Delivered again (the push and a pull can both bring it): nothing.

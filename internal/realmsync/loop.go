@@ -97,6 +97,9 @@ func (s *Service) maintainTree(ctx context.Context, tree realm.TreeID) {
 	case realmstate.StatusBehind:
 		s.catchupTree(ctx, tree)
 	}
+	s.catchupHeld(ctx, tree)
+	s.reconcileTree(ctx, tree)
+	s.pushTreeEdges(ctx, tree)
 }
 
 // SyncNow runs one exchange of every tree at once, outside the schedule.
