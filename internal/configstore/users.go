@@ -351,7 +351,9 @@ func ValidateManagedInbound(in InboundConfig) error {
 	if !in.ManagedUsers {
 		return nil
 	}
-	if in.ID == "" || in.Purpose != "user" || in.Native == nil {
+	// A both inbound carries managed users beside its node accounts (12 §8);
+	// its node half is checked by validateNodePurposeInbound.
+	if in.ID == "" || (in.Purpose != "user" && in.Purpose != "both") || in.Native == nil {
 		return configErrorf("config.managed_users_user_native_required")
 	}
 	protocol, err := ManagedInboundProtocol(in)
@@ -503,7 +505,7 @@ func ValidateUsers(cfg Config) error {
 				continue
 			}
 			in, ok := inbounds[inboundID]
-			if !ok || !ValidInboundID(inboundID) || seen[inboundID] || !in.ManagedUsers || in.Purpose != "user" {
+			if !ok || !ValidInboundID(inboundID) || seen[inboundID] || !in.ManagedUsers || (in.Purpose != "user" && in.Purpose != "both") {
 				return configErrorf("config.user_inbound_invalid")
 			}
 			seen[inboundID] = true

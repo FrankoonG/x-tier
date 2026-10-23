@@ -98,8 +98,7 @@ func handleOf(r testRealm, epoch realm.Epoch) string {
 }
 
 // bothFixture is a VLESS both inbound on an isolated plaintext endpoint with
-// one managed user. Configuration validation does not yet let users be
-// assigned to both inbounds, so these tests call compileNodeInbound directly.
+// one managed user. These tests call compileNodeInbound directly.
 func bothFixture(userID string) (configstore.Config, configstore.InboundConfig) {
 	cfg := configstore.DefaultConfig()
 	in := configstore.InboundConfig{ID: "shared", Protocol: "vless", Purpose: "both", Listen: "10.20.0.3:2445", Enabled: true, ManagedUsers: true, Native: &configstore.NativeInbound{Settings: json.RawMessage(`{"decryption":"none"}`)}}
