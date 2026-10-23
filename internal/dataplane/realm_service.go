@@ -103,6 +103,7 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 	}
 	if !serviceAllowed(request.Service, principal.Class) {
 		p.applyMu.RUnlock()
+		p.principalCounts.refusal(tag, principal)
 		return fmt.Errorf("dataplane: realm service is not allowed: %w", xraybridge.ErrServiceRefused)
 	}
 	handler := p.realmHandler.Load()
@@ -126,8 +127,10 @@ func (p *Plane) ServeRealm(ctx context.Context, request xraybridge.RealmRequest,
 		return net.ErrClosed
 	}
 	if !admitted {
+		p.principalCounts.refusal(tag, principal)
 		return ErrRealmAdmissionLimit
 	}
+	p.principalCounts.connection(tag, principal)
 	defer func() {
 		p.serviceMu.Lock()
 		p.services.release(tracked)

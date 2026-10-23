@@ -122,7 +122,9 @@ type Status struct {
 	EgressAuthorizationSources  int
 	EgressAuthorizationDenials  uint64
 	// NodeRefusals are the bridge's refusal counters (NodeRejections).
-	NodeRefusals     []xraybridge.Rejection
+	NodeRefusals []xraybridge.Rejection
+	// PrincipalCounts are the per-principal counters (PrincipalCounts).
+	PrincipalCounts  []PrincipalCount
 	LastError        string
 	LastErrorCode    string
 	ObservedAt       time.Time
@@ -185,10 +187,13 @@ type Plane struct {
 	current           *xrayconfig.Compiled
 	// realms is the realm input current was compiled with, nil before the
 	// first ApplyRealms. Guarded by reconcileMu.
-	realms            *realmInputs
-	certificates      xrayconfig.CertificateSource
-	failStopped       bool
-	carriers          admissionTable
+	realms       *realmInputs
+	certificates xrayconfig.CertificateSource
+	failStopped  bool
+	carriers     admissionTable
+	// principalCounts are the cumulative per-principal counters
+	// (principal_counts.go).
+	principalCounts   principalCounters
 	serviceMu         sync.Mutex
 	services          admissionTable
 	realmHandler      atomic.Pointer[RealmHandler]
@@ -868,10 +873,12 @@ func (p *Plane) Status() Status {
 		p.reconcileMu.Unlock()
 	}
 	refusals := p.NodeRejections()
+	counts := p.PrincipalCounts()
 	p.stateMu.RLock()
 	status := p.status
 	status.EgressAuthorizationDenials = p.egressDenials.Load()
 	status.NodeRefusals = refusals
+	status.PrincipalCounts = counts
 	status.ObservationFresh = fresh
 	status.Listeners = append([]ListenerStatus(nil), p.status.Listeners...)
 	p.stateMu.RUnlock()
@@ -1766,6 +1773,7 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 	if !ok || !serviceAllowed(xraybridge.ServiceCarrier, principal.Class) {
 		p.applyMu.RUnlock()
 		if ok {
+			p.principalCounts.refusal(tag, principal)
 			return fmt.Errorf("dataplane: carrier service is not allowed: %w", xraybridge.ErrServiceRefused)
 		}
 		return errCarrierPrincipal
@@ -1799,8 +1807,10 @@ func (p *Plane) Handoff(ctx context.Context, request xraybridge.CarrierRequest, 
 	p.lifecycleMu.RUnlock()
 	p.applyMu.RUnlock()
 	if !admitted {
+		p.principalCounts.refusal(tag, principal)
 		return ErrCarrierAdmissionLimit
 	}
+	p.principalCounts.carrier(tag, principal)
 	defer func() {
 		p.carrierMu.Lock()
 		p.carriers.release(tracked)

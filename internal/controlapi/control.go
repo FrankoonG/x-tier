@@ -134,8 +134,28 @@ type XrayStatus struct {
 	// NodeRefusals are the requests the node-inbound bridge refused, by
 	// inbound and fixed reason (12 §10.3, 15 §10): what a refusal proof
 	// names as the refuser's reason. They name no account, source or target.
-	NodeRefusals []NodeRefusal       `json:"node_refusals"`
-	Inbounds     []XrayInboundStatus `json:"inbounds"`
+	NodeRefusals []NodeRefusal `json:"node_refusals"`
+	// NodePrincipals count what node accounts did on this node's inbounds
+	// since start, by inbound and principal (12 §9.4, 15 §10): realm,
+	// class, grantee and tier, never a node, address or account handle.
+	NodePrincipals []NodePrincipalCount `json:"node_principals"`
+	Inbounds       []XrayInboundStatus  `json:"inbounds"`
+}
+
+// NodePrincipalCount is one inbound's counts for one principal: the rendr
+// carriers and realm-channel connections admitted, and the requests
+// refused after Xray authenticated the account (a service its class may
+// not use, an admission limit).
+type NodePrincipalCount struct {
+	Inbound     string `json:"inbound"`
+	Tree        string `json:"tree"`
+	Realm       string `json:"realm"`
+	Class       string `json:"class"`
+	Grantee     string `json:"grantee,omitempty"`
+	Tier        string `json:"tier,omitempty"`
+	Carriers    uint64 `json:"carriers"`
+	Connections uint64 `json:"connections"`
+	Refused     uint64 `json:"refused"`
 }
 
 // NodeRefusal counts the requests refused on one inbound for one reason
