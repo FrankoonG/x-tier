@@ -1,6 +1,7 @@
 package route
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -50,10 +51,17 @@ type LaneObserver interface {
 	LaneFailed(error)
 }
 
+// ErrRealisationPending reports a route with an automatic path whose
+// terminal the planner has not decided how to reach yet (13 §4.1: the way
+// is decided before a session is built). The route carries nothing until
+// it is decided: a session pinned to a guessed lane would keep that lane
+// for its whole life (13 §9.7).
+var ErrRealisationPending = errors.New("route: the transit planner has not decided how a terminal is reached yet")
+
 // Realiser is the transit planner as route compilation sees it (13 §4.1).
 // It answers from what it already decided and never blocks on the network:
-// a target it has not decided yet is reached as PlanRoute derived it, and
-// the question itself tells the planner the target is in use.
+// a target it has not decided yet makes the route wait (ErrRealisationPending),
+// and the question itself tells the planner the target is in use.
 type Realiser interface {
 	// Realise returns the realisation of target in tree, false while there
 	// is none yet.
@@ -77,13 +85,17 @@ type Realiser interface {
 // may become a port mapping to the hop after it, the others stay nested.
 // A choice that no longer fits t (the relay left the directory or stopped
 // offering transit, the inbound or address is gone) is not used and r is
-// told it is stale. A terminal nothing reaches fails the route with
-// route.no_path. Hand-off paths are left as they are.
+// told it is stale. An automatic path whose terminal is undecided, or
+// whose choice was stale, stays as planned and the whole route is
+// ErrRealisationPending once every path was looked at (so the planner hears
+// about every target at once). A terminal nothing reaches fails the route
+// with route.no_path. Hand-off paths are left as they are.
 func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([]LaneObserver, error) {
 	observers := make([]LaneObserver, len(plan.Paths))
 	if r == nil {
 		return observers, nil
 	}
+	pending := false
 	for index := range plan.Paths {
 		path := &plan.Paths[index]
 		if path.Handoff() || len(path.Hops) == 0 {
@@ -94,12 +106,14 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 			choice, ok := r.Realise(path.Tree, target)
 			switch {
 			case !ok:
+				pending = true
 			case choice.Shape == ShapeNone:
 				return nil, errf(CodeNoPath, path.ID, target, "no direct address or transit node reaches the node")
 			default:
 				hops, fits := realiseAutomatic(t, path.Tree, path.Hops[0], choice, accept)
 				if !fits {
 					r.Stale(path.Tree, target)
+					pending = true
 					break
 				}
 				path.Hops = hops
@@ -113,6 +127,9 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 			}
 		}
 		observers[index] = r.Observe(path.Tree, *path)
+	}
+	if pending {
+		return observers, ErrRealisationPending
 	}
 	return observers, nil
 }

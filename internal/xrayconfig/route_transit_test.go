@@ -212,16 +212,39 @@ func TestAutomaticPathWithNoRealisationIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-func TestStaleRealisationFallsBackToThePlannedPath(t *testing.T) {
+// A route whose automatic path the planner has not decided carries
+// nothing yet: a session would pin a lane the planner never chose for its
+// whole life (13 §4.1, §9.7). It waits, explained as planned, and its
+// target is in use for the planner.
+func TestUndecidedRealisationHoldsTheRoute(t *testing.T) {
 	f := newRouteFixture(t)
-	_, direct := f.compile(t)
+	transit := &stubRealiser{}
+	outbounds, binding := f.compileWith(t, transit)
+	if binding.State != RouteStateWaitingForTransit || binding.Error != nil || len(outbounds) != 1 || len(binding.Lanes) != 0 {
+		t.Fatalf("binding=%+v", binding)
+	}
+	if binding.Plan == nil || len(binding.Plan.Paths) != 1 || binding.Plan.Paths[0].Hops[0].Node != route.NodeID(f.b) {
+		t.Fatalf("plan=%+v", binding.Plan)
+	}
+	message, err := outbounds[0].ProxySettings.GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := message.(*blackhole.Config); !ok {
+		t.Fatalf("a route waiting for the planner compiles %T", message)
+	}
+}
+
+// A choice the directory no longer supports is not used: the planner hears
+// it is stale and the route waits for its next choice.
+func TestStaleRealisationWaitsForTheNextChoice(t *testing.T) {
+	f := newRouteFixture(t)
 	stranger := routeNode(t, 40)
 	transit := &stubRealiser{realisations: map[route.NodeID]route.Realisation{route.NodeID(f.b): {
 		Shape: route.ShapeMapped, Relay: route.NodeID(stranger), Listen: "198.51.100.4:41234", Inbound: "node-main", Address: "10.0.0.7:443"}}}
 	outbounds, binding := f.compileWith(t, transit)
-	if binding.State != RouteStateReady || len(outbounds) != 1 || len(transit.stale) != 1 || transit.stale[0] != route.NodeID(f.b) ||
-		binding.Plan.Paths[0].Hops[0].Shape != route.ShapeDirect || binding.SecurityDigest != direct.SecurityDigest ||
-		binding.Lanes[0].FateGroup != "" {
+	if binding.State != RouteStateWaitingForTransit || len(outbounds) != 1 || len(transit.stale) != 1 || transit.stale[0] != route.NodeID(f.b) ||
+		len(binding.Lanes) != 0 {
 		t.Fatalf("binding=%+v stale=%v", binding, transit.stale)
 	}
 }

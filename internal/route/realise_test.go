@@ -1,6 +1,7 @@
 package route
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -61,14 +62,16 @@ func exampleTransit() (exampleTree, Topology) {
 	return x, topo
 }
 
-func TestRealiseLeavesAnUndecidedTargetAsPlanned(t *testing.T) {
+// An undecided target holds the route: it stays as planned, is observed,
+// and the route waits for the planner (13 §4.1).
+func TestRealiseWaitsForAnUndecidedTarget(t *testing.T) {
 	_, topo := exampleTransit()
 	plan := planFor(t, topo, single("D2", path("auto", "D2")))
 	before := plan.Paths[0].Hops[0]
 	r := &fakeRealiser{}
 	observers, err := Realise(topo, &plan, r, nil)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrRealisationPending) {
+		t.Fatalf("err=%v, want pending", err)
 	}
 	if len(plan.Paths[0].Hops) != 1 || !reflect.DeepEqual(plan.Paths[0].Hops[0], before) || len(observers) != 1 || observers[0] == nil {
 		t.Fatalf("plan=%+v observers=%v", plan, observers)
@@ -126,7 +129,8 @@ func TestRealiseAutomaticShapes(t *testing.T) {
 }
 
 // A realisation the directory no longer supports is not used: the path
-// stays as planned and the planner hears about it.
+// stays as planned, the planner hears about it and the route waits for its
+// next choice.
 func TestRealiseRefusesAStaleChoice(t *testing.T) {
 	_, topo := exampleTransit()
 	quiet := topo.Nodes["C2"]
@@ -149,8 +153,8 @@ func TestRealiseRefusesAStaleChoice(t *testing.T) {
 			before := plan.Paths[0].Hops[0]
 			r := &fakeRealiser{realisations: map[NodeID]Realisation{"D2": choice}}
 			accept := func(c Candidate) bool { return c.Node != "P1" }
-			if _, err := Realise(topo, &plan, r, accept); err != nil {
-				t.Fatal(err)
+			if _, err := Realise(topo, &plan, r, accept); !errors.Is(err, ErrRealisationPending) {
+				t.Fatalf("err=%v, want pending", err)
 			}
 			if len(plan.Paths[0].Hops) != 1 || !reflect.DeepEqual(plan.Paths[0].Hops[0], before) || len(r.stale) != 1 || r.stale[0] != "D2" {
 				t.Fatalf("hops=%+v stale=%v", plan.Paths[0].Hops, r.stale)

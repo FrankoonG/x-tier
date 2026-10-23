@@ -29,6 +29,10 @@ const (
 	RouteStateReady = "ready"
 	// RouteStateWaitingForRealm: this node is in no realm yet.
 	RouteStateWaitingForRealm = "waiting_for_realm"
+	// RouteStateWaitingForTransit: the transit planner has not decided yet
+	// how an automatic path reaches its terminal (13 §4.1); the route is
+	// compiled again as soon as it has.
+	RouteStateWaitingForTransit = "waiting_for_transit"
 	// RouteStateUnavailable: planning or building failed; Error says where.
 	RouteStateUnavailable = "unavailable"
 )
@@ -200,6 +204,9 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 	observers := make([]route.LaneObserver, len(plan.Paths))
 	if realms.Transit != nil {
 		observers, err = route.Realise(topology, &realised, realms.Transit, directory.accept)
+		if errors.Is(err, route.ErrRealisationPending) {
+			return refuse(RouteStateWaitingForTransit, nil, &plan)
+		}
 		if err != nil {
 			var compile *route.CompileError
 			if !errors.As(err, &compile) {
