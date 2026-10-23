@@ -15,7 +15,11 @@
   .stratum-metric[data-size='sm'] { --_fs: var(--stratum-text-2xs); }
   .stratum-metric[data-size='md'] { --_fs: var(--stratum-text-xs); }
 
-  .stratum-metric[data-muted] { opacity: 0.62; }
+  /* Muted is a quieter colour, not opacity. Opacity multiplied whatever
+   * colour the value inherited, so a reading inside secondary text fell
+   * below 4.5:1 in the light theme. `text-muted` passes AA in both themes;
+   * a direction or latency colour, set below, still wins. */
+  .stratum-metric[data-muted] { --_fg: var(--stratum-text-muted); }
 
   /* Not observed. Rendered in the sans face and dimmed so it is obviously a
    * placeholder rather than a measured value — an em dash in the mono face at
