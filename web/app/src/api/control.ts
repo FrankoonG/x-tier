@@ -102,6 +102,51 @@ const ROUTES = {
   batch: '/v1/domain/batch',
 } as const;
 
+/* -- remote full control (16 §2.3, 14 WP2.10) ------------------------------
+ * A full controller manages another node's backend and configuration by
+ * addressing every request to it with one header. This is the only place
+ * the header is added; screens do not know which node they are showing.
+ *
+ * Two kinds of route never carry it. The realm routes answer for this node
+ * on purpose: the realm pages are always this node's view (11 §14.2), so
+ * they go out without the header. And a few routes remote control can
+ * never reach (identity, restore, the daemon status): while another node is
+ * managed the panel refuses them outright rather than quietly answering for
+ * this node instead. */
+
+export const TARGET_NODE_HEADER = 'X-Xtier-Target-Node';
+
+let targetNode: string | null = null;
+
+/** Paths that always answer for this node, whichever node is managed. */
+export function answersLocally(path: string): boolean {
+  return path === '/v1/domain/realms' || path.startsWith('/v1/domain/realms/');
+}
+
+const NEVER_REMOTE: ReadonlySet<string> = new Set([
+  ROUTES.status, ROUTES.identity, ROUTES.identityInit, ROUTES.configRestoreLastGood,
+]);
+
+/** Whether a route can run on a managed node at all. */
+export function remoteCapable(path: string): boolean {
+  return !answersLocally(path) && !NEVER_REMOTE.has(path);
+}
+
+/** Addresses every later request to `node`, or to this node again with null. */
+export function setTargetNode(node: string | null): void {
+  targetNode = node || null;
+}
+
+/** The node requests go to, or null for this node. */
+export function currentTargetNode(): string | null {
+  return targetNode;
+}
+
+/** The node a request to `path` is addressed to, or null for this node. */
+export function targetFor(path: string): string | null {
+  return targetNode && !answersLocally(path) ? targetNode : null;
+}
+
 function captureOptionalCSRF(response: Response, generation: number) {
   if (!sessionGenerationMatches(generation)) return;
   const token = response.headers.get(CSRF_HEADER)?.trim();
@@ -233,6 +278,8 @@ export interface JournalEntry {
   dryRun: boolean;
   mutating: boolean;
   requestId: string;
+  /** The managed node the request was addressed to; absent for this node. */
+  target?: string;
   durationMs?: number;
   outcome: 'pending' | 'ok' | 'failed' | 'applied_with_error' | 'unreachable' | 'unknown';
   exitCode?: number;
@@ -350,6 +397,7 @@ function openJournal(
     dryRun,
     mutating,
     requestId,
+    ...(targetFor(path) ? { target: targetFor(path)! } : {}),
     outcome: 'pending',
   };
   journal.unshift(entry);
@@ -972,6 +1020,11 @@ async function fetchJSON<T>(call: DomainCall, expectDomainOK: boolean): Promise<
   let response: Response;
   let responseGeneration = currentSessionGeneration();
   let requestMayHaveRun = false;
+  const target = targetFor(call.path);
+  if (target && NEVER_REMOTE.has(call.path)) {
+    throw new CommandFailure('control.remote_local_only', 'this request cannot be sent to a managed node');
+  }
+  const targetHeader: Record<string, string> = target ? { [TARGET_NODE_HEADER]: target } : {};
 
   try {
     const token = establishSession();
@@ -979,7 +1032,7 @@ async function fetchJSON<T>(call: DomainCall, expectDomainOK: boolean): Promise<
     if (call.method === 'GET') {
       response = await fetch(call.path, {
         credentials: 'same-origin',
-        headers: { accept: 'application/json', [CSRF_HEADER]: token },
+        headers: { accept: 'application/json', [CSRF_HEADER]: token, ...targetHeader },
       });
     } else {
       requestMayHaveRun = true;
@@ -990,6 +1043,7 @@ async function fetchJSON<T>(call: DomainCall, expectDomainOK: boolean): Promise<
           accept: 'application/json',
           'content-type': 'application/json',
           [CSRF_HEADER]: token,
+          ...targetHeader,
         },
         body: serialized,
       });

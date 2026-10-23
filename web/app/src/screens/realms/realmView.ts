@@ -1,7 +1,7 @@
 /* Pure helpers for the realm pages: grouping realms into trees, which banner
  * a realm shows, and what an event says. No React, unit-tested. */
 import type { MessageKey } from '../../i18n/en.ts';
-import type { RealmEvent, RealmSummary } from '../../api/realms.ts';
+import type { RealmEvent, RealmSummary, TreeList } from '../../api/realms.ts';
 
 /** `realm-` and the first 8 characters after it (16 §3.1, 11 §3.2). */
 export function shortRealmId(id: string): string {
@@ -128,3 +128,32 @@ export function removedBy(realm: RealmSummary): string[] {
 export function sortEvents(events: readonly RealmEvent[]): RealmEvent[] {
   return [...events].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
 }
+
+export interface ManageableNode {
+  node_id: string;
+  name: string;
+  realm_id: string;
+  realm_name: string;
+}
+
+/**
+ * The nodes the bar's switch offers (16 §2.3): every node whose tier the
+ * daemon reports as member or full control, once each, from this node's
+ * tree views. This node itself is not one of them.
+ */
+export function manageableNodes(list: TreeList | null): ManageableNode[] {
+  const out = new Map<string, ManageableNode>();
+  for (const tree of list?.trees ?? []) {
+    const realmName = new Map(tree.realms.map((realm) => [realm.realm_id, realm.name]));
+    for (const node of tree.nodes) {
+      if (node.self || out.has(node.node_id)) continue;
+      if (node.tier !== 'member' && node.tier !== 'full_control') continue;
+      out.set(node.node_id, {
+        node_id: node.node_id, name: node.display_name || shortNodeId(node.node_id),
+        realm_id: node.realm_id, realm_name: realmName.get(node.realm_id) || node.realm_id,
+      });
+    }
+  }
+  return [...out.values()];
+}
+

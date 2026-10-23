@@ -198,6 +198,22 @@ const CATALOGUE: Record<string, Rule> = {
   'realm.sync_busy': { severity: 'warning', blocked: false },
   'realm.failed': { severity: 'danger', blocked: true },
 
+  /* -- remote full control, from internal/controlserver/remote.go and the
+   * bridge (internal/webbridge). Reaching the node again can clear only an
+   * unreachable or unavailable target; the rest are refusals. */
+  'domain.remote_unreachable': { severity: 'warning', blocked: false },
+  'domain.remote_unavailable': { severity: 'warning', blocked: false },
+  'domain.remote_outcome_unknown': { severity: 'warning', blocked: true, needsRefresh: true },
+  'domain.remote_target_forbidden': { severity: 'warning', blocked: true, needsRefresh: true },
+  'domain.remote_forbidden': { severity: 'danger', blocked: true },
+  'domain.remote_target_self': { severity: 'info', blocked: true },
+  'domain.remote_target_invalid': { severity: 'danger', blocked: true },
+  'domain.remote_request_invalid': { severity: 'danger', blocked: true },
+  'domain.remote_relay_forbidden': { severity: 'danger', blocked: true },
+  'webbridge.remote_forbidden': { severity: 'danger', blocked: true },
+  'webbridge.remote_target_invalid': { severity: 'danger', blocked: true },
+  'control.remote_local_only': { severity: 'info', blocked: true },
+
   /* -- runtime apply, restore and recovery --------------------------------- */
   'service.reload_requires_control': { severity: 'info', blocked: true },
   'service.reload_apply': { severity: 'danger', blocked: true, needsRefresh: true },

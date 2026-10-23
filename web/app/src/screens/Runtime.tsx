@@ -123,7 +123,12 @@ export function Runtime() {
       {/* Unreachable is a statement about the panel's view, never about the
         * daemon's health. The two are indistinguishable from here and the
         * screen says so instead of choosing one. */}
-      {daemonError && (
+      {/* A managed node's status cannot be read through remote control; that
+        * is not the node being down, so it is not drawn as an error. */}
+      {daemonError === 'control.remote_local_only' && (
+        <EmptyState headingLevel={2} icon={<IconDaemon />} title={t('target.daemon.title')} description={t('target.daemon.help')} />
+      )}
+      {daemonError && daemonError !== 'control.remote_local_only' && (
         <ErrorState
           headingLevel={2}
           title={daemonError === 'control.response_invalid'

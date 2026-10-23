@@ -6,6 +6,7 @@ import {
   IconLock, IconOverview, IconPlug, IconRelay, IconSettings, IconSignal, IconTopology, IconTunnel, IconUsers, StatusDot,
 } from '@stratum/ui';
 import { useControl } from '../state/store';
+import { useTarget } from '../state/target';
 import { useT } from '../i18n';
 import { TierBadge } from '../components/TierBadge';
 import { treeEntries } from '../screens/realms/realmView';
@@ -45,6 +46,8 @@ export interface RailPage {
 export function useRailPages(): RailPage[] {
   const { t } = useT();
   const { local, daemon, daemonError } = useControl();
+  // Identity and certificates stay with this node's panel (16 §2.3).
+  const remote = useTarget().target !== null;
   const e = (key: string, label: string, screen: string, icon: ConsoleEntry['icon'], extra?: Partial<ConsoleEntry>): ConsoleEntry =>
     ({ key, label, screen, view: null, icon, ...extra });
   const identityTone = local ? (local.identity.state === 'backed' ? undefined : 'warning') : undefined;
@@ -98,8 +101,10 @@ export function useRailPages(): RailPage[] {
           e('connectivity', t('nav.connectivity'), 'connectivity', <IconSignal />),
         ] },
         { key: 'system', title: t('console.sec.system'), entries: [
-          e('identity', t('nav.identity'), 'identity', <IconIdentity />, { tone: identityTone }),
-          e('certificates', t('nav.certificates'), 'certificates', <IconLock />),
+          ...(remote ? [] : [
+            e('identity', t('nav.identity'), 'identity', <IconIdentity />, { tone: identityTone }),
+            e('certificates', t('nav.certificates'), 'certificates', <IconLock />),
+          ]),
           e('settings', t('console.settings.limits'), 'settings', <IconSettings />),
         ] },
       ],

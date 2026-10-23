@@ -37,6 +37,7 @@ import {
   IconUsers,
 } from '@stratum/ui';
 import { ControlProvider } from './state/store';
+import { TargetProvider, forgetManagedNode, useTarget } from './state/target';
 import { Overview } from './screens/Overview';
 import { Identity } from './screens/Identity';
 import { Runtime } from './screens/Runtime';
@@ -58,6 +59,7 @@ import { Shell } from './shell/Shell';
 import { NavigateContext, ScreenQueryContext, ScreenViewContext } from './shell/view';
 import { hashFor, resolveHash } from './shell/hashRoute';
 import { Retired } from './screens/Retired';
+import { LocalOnly } from './screens/LocalOnly';
 import { useT, type MessageKey } from './i18n';
 
 const SCREENS = {
@@ -92,6 +94,14 @@ const SCREEN_TITLE_KEYS: Partial<Record<string, MessageKey>> = {
 };
 
 const SCREEN_KEYS: ReadonlySet<string> = new Set(Object.keys(SCREENS));
+
+/**
+ * Screens remote control never reaches (10 §4.3, 11 §14.2): this node's
+ * identity, and the certificates the Web bridge keeps for itself. While
+ * another node is managed they are not shown at all, rather than answering
+ * for this node under the managed node's name.
+ */
+export const LOCAL_ONLY_SCREENS: ReadonlySet<string> = new Set(['identity', 'certificates']);
 
 /**
  * The sub-routes a screen may own. Two segments is the whole grammar; there is
@@ -151,6 +161,8 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [route, navigate] = useHashRoute();
   const { screen, sub, query } = route;
   const { t } = useT();
+  const { target } = useTarget();
+  const localOnly = target !== null && LOCAL_ONLY_SCREENS.has(screen);
 
   /*
    * Which way the screen should enter.
@@ -188,7 +200,7 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
       <NavigateContext.Provider value={(key, view, nextQuery) => navigate(key as ScreenKey, view ?? null, nextQuery)}>
         <ScreenViewContext.Provider value={sub}>
           <ScreenQueryContext.Provider value={query}>
-            {SCREENS[screen].render()}
+            {localOnly ? <LocalOnly /> : SCREENS[screen].render()}
           </ScreenQueryContext.Provider>
         </ScreenViewContext.Provider>
       </NavigateContext.Provider>
@@ -218,10 +230,24 @@ export function App() {
   return (
     <AuthGate>
       {(signOut) => (
-        <ControlProvider>
-          <Chrome onSignOut={signOut} />
-        </ControlProvider>
+        <TargetProvider>
+          <ManagedChrome onSignOut={() => { forgetManagedNode(); signOut(); }} />
+        </TargetProvider>
       )}
     </AuthGate>
+  );
+}
+
+/*
+ * The control state is keyed on the managed node. Switching unmounts every
+ * screen, poll and cached read of the node before, so nothing it read can
+ * be shown, or written back, under the next node's name.
+ */
+function ManagedChrome({ onSignOut }: { onSignOut: () => void }) {
+  const { target } = useTarget();
+  return (
+    <ControlProvider key={target?.node_id ?? 'local'}>
+      <Chrome onSignOut={onSignOut} />
+    </ControlProvider>
   );
 }

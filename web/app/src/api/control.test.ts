@@ -1003,3 +1003,42 @@ test('a node inbound waiting for a realm is a valid listener state', async () =>
     globalThis.fetch = originalFetch;
   }
 });
+
+test('a managed node gets every request except the realm routes, and never one it cannot answer', async () => {
+  const { TARGET_NODE_HEADER, setTargetNode, currentTargetNode } = await import('./control.ts');
+  const { getRealms } = await import('./realms.ts');
+  const original = globalThis.fetch;
+  resetControlSession();
+  clearJournal();
+  const seen: { path: string; target: string | null }[] = [];
+  globalThis.fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    seen.push({ path: String(input), target: headers.get(TARGET_NODE_HEADER) });
+    return Response.json({ api_version: 1, ok: true, revision: 3, inbounds: [], realms: [], trees: 0 });
+  };
+  const node = 'xtier-v1-ed25519-abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst';
+  try {
+    setTargetNode(node);
+    assert.equal(currentTargetNode(), node);
+    await getInbounds();
+    await getRealms();
+    await assert.rejects(getDaemonStatus(), (error: unknown) => error instanceof CommandFailure && error.code === 'control.remote_local_only');
+    await assert.rejects(executeMutation(mutations.configRestoreLastGood(), { revision: 3 }),
+      (error: unknown) => error instanceof CommandFailure && error.code === 'control.remote_local_only');
+    assert.deepEqual(seen, [
+      { path: '/v1/domain/inbounds', target: node },
+      { path: '/v1/domain/realms', target: null },
+    ]);
+    const journal = getJournal();
+    assert.equal(journal.find((entry) => entry.path === '/v1/domain/inbounds')?.target, node);
+    assert.equal(journal.find((entry) => entry.path === '/v1/domain/realms')?.target, undefined);
+
+    setTargetNode(null);
+    seen.length = 0;
+    await getInbounds();
+    assert.deepEqual(seen, [{ path: '/v1/domain/inbounds', target: null }]);
+  } finally {
+    setTargetNode(null);
+    globalThis.fetch = original;
+  }
+});

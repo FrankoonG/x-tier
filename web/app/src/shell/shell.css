@@ -3,8 +3,10 @@
 .xtier-panel-slot:empty { display: none; }
 
 .xtier-panel-footnote { font-size: var(--stratum-text-2xs); color: var(--stratum-text-subtle); }
-.xtier-bar-path { min-inline-size: 0; }
+.xtier-bar-path { min-inline-size: 0; margin-inline-end: auto; }
 .xtier-bar-actions { display: flex; align-items: center; gap: var(--stratum-space-2); }
 .xtier-menu-flag { display: inline-flex; align-items: center; gap: var(--stratum-space-5); }
 .xtier-menu-flag > svg { inline-size: 1rem; block-size: 1rem; }
 .xtier-menu-flag > .stratum-flag { inline-size: auto; block-size: 0.875rem; }
+/* The managed-node switch leads the bar and gives way first on a narrow one. */
+.xtier-target { flex: 0 1 15rem; min-inline-size: 8.5rem; }

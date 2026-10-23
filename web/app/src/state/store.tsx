@@ -26,6 +26,7 @@ import {
 import {
   CommandFailure,
   TransportFailure,
+  currentTargetNode,
   executeMutation,
   getDaemonStatus,
   getLocalStatus,
@@ -156,9 +157,14 @@ export function ControlProvider({ children }: { children: ReactNode }) {
 
     // Deliberately independent. The config plane is readable from disk while
     // the daemon is stopped, so one failing must not blank the other.
+    // A managed node's daemon status cannot be read through remote control
+    // (11 §14.2): it is reported as not observed, without asking this node's
+    // daemon and passing its answer off as the managed node's.
     const [localResult, daemonResult] = await Promise.allSettled([
       getLocalStatus(),
-      getDaemonStatus(),
+      currentTargetNode()
+        ? Promise.reject(new CommandFailure('control.remote_local_only', 'the daemon status of a managed node is not available'))
+        : getDaemonStatus(),
     ]);
 
     const describe = (err: unknown): string => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { RealmSummary } from '../../api/realms.ts';
-import { epochState, realmBanner, realmTrees, removedBy, shortNodeId, shortRealmId, treeEntries } from './realmView.ts';
+import type { RealmSummary, TreeNodeView } from '../../api/realms.ts';
+import { epochState, manageableNodes, realmBanner, realmTrees, removedBy, shortNodeId, shortRealmId, treeEntries } from './realmView.ts';
 
 const id = (c: string) => 'realm-' + c.repeat(26);
 const realm = (over: Partial<RealmSummary>): RealmSummary => ({
@@ -56,4 +56,26 @@ test('who removed this node comes from the daemon', () => {
   assert.deepEqual(removedBy(realm({ removed_by: ['a'] })), ['a']);
   assert.deepEqual(removedBy(realm({ last_rotation: { cause: 'kick', initiator: 'b', removed: [], from_epoch: 1, to_epoch: 2 } })), ['b']);
   assert.deepEqual(removedBy(realm({})), []);
+});
+
+test('the managed-node switch offers members and full-control nodes once each, never this node', () => {
+  const node = (over: Partial<TreeNodeView>): TreeNodeView => ({
+    node_id: 'n', realm_id: id('p'), online: true, behind: false, public_address: false,
+    transit: { serve: true, port_mapping: false }, addresses: [], link: { shape: 'none' }, ...over,
+  });
+  const list = { trees: [
+    { tree: id('p'), self_realm: id('p'), realms: [realm({ realm_id: id('p'), name: 'Home' }), realm({ realm_id: id('c'), name: 'Clinic', parent: id('p') })], nodes: [
+      node({ node_id: 'self', self: true, tier: 'member' }),
+      node({ node_id: 'b', display_name: 'tokyo', tier: 'member' }),
+      node({ node_id: 'c1', display_name: 'clinic-gw', realm_id: id('c'), tier: 'full_control' }),
+      node({ node_id: 'up', tier: 'direct_forward' }),
+      node({ node_id: 'seen', tier: 'visible' }),
+      node({ node_id: 'none' }),
+    ] },
+    { tree: id('w'), self_realm: id('w'), realms: [realm({ realm_id: id('w'), name: 'Work' })], nodes: [
+      node({ node_id: 'b', display_name: 'tokyo', realm_id: id('w'), tier: 'member' }),
+    ] },
+  ] };
+  assert.deepEqual(manageableNodes(list).map((item) => [item.node_id, item.realm_name]), [['b', 'Home'], ['c1', 'Clinic']]);
+  assert.deepEqual(manageableNodes(null), []);
 });

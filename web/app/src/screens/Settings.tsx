@@ -14,6 +14,7 @@ import { isVersionedReadCurrent } from '../state/versionedRead';
 import { FailureNotice } from '../components/FailureNotice';
 import { MutationDialog, useMutationDialog } from '../components/MutationDialog';
 import { AccountSettings } from '../auth/AccountSettings';
+import { useTarget } from '../state/target';
 import { useScreenView, useShows } from '../shell/view';
 import { useT, type MessageKey } from '../i18n';
 import './settings.css';
@@ -54,6 +55,7 @@ export function Settings() {
   const { t } = useT();
   const show = (key: Key, value: unknown) => displayValue(key, value, t('settings.notReported'));
   const { revision, revisionRead, epoch, refresh } = useControl();
+  const remote = useTarget().target !== null;
   const shows = useShows();
   const view = useScreenView();
   const read = useDomainRead<SettingsResponse>('settings', getSettings, [revision, epoch]);
@@ -175,7 +177,8 @@ export function Settings() {
         </CardBody>
       </Card>}
       {shows('limits') && settings && <HostSettings settings={settings} />}
-      {shows('account') && <AccountSettings initiallyOpen={view === 'account'} />}
+      {/* The Web sign-in account belongs to this node's panel: not shown while another node is managed (16 §2.3). */}
+      {shows('account') && !remote && <AccountSettings initiallyOpen={view === 'account'} />}
       <MutationDialog spec={mutation.spec} onClose={(outcome) => {
         mutation.close();
         if (outcome === 'unknown' || outcome === 'applied') setDraft(null);

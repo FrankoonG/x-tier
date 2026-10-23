@@ -5,12 +5,13 @@
 import { useState, type ReactNode } from 'react';
 import {
   Breadcrumb, Button, ConsoleLayout, ConsolePanelSection, Flag, IconMoon, IconSignOut, IconSun, IconSystem,
-  Mark, Menu, MenuRadioGroup, MenuRadioItem, SearchInput, Sidebar, Tooltip, useTheme,
+  Mark, Menu, MenuRadioGroup, MenuRadioItem, SearchInput, Sidebar, Tooltip, useMediaQuery, useTheme,
 } from '@stratum/ui';
 import type { FlagCode, SidebarSection } from '@stratum/ui';
 import { LOCALES, useT, type Locale } from '../i18n';
 import { PanelSlotContext } from './panelSlot';
 import { useRailPages } from './rail';
+import { TargetSwitch } from './TargetSwitch';
 import './shell.css';
 
 const FLAGS: Record<Locale, FlagCode> = { en: 'gb', zh: 'cn', ko: 'kr' };
@@ -98,12 +99,15 @@ export function Shell({ screen, view, query, screenTitle, onNavigate, onSignOut,
   const activeEntry = navEntries.find((entry) => entry.screen === screen && entry.view === view && (!entry.matches || entry.matches(query)))
     ?? navEntries.find((entry) => entry.screen === screen && entry.view === null && !entry.matches);
 
+  // A narrow bar holds the managed-node switch and only the last crumb.
+  const narrow = useMediaQuery('(max-width: 760px)');
   // Ids are namespaced: the Settings rail page and its limits screen share the key 'settings'.
-  const crumbs = [
+  const allCrumbs = [
     { id: `page:${page.key}`, label: page.title, onClick: () => go(page.screens[0]!, page.view ?? null) },
     // The panel entry names where you are; a screen outside the panel names itself.
     ...((activeEntry?.label ?? screenTitle) !== page.title ? [{ id: `screen:${screen}`, label: activeEntry?.label ?? screenTitle }] : []),
   ];
+  const crumbs = narrow && page.key !== 'realms' ? allCrumbs.slice(-1) : allCrumbs;
 
   return (
     <ConsoleLayout
@@ -136,6 +140,9 @@ export function Shell({ screen, view, query, screenTitle, onNavigate, onSignOut,
       }
       bar={
         <>
+          {/* The realm pages are always this node's view (16 §2.3), so the
+            * switch is not shown there: one entry per screen, never two. */}
+          {page.key !== 'realms' && <TargetSwitch />}
           <Breadcrumb items={crumbs} className="xtier-bar-path" />
           <div className="xtier-bar-actions">
             <LanguageMenu />
