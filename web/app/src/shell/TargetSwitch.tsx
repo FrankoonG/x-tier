@@ -7,9 +7,10 @@
  * The candidates come from this node's realm tree view, whose tier is the
  * daemon's decision (16 §1.4); realm routes always answer for this node, so
  * the list is the same whichever node is managed. */
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Combobox, type ComboboxOption } from '@stratum/ui';
 import { getRealmTrees, type TreeList } from '../api/realms';
+import { currentTargetHealth, subscribeTargetHealth, type TargetHealth } from '../api/control';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { useTarget } from '../state/target';
@@ -41,7 +42,12 @@ export function TargetSwitch() {
     return list;
   }, [nodes, target, local, t]);
 
-  const state = !target ? null : localError && UNREACHABLE.has(localError) ? 'unreachable' : localError && REFUSED.has(localError) ? 'refused' : 'managing';
+  // Any request's answer about the managed node, not only the status poll's.
+  const [health, setHealth] = useState<TargetHealth | null>(currentTargetHealth);
+  useEffect(() => subscribeTargetHealth(setHealth), []);
+  const state = !target ? null
+    : health === 'unreachable' || (health === null && localError && UNREACHABLE.has(localError)) ? 'unreachable'
+      : health === 'refused' || (health === null && localError && REFUSED.has(localError)) ? 'refused' : 'managing';
 
   return (
     <Combobox size="sm" className="xtier-target" aria-label={t('target.label')} options={options}

@@ -1042,3 +1042,29 @@ test('a managed node gets every request except the realm routes, and never one i
     globalThis.fetch = original;
   }
 });
+
+test('the managed node is known unreachable from any answer, and reachable again from the next', async () => {
+  const { setTargetNode, currentTargetHealth, subscribeTargetHealth } = await import('./control.ts');
+  const original = globalThis.fetch;
+  resetControlSession();
+  const node = 'xtier-v2-ed25519-' + 'a'.repeat(52);
+  const seen: (string | null)[] = [];
+  const stop = subscribeTargetHealth((health) => seen.push(health));
+  try {
+    setTargetNode(node);
+    assert.equal(currentTargetHealth(), null);
+    globalThis.fetch = async () => Response.json({ api_version: 1, ok: false, error_code: 'domain.remote_unreachable', message: 'the target node could not be reached' }, { status: 502 });
+    await assert.rejects(getInbounds());
+    assert.equal(currentTargetHealth(), 'unreachable');
+    globalThis.fetch = async () => Response.json({ api_version: 1, ok: true, revision: 3, inbounds: [] });
+    await getInbounds();
+    assert.equal(currentTargetHealth(), 'answered');
+    assert.deepEqual(seen, ['unreachable', 'answered']);
+    setTargetNode(null);
+    assert.equal(currentTargetHealth(), null);
+  } finally {
+    stop();
+    setTargetNode(null);
+    globalThis.fetch = original;
+  }
+});

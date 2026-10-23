@@ -135,6 +135,7 @@ export function remoteCapable(path: string): boolean {
 /** Addresses every later request to `node`, or to this node again with null. */
 export function setTargetNode(node: string | null): void {
   targetNode = node || null;
+  targetHealth = null;
 }
 
 /** The node requests go to, or null for this node. */
@@ -145,6 +146,37 @@ export function currentTargetNode(): string | null {
 /** The node a request to `path` is addressed to, or null for this node. */
 export function targetFor(path: string): string | null {
   return targetNode && !answersLocally(path) ? targetNode : null;
+}
+
+/**
+ * What the last answer about the managed node said: it answered, it could
+ * not be reached, or it refused this node's control. Any screen's request
+ * updates it, so the bar says "unreachable" the moment one fails rather than
+ * at the next status poll.
+ */
+export type TargetHealth = 'answered' | 'unreachable' | 'refused';
+
+const UNREACHABLE_CODES = new Set(['domain.remote_unreachable', 'domain.remote_unavailable']);
+const REFUSED_CODES = new Set(['domain.remote_target_forbidden', 'domain.remote_forbidden']);
+let targetHealth: { node: string; health: TargetHealth } | null = null;
+const targetHealthListeners = new Set<(health: TargetHealth | null) => void>();
+
+function noteTargetHealth(node: string | null, code: string | null) {
+  if (!node || node !== targetNode) return;
+  const health: TargetHealth | null = code === null ? 'answered' : UNREACHABLE_CODES.has(code) ? 'unreachable' : REFUSED_CODES.has(code) ? 'refused' : null;
+  if (!health || (targetHealth?.node === node && targetHealth.health === health)) return;
+  targetHealth = { node, health };
+  for (const listener of targetHealthListeners) listener(health);
+}
+
+/** The managed node's last known health; null before any answer about it. */
+export function currentTargetHealth(): TargetHealth | null {
+  return targetHealth && targetHealth.node === targetNode ? targetHealth.health : null;
+}
+
+export function subscribeTargetHealth(listener: (health: TargetHealth | null) => void): () => void {
+  targetHealthListeners.add(listener);
+  return () => targetHealthListeners.delete(listener);
 }
 
 function captureOptionalCSRF(response: Response, generation: number) {
@@ -1087,6 +1119,7 @@ async function fetchJSON<T>(call: DomainCall, expectDomainOK: boolean): Promise<
     throw new TransportFailure('control.response_invalid: unsupported api_version', unknown);
   }
   if (parsed.ok === false) {
+    if (typeof parsed.error_code === 'string') noteTargetHealth(target, parsed.error_code);
     let failure: DomainErrorEnvelope;
     try {
       failure = typedDomainError(parsed, call);
@@ -1128,6 +1161,7 @@ async function fetchJSON<T>(call: DomainCall, expectDomainOK: boolean): Promise<
     throw new TransportFailure('control.response_invalid: missing typed operation outcome', unknown);
   }
   try {
+    noteTargetHealth(target, null);
     mutationFacts(parsed, call, true);
     validateMutationSuccess(parsed, call);
     if (call.path === ROUTES.status) validateDaemonStatus(parsed);
