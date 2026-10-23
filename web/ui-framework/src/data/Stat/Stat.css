@@ -113,6 +113,9 @@
     font-size: var(--_fs-unobserved);
     font-style: italic;
     font-weight: var(--stratum-weight-normal);
+    /* The value's line, not the phrase's: the smaller face made a shorter line,
+     * so in a row of stats this one's hint sat higher than its neighbours'. */
+    line-height: var(--_fs);
   }
 
   /* Leading glyph. Sized in `em` so it tracks the value's type size across both
