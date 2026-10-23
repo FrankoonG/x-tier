@@ -305,9 +305,9 @@ export function Realm() {
             hint={realm.members_behind > 0 ? t('realm.epoch.behind', { count: realm.members_behind }) : t('realm.epoch.consistent')} />
           <Stat label={t('realm.stat.fingerprint')} value={realm.fingerprint ? <span style={{ fontFamily: 'var(--stratum-font-mono)', fontSize: 'var(--stratum-text-lg)' }}>{realm.fingerprint}</span> : null}
             hint={t('realm.stat.fingerprintHelp')} unobservedLabel={t('realm.notHeld')} />
-          <Stat label={t('realm.stat.lastRotation')} value={rotation ? t(`realm.cause.${rotation.cause}` as MessageKey) : null}
-            hint={rotation ? t('realm.stat.rotationBy', { by: nodeLabel(rotation.initiator), from: rotation.from_epoch, to: rotation.to_epoch }) : t('realm.stat.noRotation')}
-            unobservedLabel={t('realm.stat.never')} />
+          {/* "Never" is a reading, not an absence: it is the value, not the unobserved mark. */}
+          <Stat label={t('realm.stat.lastRotation')} value={rotation ? t(`realm.cause.${rotation.cause}` as MessageKey) : t('realm.stat.never')}
+            hint={rotation ? t('realm.stat.rotationBy', { by: nodeLabel(rotation.initiator), from: rotation.from_epoch, to: rotation.to_epoch }) : t('realm.stat.noRotation')} />
         </StatGroup>
       )}
 
