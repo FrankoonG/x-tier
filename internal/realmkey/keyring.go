@@ -215,6 +215,24 @@ func (r *KeyRing) Grant(ancestor, grantee realm.RealmID) (Grant, bool) {
 	return grant, ok
 }
 
+// Grants returns every unwrapped forward grant held, ordered by ancestor
+// then grantee. Like the keys, they stay in their redacting carriers.
+func (r *KeyRing) Grants() []Grant {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Grant, 0, len(r.grants))
+	for _, grant := range r.grants {
+		out = append(out, grant)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ancestor != out[j].ancestor {
+			return out[i].ancestor < out[j].ancestor
+		}
+		return out[i].grantee < out[j].grantee
+	})
+	return out
+}
+
 // InstallGrant records an unwrapped forward grant, replacing an older one for
 // the same ancestor and grantee. Older means neither epoch is newer and one
 // is older; a grant with one epoch newer and the other older, or a different
