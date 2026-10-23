@@ -18,6 +18,22 @@
     box-shadow: var(--_shadow);
   }
 
+  /* -- A card that is one link (href) ------------------------------------- */
+  .stratum-card[data-link] {
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    transition: var(--stratum-transition-control);
+  }
+  .stratum-card[data-link]:hover {
+    --_border: var(--stratum-border-strong);
+    --_shadow: var(--stratum-shadow-md);
+  }
+  .stratum-card[data-link]:focus-visible {
+    outline: var(--stratum-focus-ring-width) solid var(--stratum-focus-ring);
+    outline-offset: var(--stratum-focus-ring-offset);
+  }
+
   /* -- Padding scale --------------------------------------------------------
    * Declared on the root so every section inherits one value, and re-declared
    * per section so a table body can drop to zero without the header moving. */

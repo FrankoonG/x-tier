@@ -8,6 +8,7 @@ import {
   useState,
   type HTMLAttributes,
   type ReactNode,
+  type Ref,
 } from 'react';
 import clsx from 'clsx';
 import { ScrollArea } from '../ScrollArea/ScrollArea';
@@ -42,6 +43,12 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
    * table inside a card needs.
    */
   fill?: boolean;
+  /**
+   * Makes the whole card one link: a summary tile whose every part leads to
+   * the same page. The card is then an `<a>`, so it must hold no other
+   * control; give it a title so the link has a name.
+   */
+  href?: string;
 }
 
 /**
@@ -58,7 +65,7 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
  *   outline of a control in the header is never clipped by the scroll box.
  */
 const CardRoot = forwardRef<HTMLDivElement, CardProps>(function Card(
-  { variant = 'elevated', padding = 'md', fill = false, className, children, ...rest },
+  { variant = 'elevated', padding = 'md', fill = false, href, className, children, ...rest },
   ref,
 ) {
   const titleId = useId();
@@ -71,21 +78,38 @@ const CardRoot = forwardRef<HTMLDivElement, CardProps>(function Card(
 
   return (
     <CardContext.Provider value={context}>
-      <div
-        // Placed before the spread so a consumer-supplied label always wins.
-        aria-labelledby={
-          hasTitle && cardRoleAllowsAutomaticLabel(rest.role) ? titleId : undefined
-        }
-        {...rest}
-        ref={ref}
-        data-stratum="card"
-        data-variant={variant}
-        data-padding={padding}
-        data-fill={fill || undefined}
-        className={clsx('stratum-card', className)}
-      >
-        {children}
-      </div>
+      {href !== undefined ? (
+        // A link is named by its content; the title is part of it.
+        <a
+          {...(rest as HTMLAttributes<HTMLAnchorElement>)}
+          ref={ref as unknown as Ref<HTMLAnchorElement>}
+          href={href}
+          data-stratum="card"
+          data-variant={variant}
+          data-padding={padding}
+          data-fill={fill || undefined}
+          data-link=""
+          className={clsx('stratum-card', className)}
+        >
+          {children}
+        </a>
+      ) : (
+        <div
+          // Placed before the spread so a consumer-supplied label always wins.
+          aria-labelledby={
+            hasTitle && cardRoleAllowsAutomaticLabel(rest.role) ? titleId : undefined
+          }
+          {...rest}
+          ref={ref}
+          data-stratum="card"
+          data-variant={variant}
+          data-padding={padding}
+          data-fill={fill || undefined}
+          className={clsx('stratum-card', className)}
+        >
+          {children}
+        </div>
+      )}
     </CardContext.Provider>
   );
 });
