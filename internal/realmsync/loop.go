@@ -93,6 +93,7 @@ func (s *Service) maintainTree(ctx context.Context, tree realm.TreeID) {
 			s.catchupTree(ctx, tree)
 		} else {
 			s.probeForks(ctx, tree)
+			s.syncLinks(ctx, tree)
 		}
 	case realmstate.StatusBehind:
 		s.catchupTree(ctx, tree)

@@ -411,9 +411,11 @@ func (s *Service) syncTree(ctx context.Context, tree realm.TreeID) bool {
 	return false
 }
 
-// pushTree pushes this node's view to up to PushFanout current members.
+// pushTree pushes this node's view to up to PushFanout current members, and
+// along the tree to the parent and the children (syncLinks).
 func (s *Service) pushTree(ctx context.Context, tree realm.TreeID) {
 	s.pushTreeTo(ctx, tree, map[identity.NodeID]bool{})
+	s.syncLinks(ctx, tree)
 }
 
 // pushTreeTo pushes this node's view to current members not in done until

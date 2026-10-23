@@ -175,6 +175,9 @@ type Service struct {
 	pushPending map[realm.TreeID]bool
 	pushTimer   *time.Timer
 
+	// links tracks the pushes down the tree (sync_tree.go).
+	links linkState
+
 	lifeMu  sync.Mutex
 	closed  bool
 	ctx     context.Context
