@@ -129,7 +129,10 @@ type realmState struct {
 	mu          sync.Mutex
 	runtime     *realmRuntime
 	lastAttempt time.Time
-	lastError   error
+	// lastNode is the configured NodeID at the last attempt. A new one
+	// (identity init) is retried at once rather than after realmStartRetry.
+	lastNode  string
+	lastError error
 	// applied is the realm generation the plane last applied, plus one;
 	// zero means none.
 	applied uint64
@@ -159,7 +162,10 @@ func (d *Daemon) RealmServiceError() error {
 }
 
 // ensureRealmRuntime starts the realm service if it is not running, at most
-// once per realmStartRetry, and installs its handler on the data plane.
+// once per realmStartRetry unless the configured identity changed, and
+// installs its handler on the data plane. Identity init commits the new
+// NodeID, so the realm service is up as soon as that revision applies
+// instead of up to realmStartRetry later.
 func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 	d.realm.mu.Lock()
 	defer d.realm.mu.Unlock()
@@ -167,10 +173,10 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 		return
 	}
 	now := time.Now()
-	if !d.realm.lastAttempt.IsZero() && now.Sub(d.realm.lastAttempt) < realmStartRetry {
+	if !d.realm.lastAttempt.IsZero() && now.Sub(d.realm.lastAttempt) < realmStartRetry && cfg.Node.NodeID == d.realm.lastNode {
 		return
 	}
-	d.realm.lastAttempt = now
+	d.realm.lastAttempt, d.realm.lastNode = now, cfg.Node.NodeID
 	runtime, err := startRealmRuntime(d.ctx, d.stateStore, cfg.Node.NodeID)
 	d.realm.lastError = err
 	if err != nil || runtime == nil {

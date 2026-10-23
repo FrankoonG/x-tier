@@ -183,6 +183,27 @@ func TestRealmServiceWaitsForAnIdentity(t *testing.T) {
 	}
 }
 
+// Identity init commits the new NodeID; the realm service starts as soon as
+// that configuration is seen, not up to realmStartRetry later, so a realm
+// command right after identity init does not answer realm.unavailable.
+func TestRealmServiceStartsAtOnceAfterIdentityInit(t *testing.T) {
+	d, _, _ := realmTestDaemon(t, false)
+	if d.Realms() != nil {
+		t.Fatal("realm service without an identity")
+	}
+	ident, err := identity.CreateStore(d.stateStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configstore.DefaultConfig()
+	public := ident.Public()
+	cfg.Node = configstore.NodeConfig{NodeID: string(public.NodeID), PublicKey: public.PublicKey, DisplayName: "n1"}
+	d.ensureRealmRuntime(cfg)
+	if d.Realms() == nil {
+		t.Fatalf("realm service did not start right after identity init: %v", d.RealmServiceError())
+	}
+}
+
 // plainPlane is a healthy plane that cannot take realm inputs.
 type plainPlane struct{ status dataplane.Status }
 
