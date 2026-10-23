@@ -1,4 +1,4 @@
-import { forwardRef, useMemo, type HTMLAttributes, type ReactNode } from 'react';
+import { Fragment, forwardRef, useMemo, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { Tooltip } from '../../components/Tooltip/Tooltip';
@@ -25,6 +25,12 @@ export interface PathHop {
   detail?: string;
   /** Joint between the previous hop and this one. Ignored on the first hop. */
   joint?: PathJoint;
+  /**
+   * A short annotation set after the label in the body face, quieter than the
+   * hop: how the path passes this hop (`mapping :41234`, `nesting`). Part of
+   * the hop, so it is read with it and elided with it.
+   */
+  note?: string;
 }
 
 export interface PathChainProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'children'> {
@@ -121,27 +127,38 @@ export const PathChain = forwardRef<HTMLSpanElement, PathChainProps>(function Pa
 
   const summary = resolved
     .map((h, i) => {
-      const text = `${h.label ?? h.id} (${strings[h.effective]})`;
+      const text = `${h.label ?? h.id}${h.note ? ` ${h.note}` : ''} (${strings[h.effective]})`;
       if (i === 0) return text;
       return h.joint === 'handoff' ? ` ⇒ ${strings.handoff}: ${text}` : ` ${separator} ${text}`;
     })
     .join('');
 
-  const renderHop = (h: (typeof resolved)[number], index: number) => (
-    <span
-      key={`${h.id}-${index}`}
-      className="stratum-path-chain__hop"
-      data-status={h.effective}
-      data-subordinated={h.subordinated || undefined}
-      title={
-        h.subordinated
-          ? `${strings.subordinated(h.label ?? h.id, strings[h.own])}${h.detail ? ` · ${h.detail}` : ''}`
-          : `${h.label ?? h.id} — ${strings[h.effective]}${h.detail ? ` · ${h.detail}` : ''}`
-      }
-    >
-      {h.label ?? h.id}
-    </span>
-  );
+  const renderHop = (h: (typeof resolved)[number], index: number) => {
+    const hop = (
+      <span
+        key={`${h.id}-${index}`}
+        className="stratum-path-chain__hop"
+        data-status={h.effective}
+        data-subordinated={h.subordinated || undefined}
+        title={
+          h.subordinated
+            ? `${strings.subordinated(h.label ?? h.id, strings[h.own])}${h.detail ? ` · ${h.detail}` : ''}`
+            : `${h.label ?? h.id}${h.note ? ` ${h.note}` : ''} — ${strings[h.effective]}${h.detail ? ` · ${h.detail}` : ''}`
+        }
+      >
+        {h.label ?? h.id}
+      </span>
+    );
+    // The note sits beside the hop, outside its status rule: it describes how
+    // the path passes the hop, not the hop's health.
+    if (!h.note) return hop;
+    return (
+      <Fragment key={`${h.id}-${index}`}>
+        {hop}
+        <span className="stratum-path-chain__note">{h.note}</span>
+      </Fragment>
+    );
+  };
 
   const sep = (key: string, joint?: PathJoint) =>
     joint === 'handoff' ? (

@@ -64,6 +64,16 @@
     border-bottom-color: currentColor;
   }
 
+  /* A hop's note: how the path passes it. Body face, secondary colour and no
+   * status underline, so it reads as a caption of the hop, not a second hop. */
+  .stratum-path-chain__note {
+    padding: 0 var(--stratum-space-2);
+    font-family: var(--stratum-font-sans);
+    color: var(--stratum-text-secondary);
+    background: var(--stratum-surface-sunken);
+    border-radius: var(--stratum-radius-sm);
+  }
+
   .stratum-path-chain__sep,
   .stratum-path-chain__ellipsis {
     color: var(--stratum-mesh-hop-sep);
