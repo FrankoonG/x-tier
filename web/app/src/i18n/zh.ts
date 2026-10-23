@@ -3194,4 +3194,5 @@ export const zh: Dictionary = {
   'overview.inRealms': '在线 · 域 {realms} 个 · 树 {trees} 棵',
   'state.waiting_for_realm': '等待加入域',
   'realm.credentials.grantsPending': '上层域还没有签发转发授权；在签发之前不能使用上层节点。',
+  'realm.joinChecked': '守护进程已在上一步检查过这次加入。加入时会再次联系该域的成员；在对方响应之前不会有任何改变。',
 };

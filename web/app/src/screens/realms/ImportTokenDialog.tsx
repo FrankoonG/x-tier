@@ -21,7 +21,7 @@
  * ======================================================================== */
 import { useState } from 'react';
 import {
-  Banner, Button, Dialog, Field, FormActions, InlineMessage, PasswordInput, StateMatrix, Steps, Textarea,
+  Banner, Button, DescriptionList, Dialog, Field, FormActions, InlineMessage, PasswordInput, StateMatrix, Steps, Textarea,
 } from '@stratum/ui';
 import { confirmPassword, normaliseToken, realmMutations, type RealmChange } from '../../api/realms';
 import type { MutationResponse } from '../../api/types';
@@ -86,12 +86,19 @@ export function ImportTokenDialog({ open, onClose, onJoined }: Props) {
     try {
       await confirmPassword(password);
       setPassword('');
+      // The daemon previewed this join in step 1, by contacting a member the
+      // token names. The review shows that answer rather than asking again:
+      // a member answers one preview per joiner every few seconds, so a
+      // second one at once would be refused.
+      const checked = { result: preview };
       mutation.open({
         operation: realmMutations.join(token),
         title: t('realm.joinNamed', { name: preview?.join?.name ?? preview?.name ?? '' }),
         description: t('realm.joinReview'),
         confirmLabel: t('realm.join'),
-        summarise: (payload) => <RealmChangeSummary payload={payload} />,
+        preview: 'none',
+        unpreviewedNotice: t('realm.joinChecked'),
+        summarise: () => <RealmChangeSummary payload={checked} />,
       });
     } catch (error) {
       setPasswordFailure(describeFailure(error));
@@ -101,11 +108,13 @@ export function ImportTokenDialog({ open, onClose, onJoined }: Props) {
   };
 
   const join = preview?.join;
-  const checks = join ? [
-    { key: 'realm', label: t('realm.field.name'), value: <Word>{join.name}</Word> },
+  const facts = join ? [
+    { key: 'realm', label: t('realm.field.name'), value: join.name },
     { key: 'id', label: t('realm.field.id'), value: shortRealmId(join.realm_id) },
     { key: 'members', label: t('realm.col.members'), value: String(join.members) },
-    { key: 'top', label: t('realm.field.topLevel'), value: <Word>{t(join.parent ? 'realm.no' : 'realm.yes')}</Word> },
+    { key: 'top', label: t('realm.field.topLevel'), value: t(join.parent ? 'realm.no' : 'realm.yes') },
+  ] : [];
+  const checks = join ? [
     { key: 'tree', label: t('realm.check.tree'), value: <Word>{t('realm.check.passed')}</Word>, status: 'ok' as const },
     { key: 'limit', label: t('realm.check.limit'), value: <Word>{t('realm.check.passed')}</Word>, status: 'ok' as const },
     { key: 'current', label: t('realm.check.current'), value: <Word>{t('realm.check.passed')}</Word>, status: 'ok' as const },
@@ -136,6 +145,7 @@ export function ImportTokenDialog({ open, onClose, onJoined }: Props) {
             </Field>
             {failure && <FailureNotice failure={failure} />}
             {join && <>
+              <DescriptionList layout="inline" labelWidth="10rem" items={facts} />
               <StateMatrix layout="stack" size="sm" label={t('realm.preview')} dimensions={checks} />
               <InlineMessage variant="warning">{t('realm.effect.tokenGrantsMembership')}</InlineMessage>
             </>}

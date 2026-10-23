@@ -3194,6 +3194,7 @@ export const en = {
   'overview.inRealms': 'online · realms: {realms} · trees: {trees}',
   'state.waiting_for_realm': 'waiting for a realm',
   'realm.credentials.grantsPending': 'The parent realm has not issued a forward grant yet; nodes above cannot be used until it does.',
+  'realm.joinChecked': 'The daemon checked this join in the previous step. Joining contacts a member of the realm again; nothing changes until it answers.',
 } as const;
 
 export type MessageKey = keyof typeof en;

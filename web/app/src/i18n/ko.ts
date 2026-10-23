@@ -3194,4 +3194,5 @@ export const ko: Dictionary = {
   'overview.inRealms': '온라인 · 영역 {realms}개 · 트리 {trees}개',
   'state.waiting_for_realm': '영역 대기 중',
   'realm.credentials.grantsPending': '상위 영역이 아직 전달 권한을 발급하지 않았습니다. 발급될 때까지 위의 노드를 쓸 수 없습니다.',
+  'realm.joinChecked': '데몬이 이전 단계에서 이 가입을 확인했습니다. 가입할 때 영역의 구성원에 다시 연결하며, 응답이 오기 전에는 아무것도 바뀌지 않습니다.',
 };
