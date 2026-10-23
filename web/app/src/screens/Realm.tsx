@@ -172,6 +172,10 @@ export function Realm() {
     switch (banner.kind) {
       case 'kicked': return { title: t('realm.banner.kickedTitle', { by, name: realm.name }),
         body: rotation ? t('realm.banner.kickedBody', { from: rotation.from_epoch, to: rotation.to_epoch }) : t('realm.banner.kickedBodyPlain') };
+      case 'split': return { title: t('realm.banner.splitTitle'), body: [t('realm.banner.splitBody'),
+        ...(realm.split?.chains ?? []).map((chain) => t(chain.adopted ? 'realm.banner.splitOurs' : 'realm.banner.splitTheirs', {
+          by: nodeLabel(chain.initiator), from: chain.from_epoch, to: chain.to_epoch,
+          removed: chain.removed.map(nodeLabel).join(t('bulk.separator')) || t('realm.banner.splitNobody') }))].join(' ') };
       case 'left': return { title: t('realm.banner.leftTitle'), body: t('realm.banner.leftBody') };
       case 'behind': return { title: t('realm.banner.behindTitle'), body: t('realm.banner.behindBody') };
       case 'leaving': return { title: t('realm.banner.leavingTitle'), body: t('realm.banner.leavingBody') };

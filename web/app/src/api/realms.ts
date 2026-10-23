@@ -82,6 +82,17 @@ export interface RealmEvent {
   code?: string;
 }
 
+/** One side of a split realm (11 §10.5): who rotated, whom it removed. */
+export interface SplitChain {
+  initiator: string;
+  removed: string[];
+  from_epoch: number;
+  to_epoch: number;
+  digest: string;
+  /** The chain this node is on. */
+  adopted: boolean;
+}
+
 export interface RealmSummary extends TierFields {
   realm_id: string;
   tree: string;
@@ -102,6 +113,8 @@ export interface RealmSummary extends TierFields {
   removed_by?: string[];
   last_rotation?: RotationSummary;
   latest_event?: RealmEvent;
+  /** Both sides rotated during a partition; nothing merges by itself (11 §10.5). */
+  split?: { detected_at: string; chains: SplitChain[] };
 }
 
 export interface RealmList {

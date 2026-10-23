@@ -3325,6 +3325,11 @@ export const en = {
   'map.words.nodes.one': '{count} node',
   'map.words.nodes.other': '{count} nodes',
   'map.words.summary': '{realms} · {nodes}',
+  'realm.banner.splitTitle': 'This realm split during a network partition',
+  'realm.banner.splitBody': 'Both sides rotated the key while they could not reach each other; nothing merges by itself.',
+  'realm.banner.splitOurs': 'This node\'s side: {by} rotated {from} → {to} and removed {removed}.',
+  'realm.banner.splitTheirs': 'The other side: {by} rotated {from} → {to} and removed {removed}.',
+  'realm.banner.splitNobody': 'nobody',
 } as const;
 
 export type MessageKey = keyof typeof en;

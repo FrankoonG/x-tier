@@ -3325,4 +3325,9 @@ export const ko: Dictionary = {
   'map.words.nodes.one': '노드 {count}개',
   'map.words.nodes.other': '노드 {count}개',
   'map.words.summary': '{realms} · {nodes}',
+  'realm.banner.splitTitle': '이 영역은 네트워크 분할 중에 갈라졌습니다',
+  'realm.banner.splitBody': '양쪽이 서로 닿지 못하는 동안 각자 키를 교체했습니다. 자동으로 합쳐지지 않습니다.',
+  'realm.banner.splitOurs': '이 노드 쪽: {by}이(가) {from} → {to}로 교체하고 {removed}을(를) 제거했습니다.',
+  'realm.banner.splitTheirs': '다른 쪽: {by}이(가) {from} → {to}로 교체하고 {removed}을(를) 제거했습니다.',
+  'realm.banner.splitNobody': '아무도',
 };

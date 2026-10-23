@@ -79,7 +79,7 @@ export function treeEntries(realms: readonly RealmSummary[]): TreeEntry[] {
   return out.sort((a, b) => a.name.localeCompare(b.name) || a.tree.localeCompare(b.tree));
 }
 
-export type RealmBannerKind = 'kicked' | 'left' | 'behind' | 'leaving' | 'last_layer' | 'no_directory';
+export type RealmBannerKind = 'kicked' | 'split' | 'left' | 'behind' | 'leaving' | 'last_layer' | 'no_directory';
 
 export interface RealmBanner {
   kind: RealmBannerKind;
@@ -92,6 +92,7 @@ export interface RealmBanner {
  */
 export function realmBanner(realm: RealmSummary, directoryAvailable: boolean): RealmBanner | null {
   if (realm.held && realm.status === 'kicked') return { kind: 'kicked', variant: 'danger' };
+  if (realm.held && (realm.split?.chains.length ?? 0) > 1) return { kind: 'split', variant: 'danger' };
   if (realm.held && realm.status === 'left') return { kind: 'left', variant: 'info' };
   if (realm.held && realm.status === 'behind') return { kind: 'behind', variant: 'warning' };
   if (realm.leaving) return { kind: 'leaving', variant: 'info' };

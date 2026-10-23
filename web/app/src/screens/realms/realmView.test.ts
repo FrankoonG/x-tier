@@ -79,3 +79,10 @@ test('the managed-node switch offers members and full-control nodes once each, n
   assert.deepEqual(manageableNodes(list).map((item) => [item.node_id, item.realm_name]), [['b', 'Home'], ['c1', 'Clinic']]);
   assert.deepEqual(manageableNodes(null), []);
 });
+
+test('a split realm shows its banner first after a removal', () => {
+  const chain = { initiator: 'a', removed: [], from_epoch: 7, to_epoch: 8, digest: 'x', adopted: true };
+  const split = realm({ split: { detected_at: '2026-10-23T00:00:00Z', chains: [chain, { ...chain, adopted: false }] }, status: 'behind' });
+  assert.equal(realmBanner(split, true)?.kind, 'split');
+  assert.equal(realmBanner({ ...split, status: 'kicked' }, true)?.kind, 'kicked');
+});

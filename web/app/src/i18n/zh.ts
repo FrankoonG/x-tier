@@ -3325,4 +3325,9 @@ export const zh: Dictionary = {
   'map.words.nodes.one': '{count} 个节点',
   'map.words.nodes.other': '{count} 个节点',
   'map.words.summary': '{realms} · {nodes}',
+  'realm.banner.splitTitle': '这个域在网络分区期间分裂了',
+  'realm.banner.splitBody': '两边在互相连不上时各自轮换了密钥；不会自动合并。',
+  'realm.banner.splitOurs': '本节点这一边：{by} 轮换 {from} → {to}，移除了 {removed}。',
+  'realm.banner.splitTheirs': '另一边：{by} 轮换 {from} → {to}，移除了 {removed}。',
+  'realm.banner.splitNobody': '没有人',
 };
