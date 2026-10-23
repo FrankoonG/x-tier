@@ -35,6 +35,30 @@ type NodeRealms struct {
 	// one per tree. A realm this node left, was kicked from or is still
 	// leaving must not be listed; its keys are forgotten anyway.
 	Realms []realm.RealmID
+	// Trees holds the snapshot of each listed realm's tree, keyed by
+	// TreeSnapshot.Tree == realm.TreeOf(realm), as the directory views
+	// carry them (realmdir.View.Tree). realm.Evaluate over it decides which
+	// descendants a realm recognises, and so which grant accounts it serves
+	// (12 §9.1). A realm whose tree has no snapshot, or more than one, or an
+	// invalid one, serves no grant account: it fails closed to its realm
+	// accounts.
+	Trees []realm.TreeSnapshot
+}
+
+// WithTreesFrom returns r with Trees taken from the directory views of
+// routes when r carries none. Both inputs come from the realm service at
+// the same realm generation, so the trees the routes plan over are the
+// trees the inbounds grant on. r itself is never modified.
+func (r *NodeRealms) WithTreesFrom(routes *RouteRealms) *NodeRealms {
+	if r == nil || r.Trees != nil || routes == nil || len(routes.Trees) == 0 {
+		return r
+	}
+	next := *r
+	next.Trees = make([]realm.TreeSnapshot, 0, len(routes.Trees))
+	for _, view := range routes.Trees {
+		next.Trees = append(next.Trees, view.Tree)
+	}
+	return &next
 }
 
 // NodeInbound describes the node side of one enabled node or both inbound,
@@ -82,16 +106,23 @@ func nodeProtocol(protocol string) (realmkey.Protocol, bool) {
 	return "", false
 }
 
-// deriveNodeAccounts derives every node account of one inbound (12 §9.1): per
-// tree, the realm account of this node's realm at its current epoch, and the
-// realm accounts of the superseded epochs still in the catch-up window,
-// re-classed stale (11 §10.6). A stale account keeps the handle it had while
-// current; only its principal changes, so there is no grace period: the
-// moment a rotation is compiled the old handle can reach catchup only.
+// deriveNodeAccounts derives every node account of one inbound (12 §9.1). Per
+// tree, for this node's realm X:
 //
-// Grant accounts for recognised descendants (one per descendant, from
-// realmkey.Root.ForwardGrant) join here in M3 (14 WP3.2); a single-level
-// realm has none.
+//   - the realm account of X at its current epoch, and the realm accounts of
+//     the superseded epochs still in the catch-up window, re-classed stale
+//     (11 §10.6);
+//   - for every descendant Z that X recognises (realm.Evaluate(X, Z) is
+//     full_control and Z is not X) and whose key this node holds, the grant
+//     account cred_grant over G(X→Z) at both current epochs, and the grant
+//     accounts of earlier epoch pairs still in the window, re-classed stale
+//     (12 §9.1, §12.1; see grantEpochPairs).
+//
+// A stale account keeps the handle it had while current; only its principal
+// changes, so there is no grace period: the moment a rotation is compiled
+// the old handle can reach catchup only. A descendant behind a last layer is
+// not recognised and gets no account at all, so Xray itself refuses it
+// (owner decision 5, 11 §12). Siblings and ancestors get none either.
 func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.Protocol, now time.Time) ([]nodeAccount, error) {
 	if realms == nil || len(realms.Realms) == 0 {
 		return nil, nil
@@ -104,12 +135,33 @@ func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.
 	ids = slices.Compact(ids)
 	target := realmkey.InboundTarget{Node: realms.Node, InboundID: inboundID, Protocol: protocol}
 	var accounts []nodeAccount
+	add := func(credential realmkey.InboundCredential, stale bool, fingerprint string) error {
+		principal := credential.Principal()
+		handle, err := principal.Handle()
+		if err != nil {
+			return err
+		}
+		if stale {
+			principal.Class, principal.Tier = realm.ClassStale, ""
+		}
+		if err := principal.Validate(); err != nil {
+			return err
+		}
+		if !xrayrt.NodeAccountHandle(handle) {
+			return fmt.Errorf("%w: handle form", ErrNodeRealms)
+		}
+		accounts = append(accounts, nodeAccount{handle: handle, principal: principal, credential: credential, fingerprint: fingerprint})
+		return nil
+	}
 	for _, id := range ids {
 		if !id.Valid() {
 			return nil, fmt.Errorf("%w: realm ID", ErrNodeRealms)
 		}
-		for index, held := range realms.Keys.Epochs(id) {
-			if index > 0 && !withinCatchupWindow(index-1, held.SupersededAt, now) {
+		epochs := realms.Keys.Epochs(id)
+		roots := make([]realmkey.Root, len(epochs))
+		prints := make([]string, len(epochs))
+		for index, held := range epochs {
+			if !retainedEpoch(epochs, index, now) {
 				continue
 			}
 			root, err := realmkey.DeriveRoot(held.Key, id, held.Epoch)
@@ -120,28 +172,145 @@ func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.
 			if err != nil {
 				return nil, fmt.Errorf("%w: realm key fingerprint", ErrNodeRealms)
 			}
+			roots[index], prints[index] = root, fingerprint.String()
 			credential, err := realmkey.DeriveInboundCredential(root, target)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrNodeRealms, err)
 			}
-			principal := credential.Principal()
-			handle, err := principal.Handle()
-			if err != nil {
+			if err := add(credential, index > 0, prints[index]); err != nil {
 				return nil, err
 			}
-			if index > 0 {
-				principal.Class, principal.Tier = realm.ClassStale, ""
+		}
+		for _, grantee := range recognisedDescendants(realms, id, ids) {
+			granteeEpochs := realms.Keys.Epochs(grantee)
+			for _, pair := range grantEpochPairs(epochs, granteeEpochs, now) {
+				grant, err := roots[pair.own].ForwardGrant(grantee, granteeEpochs[pair.grantee].Epoch)
+				if err != nil {
+					return nil, fmt.Errorf("%w: forward grant", ErrNodeRealms)
+				}
+				credential, err := realmkey.DeriveInboundCredential(grant, target)
+				if err != nil {
+					return nil, fmt.Errorf("%w: %w", ErrNodeRealms, err)
+				}
+				// A grant is a function of the granting realm's key, so its
+				// accounts end with that key (11 §10.5 rule 6).
+				if err := add(credential, pair.own > 0 || pair.grantee > 0, prints[pair.own]); err != nil {
+					return nil, err
+				}
 			}
-			if err := principal.Validate(); err != nil {
-				return nil, err
-			}
-			if !xrayrt.NodeAccountHandle(handle) {
-				return nil, fmt.Errorf("%w: handle form", ErrNodeRealms)
-			}
-			accounts = append(accounts, nodeAccount{handle: handle, principal: principal, credential: credential, fingerprint: fingerprint.String()})
 		}
 	}
 	return accounts, nil
+}
+
+// recognisedDescendants returns, sorted, the realms of own's tree snapshot
+// that own recognises (realm.Evaluate is full_control, not same-realm),
+// other than this node's own realms. It is the single tier rule (10 §4.2);
+// nothing here re-implements it. A missing, duplicated or invalid snapshot
+// yields none.
+func recognisedDescendants(realms *NodeRealms, own realm.RealmID, mine []realm.RealmID) []realm.RealmID {
+	var snapshot *realm.TreeSnapshot
+	for index := range realms.Trees {
+		if realms.Trees[index].Tree != realm.TreeOf(own) {
+			continue
+		}
+		if snapshot != nil {
+			return nil
+		}
+		snapshot = &realms.Trees[index]
+	}
+	if snapshot == nil {
+		return nil
+	}
+	evaluator, err := realm.NewEvaluator(*snapshot)
+	if err != nil {
+		return nil
+	}
+	var out []realm.RealmID
+	for _, entry := range snapshot.Realms {
+		// A node is in one realm per tree (10 §3.3); a snapshot that lists
+		// another realm of this node as a descendant is not believed.
+		if slices.Contains(mine, entry.ID) {
+			continue
+		}
+		decision := evaluator.Evaluate(own, entry.ID)
+		if decision.Tier == realm.TierFullControl && !decision.SameRealm {
+			out = append(out, entry.ID)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// epochPair indexes one granting-realm epoch and one grantee epoch into
+// their KeyRing.Epochs lists (0 = current).
+type epochPair struct{ own, grantee int }
+
+// grantEpochPairs lists the epoch pairs whose grant account this node
+// serves: the current pair, and every earlier pair that was current here at
+// some moment (the two epochs' tenures in this keyring overlap) and whose
+// superseded epochs are both still in the catch-up window. Those are exactly
+// the grant accounts this node compiled before, each demoted to stale when
+// either realm rotated (12 §12.1): a lagging grantee member holds the grant
+// of one such pair and reaches the grantee's chain through it (12 §9.1,
+// 11 §10.6). The overlap of two tenures is a staircase, so there are at
+// most len(own)+len(grantee)-1 pairs. Nothing is served when this node
+// holds no key of the grantee.
+//
+// A tenure runs from the moment the previous epoch was superseded to the
+// moment its own epoch was; the oldest epoch held has no known start and the
+// current one no end.
+func grantEpochPairs(own, grantee []realmkey.EpochKey, now time.Time) []epochPair {
+	var pairs []epochPair
+	for i := range own {
+		if !retainedEpoch(own, i, now) {
+			continue
+		}
+		for j := range grantee {
+			if !retainedEpoch(grantee, j, now) {
+				continue
+			}
+			if tenuresOverlap(own, i, grantee, j) {
+				pairs = append(pairs, epochPair{own: i, grantee: j})
+			}
+		}
+	}
+	return pairs
+}
+
+// tenuresOverlap reports whether epoch a[i] and epoch b[j] were current
+// together. Equal instants do not overlap: two realms that rotated at the
+// same moment never had the old epoch of one beside the new epoch of the
+// other.
+func tenuresOverlap(a []realmkey.EpochKey, i int, b []realmkey.EpochKey, j int) bool {
+	startA, endA := tenure(a, i)
+	startB, endB := tenure(b, j)
+	return before(startA, endB) && before(startB, endA)
+}
+
+// tenure returns the start and end of epochs[index]; a zero time is
+// unbounded (no start known, or still current).
+func tenure(epochs []realmkey.EpochKey, index int) (start, end time.Time) {
+	if index > 0 {
+		end = epochs[index].SupersededAt
+	}
+	if index+1 < len(epochs) {
+		start = epochs[index+1].SupersededAt
+	}
+	return start, end
+}
+
+// before reports start < end where a zero start is minus infinity and a zero
+// end plus infinity.
+func before(start, end time.Time) bool {
+	return start.IsZero() || end.IsZero() || start.Before(end)
+}
+
+// retainedEpoch reports whether the key at index of a KeyRing.Epochs list
+// still yields accounts: the current one always, a superseded one while it
+// is in the catch-up window.
+func retainedEpoch(epochs []realmkey.EpochKey, index int, now time.Time) bool {
+	return index == 0 || withinCatchupWindow(index-1, epochs[index].SupersededAt, now)
 }
 
 // withinCatchupWindow mirrors realmkey.KeyRing.Prune for the superseded epoch
