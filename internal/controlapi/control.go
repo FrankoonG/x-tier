@@ -131,7 +131,19 @@ type XrayStatus struct {
 	EgressAuthorizationDigest   string                 `json:"egress_authorization_digest"`
 	EgressAuthorizationSources  int                    `json:"egress_authorization_sources"`
 	EgressAuthorizationDenials  uint64                 `json:"egress_authorization_denials"`
-	Inbounds                    []XrayInboundStatus    `json:"inbounds"`
+	// NodeRefusals are the requests the node-inbound bridge refused, by
+	// inbound and fixed reason (12 §10.3, 15 §10): what a refusal proof
+	// names as the refuser's reason. They name no account, source or target.
+	NodeRefusals []NodeRefusal       `json:"node_refusals"`
+	Inbounds     []XrayInboundStatus `json:"inbounds"`
+}
+
+// NodeRefusal counts the requests refused on one inbound for one reason
+// (unknown_principal, service_refused, target_refused, ...).
+type NodeRefusal struct {
+	Inbound string `json:"inbound"`
+	Reason  string `json:"reason"`
+	Count   uint64 `json:"count"`
 }
 
 type StartupRollbackStatus struct {

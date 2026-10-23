@@ -812,7 +812,7 @@ func waitForReconciler(done <-chan struct{}, shutdownLimit time.Duration) error 
 func (d *Daemon) xrayStatus() controlapi.XrayStatus {
 	if d.plane == nil {
 		return controlapi.XrayStatus{
-			State: controlapi.RuntimeStateUnavailable, Draining: []controlapi.XrayGenerationStatus{}, Inbounds: []controlapi.XrayInboundStatus{},
+			State: controlapi.RuntimeStateUnavailable, Draining: []controlapi.XrayGenerationStatus{}, Inbounds: []controlapi.XrayInboundStatus{}, NodeRefusals: []controlapi.NodeRefusal{},
 		}
 	}
 	return xrayStatusFrom(d.plane.Status())
@@ -844,6 +844,10 @@ func xrayStatusFrom(planeStatus dataplane.Status) controlapi.XrayStatus {
 		EgressAuthorizationDigest:   hex.EncodeToString(planeStatus.EgressAuthorizationDigest[:]),
 		EgressAuthorizationSources:  planeStatus.EgressAuthorizationSources,
 		EgressAuthorizationDenials:  planeStatus.EgressAuthorizationDenials,
+		NodeRefusals:                make([]controlapi.NodeRefusal, 0, len(planeStatus.NodeRefusals)),
+	}
+	for _, refusal := range planeStatus.NodeRefusals {
+		result.NodeRefusals = append(result.NodeRefusals, controlapi.NodeRefusal{Inbound: refusal.InboundTag, Reason: refusal.Reason, Count: refusal.Count})
 	}
 	for _, inbound := range planeStatus.Listeners {
 		result.Inbounds = append(result.Inbounds, controlapi.XrayInboundStatus{

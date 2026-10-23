@@ -118,14 +118,16 @@ type Status struct {
 	EgressAuthorizationDigest   [32]byte
 	EgressAuthorizationSources  int
 	EgressAuthorizationDenials  uint64
-	LastError                   string
-	LastErrorCode               string
-	ObservedAt                  time.Time
-	ObservationFresh            bool
-	FailStopped                 bool
-	Rendr                       rendradapter.RuntimeStatus
-	Xray                        xrayrt.Status
-	Listeners                   []ListenerStatus
+	// NodeRefusals are the bridge's refusal counters (NodeRejections).
+	NodeRefusals     []xraybridge.Rejection
+	LastError        string
+	LastErrorCode    string
+	ObservedAt       time.Time
+	ObservationFresh bool
+	FailStopped      bool
+	Rendr            rendradapter.RuntimeStatus
+	Xray             xrayrt.Status
+	Listeners        []ListenerStatus
 }
 
 type ListenerStatus struct {
@@ -860,9 +862,11 @@ func (p *Plane) Status() Status {
 		p.observeRuntime()
 		p.reconcileMu.Unlock()
 	}
+	refusals := p.NodeRejections()
 	p.stateMu.RLock()
 	status := p.status
 	status.EgressAuthorizationDenials = p.egressDenials.Load()
+	status.NodeRefusals = refusals
 	status.ObservationFresh = fresh
 	status.Listeners = append([]ListenerStatus(nil), p.status.Listeners...)
 	p.stateMu.RUnlock()
