@@ -109,10 +109,16 @@ func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(r.Header.Values(controlapi.TargetNodeHeader)) != 0 {
-		writeDomainResult(w, remoteTargetRefusal(route))
+		s.forwardRemote(w, r, route)
 		return
 	}
+	s.dispatchDomain(w, r)
+}
 
+// dispatchDomain runs a domain request on this node. Local requests reach
+// it through handleDomain, remote full-control requests through
+// ServeRemoteControl.
+func (s *Server) dispatchDomain(w http.ResponseWriter, r *http.Request) {
 	if action, ok := registeredDomainActions[domainRouteKey(r.Method, r.URL.Path)]; ok {
 		action(s, w, r)
 		return
@@ -127,17 +133,6 @@ func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.handleDomainMutation(w, r)
 	}
-}
-
-// remoteTargetRefusal answers a request addressed to another node. A route
-// that remote full control may not call is refused outright (11 §14.2); the
-// others wait for remote full control itself (14 WP2.10), which forwards them
-// instead of running them here.
-func remoteTargetRefusal(route controlapi.DomainRoute) domainResult {
-	if !route.RemoteCallable() {
-		return domainErrorResult(domainFailure{code: "domain.remote_forbidden", err: errors.New("this route cannot be called on another node")}, http.StatusForbidden)
-	}
-	return domainErrorResult(domainFailure{code: "domain.remote_unavailable", err: errors.New("remote full control is not available")}, http.StatusNotImplemented)
 }
 
 func domainAllowedMethods(path string) string {
@@ -415,7 +410,9 @@ func (s *Server) executeCachedDomainMutation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	fingerprint := sha256.Sum256(append([]byte(r.Method+"\x00"+r.URL.Path+"\x00"), raw...))
-	entry, leader, status := s.claimDomainRequest(meta.RequestID, fingerprint)
+	// A remote caller's request IDs live apart from local ones (11 §14.1).
+	cacheKey := domainRequestKey(r, meta.RequestID)
+	entry, leader, status := s.claimDomainRequest(cacheKey, fingerprint)
 	if status != 0 {
 		code := "domain.request_id_conflict"
 		if status == http.StatusServiceUnavailable {
@@ -434,7 +431,7 @@ func (s *Server) executeCachedDomainMutation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	result := executeDomainSafely(execute, true)
-	s.completeDomainRequest(meta.RequestID, entry, result)
+	s.completeDomainRequest(cacheKey, entry, result)
 	writeDomainResult(w, result)
 }
 

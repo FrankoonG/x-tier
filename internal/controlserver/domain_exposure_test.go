@@ -22,24 +22,27 @@ func TestDomainResponsesAreNeverStored(t *testing.T) {
 	}
 }
 
-// A request for another node is refused here: a local-only route always, the
-// rest until remote full control forwards them (14 WP2.10).
+// A request for another node never runs here: a local-only route is
+// refused, a malformed target is refused, and without a realm service there
+// is no channel to forward it on (14 WP2.10).
 func TestDomainRefusesRequestsForAnotherNode(t *testing.T) {
 	server, _ := startTrafficTestServer(t, trafficTestConfig(t))
+	other := testNodeID(t, 90)
 	for _, tc := range []struct {
-		method, path string
-		status       int
-		code         string
+		method, path, target string
+		status               int
+		code                 string
 	}{
-		{http.MethodGet, controlapi.DomainIdentityPath, http.StatusForbidden, "domain.remote_forbidden"},
-		{http.MethodPost, controlapi.DomainConfigRestorePath, http.StatusForbidden, "domain.remote_forbidden"},
-		{http.MethodGet, controlapi.DomainLocalPath, http.StatusNotImplemented, "domain.remote_unavailable"},
-		{http.MethodPatch, controlapi.DomainSettingsPath, http.StatusNotImplemented, "domain.remote_unavailable"},
+		{http.MethodGet, controlapi.DomainIdentityPath, string(other), http.StatusForbidden, "domain.remote_forbidden"},
+		{http.MethodPost, controlapi.DomainConfigRestorePath, string(other), http.StatusForbidden, "domain.remote_forbidden"},
+		{http.MethodGet, controlapi.DomainLocalPath, "node-elsewhere", http.StatusBadRequest, "domain.remote_target_invalid"},
+		{http.MethodGet, controlapi.DomainLocalPath, string(other), http.StatusServiceUnavailable, "domain.remote_unavailable"},
+		{http.MethodPatch, controlapi.DomainSettingsPath, string(other), http.StatusServiceUnavailable, "domain.remote_unavailable"},
 	} {
 		before := server.domainExecutions.Load()
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(tc.method, tc.path, nil)
-		request.Header.Set(controlapi.TargetNodeHeader, "node-elsewhere")
+		request.Header.Set(controlapi.TargetNodeHeader, tc.target)
 		server.handleDomain(recorder, request)
 		expectDomainError(t, tc.method+" "+tc.path, recorder.Code, recorder.Body.Bytes(), tc.status, tc.code)
 		if server.domainExecutions.Load() != before {
