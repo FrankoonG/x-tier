@@ -2,6 +2,7 @@ package route
 
 import (
 	"net"
+	"net/netip"
 	"strconv"
 
 	"github.com/FrankoonG/x-tier/internal/realm"
@@ -105,7 +106,8 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 			}
 		} else if len(path.Hops) >= 2 && path.Hops[1].Shape != ShapeMapped {
 			next := path.Hops[1]
-			if listen, ok := r.Mapping(path.Tree, path.Hops[0].Node, MappingTarget{Node: next.Node, Inbound: next.InboundID, Address: next.Address}); ok && validListen(listen) {
+			relay, _ := t.Node(path.Hops[0].Node)
+			if listen, ok := r.Mapping(path.Tree, path.Hops[0].Node, MappingTarget{Node: next.Node, Inbound: next.InboundID, Address: next.Address}); ok && RelayListens(membershipIn(relay, path.Tree), listen) {
 				path.Hops[0] = relayHop(path.Hops[0], listen)
 				path.Hops[1].Shape = ShapeMapped
 			}
@@ -150,7 +152,7 @@ func realiseAutomatic(t Topology, tree realm.TreeID, base HopPlan, choice Realis
 	}
 	last := terminal.hop(base.Online)
 	if choice.Shape == ShapeMapped {
-		if !validListen(choice.Listen) {
+		if !RelayListens(m, choice.Listen) {
 			return nil, false
 		}
 		last.Shape = ShapeMapped
@@ -186,12 +188,28 @@ func candidateFor(t Topology, tree realm.TreeID, node NodeID, inbound, address s
 	return Candidate{}, false
 }
 
-// validListen accepts the host:port a relay answers a mapping with.
-func validListen(listen string) bool {
+// RelayListens reports whether listen, the address a transit node answered
+// a mapping with, is one this node may dial: a port on an IP address the
+// node itself published for one of its inbounds in the tree, as a transit
+// node only maps on those (13 §5.8). A node that answers anything else
+// does not get this node to dial another host for it.
+func RelayListens(m Membership, listen string) bool {
 	host, port, err := net.SplitHostPort(listen)
-	if err != nil || host == "" {
+	if err != nil {
 		return false
 	}
-	value, err := strconv.ParseUint(port, 10, 16)
-	return err == nil && value != 0
+	ip, err := netip.ParseAddr(host)
+	if value, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil || value == 0 {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, inbound := range m.Inbounds {
+		for _, address := range inbound.Addresses {
+			published, err := netip.ParseAddrPort(address)
+			if err == nil && published.Addr().Unmap() == ip {
+				return true
+			}
+		}
+	}
+	return false
 }

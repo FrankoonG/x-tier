@@ -91,8 +91,8 @@ func TestRealiseAutomaticShapes(t *testing.T) {
 			[]HopPlan{{Node: "D2", InboundID: "node-main", Address: "10.0.0.20:443", Shape: ShapeDirect}},
 		},
 		"mapped through C2": {
-			Realisation{Shape: ShapeMapped, Relay: "C2", Listen: "198.51.100.4:41234", Inbound: "node-main", Address: "10.0.0.20:443"},
-			[]HopPlan{{Node: "C2", Address: "198.51.100.4:41234", Shape: ShapeRelay}, {Node: "D2", InboundID: "node-main", Address: "10.0.0.20:443", Shape: ShapeMapped}},
+			Realisation{Shape: ShapeMapped, Relay: "C2", Listen: "203.0.113.10:41234", Inbound: "node-main", Address: "10.0.0.20:443"},
+			[]HopPlan{{Node: "C2", Address: "203.0.113.10:41234", Shape: ShapeRelay}, {Node: "D2", InboundID: "node-main", Address: "10.0.0.20:443", Shape: ShapeMapped}},
 		},
 		"nested through C2": {
 			Realisation{Shape: ShapeNested, Relay: "C2", RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-quic", Address: "203.0.113.10:8443"},
@@ -139,7 +139,8 @@ func TestRealiseRefusesAStaleChoice(t *testing.T) {
 		"visible-only relay":    {Shape: ShapeNested, Relay: "S1", RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-main", Address: "203.0.113.10:443"},
 		"relay is the terminal": {Shape: ShapeMapped, Relay: "D2", Listen: "198.51.100.4:1", Inbound: "node-main", Address: "203.0.113.10:443"},
 		"relay is this node":    {Shape: ShapeMapped, Relay: "C1", Listen: "198.51.100.4:1", Inbound: "node-main", Address: "203.0.113.10:443"},
-		"bad listen":            {Shape: ShapeMapped, Relay: "P1", Listen: "198.51.100.4:0", Inbound: "node-main", Address: "203.0.113.10:443"},
+		"bad listen":            {Shape: ShapeMapped, Relay: "P1", Listen: "203.0.113.10:0", Inbound: "node-main", Address: "203.0.113.10:443"},
+		"listen elsewhere":      {Shape: ShapeMapped, Relay: "P1", Listen: "127.0.0.1:22", Inbound: "node-main", Address: "203.0.113.10:443"},
 		"unknown shape":         {Shape: "teleport", Inbound: "node-main", Address: "203.0.113.10:443"},
 		"relay inbound refused": {Shape: ShapeNested, Relay: "P1", RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-main", Address: "203.0.113.10:443"},
 	} {
@@ -171,17 +172,27 @@ func TestRealiseNoPathFailsTheRoute(t *testing.T) {
 func TestRealiseMapsOnlyTheFirstHandWrittenHop(t *testing.T) {
 	_, topo := exampleTransit()
 	plan := planFor(t, topo, single("D2", path("hand", "C2", "P1", "D2")))
-	r := &fakeRealiser{mappings: map[NodeID]string{"C2": "198.51.100.4:41234", "P1": "198.51.100.5:1"}}
+	r := &fakeRealiser{mappings: map[NodeID]string{"C2": "203.0.113.10:41234", "P1": "203.0.113.10:1"}}
 	if _, err := Realise(topo, &plan, r, nil); err != nil {
 		t.Fatal(err)
 	}
 	hops := plan.Paths[0].Hops
-	if len(hops) != 3 || hops[0].Node != "C2" || hops[0].Shape != ShapeRelay || hops[0].Address != "198.51.100.4:41234" || hops[0].InboundID != "" ||
+	if len(hops) != 3 || hops[0].Node != "C2" || hops[0].Shape != ShapeRelay || hops[0].Address != "203.0.113.10:41234" || hops[0].InboundID != "" ||
 		hops[1].Node != "P1" || hops[1].Shape != ShapeMapped || hops[2].Node != "D2" || hops[2].Shape != "" {
 		t.Fatalf("hops=%+v", hops)
 	}
 	if len(r.asked) != 1 || r.asked[0].Node != "P1" || r.asked[0].Inbound != "node-main" || r.asked[0].Address != "203.0.113.10:443" {
 		t.Fatalf("asked %+v", r.asked)
+	}
+
+	// A relay that answers with an address it did not publish is not used.
+	plan = planFor(t, topo, single("D2", path("hand", "C2", "D2")))
+	r = &fakeRealiser{mappings: map[NodeID]string{"C2": "10.250.0.1:22"}}
+	if _, err := Realise(topo, &plan, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Paths[0].Hops[0].Shape != ShapeDirect || plan.Paths[0].Hops[1].Shape == ShapeMapped {
+		t.Fatalf("a foreign listen address was used: %+v", plan.Paths[0].Hops)
 	}
 
 	// No mapping: the sequence and hops stay exactly as planned.
@@ -207,7 +218,7 @@ func TestRealiseLeavesHandOffPathsAlone(t *testing.T) {
 	x := newExampleTree()
 	topo := x.topologyFrom("D1", x.realms["D"])
 	plan := planFor(t, topo, single("P2", path("via-c1", "D2", "C1", "P1", "P2")))
-	r := &fakeRealiser{mappings: map[NodeID]string{"D2": "198.51.100.4:41234"}}
+	r := &fakeRealiser{mappings: map[NodeID]string{"D2": "203.0.113.10:41234"}}
 	observers, err := Realise(topo, &plan, r, nil)
 	if err != nil || observers[0] != nil || plan.Paths[0].Hops[0].Shape != ShapeDirect || len(r.asked) != 0 {
 		t.Fatalf("plan=%+v observers=%v err=%v", plan, observers, err)

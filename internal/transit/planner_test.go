@@ -311,6 +311,23 @@ func TestPlannerNestsWhenTheRelayRefusesOrCannotBeReachedOnItsPort(t *testing.T)
 			t.Fatalf("realisation %+v after %d calls", got, calls)
 		}
 	})
+	t.Run("answer on another host", func(t *testing.T) {
+		f := newPlanFixture(t)
+		f.planner.cfg.Mapper = MapperFunc(func(context.Context, realm.TreeID, identity.NodeID, MapTarget) (string, error) {
+			return "127.0.0.1:22", nil
+		})
+		f.allow("direct r", "mapped r1@", "nested r1>")
+		got := f.realise(f.tn)
+		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) {
+			t.Fatalf("realisation %+v", got)
+		}
+		tried, _ := f.log()
+		for _, key := range tried {
+			if strings.HasPrefix(key, "mapped ") {
+				t.Fatalf("a port on a host the relay never published was tried: %v", tried)
+			}
+		}
+	})
 	t.Run("port unreachable", func(t *testing.T) {
 		f := newPlanFixture(t)
 		f.allow("direct r", "nested r1>")

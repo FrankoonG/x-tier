@@ -2,9 +2,7 @@ package transit
 
 import (
 	"context"
-	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,15 +68,6 @@ func relayHop(node route.NodeID, m route.Membership, listen string) route.HopPla
 // quic reports an inbound only a datagram mapping can carry.
 func quic(c route.Candidate) bool {
 	return c.Inbound.Protocol == "hysteria2"
-}
-
-func validListen(listen string) bool {
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil || host == "" {
-		return false
-	}
-	value, err := strconv.ParseUint(port, 10, 16)
-	return err == nil && value != 0
 }
 
 // evaluate decides one target's realisation.
@@ -232,7 +221,7 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 			}
 			return route.Realisation{}, false
 		}
-		if !validListen(listen) {
+		if !route.RelayListens(relay.membership, listen) {
 			return route.Realisation{}, false
 		}
 		mapping := mappingKey{tree: key.tree, relay: relay.node, node: key.node, inbound: c.Inbound.ID, address: c.Address}
@@ -389,7 +378,7 @@ func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (strin
 	}
 	c := route.Candidates(key.tree, key.node, next, planning.Accept)[index]
 	listen, err := p.cfg.Mapper.Map(ctx, key.tree, identity.NodeID(key.relay), MapTarget{Node: identity.NodeID(key.node), Inbound: key.inbound, Address: key.address, UDP: quic(c)})
-	if err != nil || !validListen(listen) {
+	if err != nil || !route.RelayListens(relay, listen) {
 		return "", TrialFailureTTL
 	}
 	hops := []route.HopPlan{relayHop(key.relay, relay, listen), hopOf(c, route.ShapeMapped)}

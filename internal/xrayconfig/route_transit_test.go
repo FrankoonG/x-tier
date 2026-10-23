@@ -82,13 +82,13 @@ func TestAutomaticPathThroughAPortMapping(t *testing.T) {
 	f := newRouteFixture(t)
 	_, direct := f.compile(t)
 	transit := &stubRealiser{realisations: map[route.NodeID]route.Realisation{route.NodeID(f.b): {
-		Shape: route.ShapeMapped, Relay: route.NodeID(f.c), Listen: "198.51.100.4:41234", Inbound: "node-main", Address: "10.0.0.7:443"}}}
+		Shape: route.ShapeMapped, Relay: route.NodeID(f.c), Listen: "198.51.100.3:41234", Inbound: "node-main", Address: "10.0.0.7:443"}}}
 	outbounds, binding := f.compileWith(t, transit)
 	if binding.State != RouteStateReady || len(outbounds) != 1 || len(binding.Lanes) != 1 {
 		t.Fatalf("binding=%+v outbounds=%d", binding, len(outbounds))
 	}
 	address, port, id := vlessUser(t, outbounds[0])
-	if outbounds[0].Tag != binding.OutboundTag || address != "198.51.100.4" || port != 41234 ||
+	if outbounds[0].Tag != binding.OutboundTag || address != "198.51.100.3" || port != 41234 ||
 		id != expectedAccount(t, f.key, f.realm, f.epoch, realmkey.InboundTarget{Node: f.b, InboundID: "node-main", Protocol: realmkey.ProtocolVLESS}) {
 		t.Fatalf("mapped outbound dials %s:%d with another account", address, port)
 	}
@@ -96,7 +96,7 @@ func TestAutomaticPathThroughAPortMapping(t *testing.T) {
 		t.Fatal("a mapped hop is not nested")
 	}
 	hops := binding.Plan.Paths[0].Hops
-	if len(hops) != 2 || hops[0].Node != route.NodeID(f.c) || hops[0].Shape != route.ShapeRelay || hops[0].Address != "198.51.100.4:41234" ||
+	if len(hops) != 2 || hops[0].Node != route.NodeID(f.c) || hops[0].Shape != route.ShapeRelay || hops[0].Address != "198.51.100.3:41234" ||
 		hops[1].Node != route.NodeID(f.b) || hops[1].Shape != route.ShapeMapped || hops[1].Address != "10.0.0.7:443" {
 		t.Fatalf("hops=%+v", hops)
 	}
