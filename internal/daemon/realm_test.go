@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -178,5 +180,125 @@ func TestRealmServiceWaitsForAnIdentity(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if _, _, n := plane.last(); n != 0 {
 		t.Fatal("realm inputs applied without a realm service")
+	}
+}
+
+// plainPlane is a healthy plane that cannot take realm inputs.
+type plainPlane struct{ status dataplane.Status }
+
+func (p *plainPlane) Close() error                                    { return nil }
+func (p *plainPlane) Status() dataplane.Status                        { return p.status }
+func (p *plainPlane) Apply(context.Context, configstore.Config) error { return nil }
+
+// While the realm service runs, a plane that cannot apply realm state is an
+// error, never a silent skip that leaves node inbounds waiting forever.
+func TestRealmStateOnAPlaneWithoutRealmSupportIsAnError(t *testing.T) {
+	store, configPath := testDaemonStore(t)
+	ident, err := identity.CreateStore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := ident.Public()
+	cfg := configstore.DefaultConfig()
+	cfg.Node = configstore.NodeConfig{NodeID: string(public.NodeID), PublicKey: public.PublicKey, DisplayName: "n1"}
+	if err := configstore.SaveStore(store, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := &Daemon{ctx: ctx, cancel: cancel, runtimeConfigPath: configPath, stateStore: store, plane: &plainPlane{}}
+	t.Cleanup(func() {
+		if err := d.stopRealmRuntime(); err != nil {
+			t.Error(err)
+		}
+	})
+	d.ensureRealmRuntime(cfg)
+	if d.Realms() == nil {
+		t.Fatalf("realm service did not start: %v", d.RealmServiceError())
+	}
+	if !d.realmPending() {
+		t.Fatal("a plane without realm support reports the realm generation applied")
+	}
+	if err := d.applyPlane(ctx, cfg); !errors.Is(err, errRealmPlane) {
+		t.Fatalf("applyPlane = %v, want %v", err, errRealmPlane)
+	}
+}
+
+// The reported failure end to end: with the real data plane, creating a
+// realm makes the reconcile loop apply it and the node inbound leaves
+// waiting_for_realm and binds.
+func TestCreatingARealmBindsTheNodeInboundOfTheDataPlane(t *testing.T) {
+	store, configPath := testDaemonStore(t)
+	ident, err := identity.CreateStore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := ident.Public()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+	cfg := configstore.DefaultConfig()
+	cfg.Node = configstore.NodeConfig{NodeID: string(public.NodeID), PublicKey: public.PublicKey, DisplayName: "n1"}
+	cfg.Inbounds = []configstore.InboundConfig{{ID: "node-in", Name: "node-in", Purpose: "node", Protocol: "vless", Listen: address, Enabled: true}}
+	if err := configstore.SaveStore(store, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = configstore.LoadStore(store); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	plane, err := dataplane.StartWithCertificates(ctx, cfg, store)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	d := &Daemon{
+		ctx: ctx, cancel: cancel, runtimeConfigPath: configPath, stateStore: store, plane: plane,
+		reconcileDone: make(chan struct{}), state: controlapi.DaemonStateRunning,
+		configuration: controlapi.ConfigurationStatus{SchemaVersion: configstore.CurrentSchemaVersion, LastKnownGoodRevision: cfg.Revision},
+	}
+	d.ensureRealmRuntime(cfg)
+	go d.reconcileLoop(cfg.Revision)
+	t.Cleanup(func() {
+		cancel()
+		<-d.reconcileDone
+		if err := d.stopRealmRuntime(); err != nil {
+			t.Error(err)
+		}
+		if err := plane.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	tag := configstore.InboundRuntimeTag(cfg.Inbounds[0])
+	state := func() string {
+		for _, listener := range plane.Status().Listeners {
+			if listener.Tag == tag {
+				return listener.State
+			}
+		}
+		return ""
+	}
+	if got := state(); got != dataplane.ListenerWaitingForRealm {
+		t.Fatalf("node listener before any realm = %q", got)
+	}
+	service := d.Realms()
+	if service == nil {
+		t.Fatalf("realm service did not start: %v", d.RealmServiceError())
+	}
+	if _, err := service.Create("R"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for state() != "bound" {
+		if time.Now().After(deadline) {
+			t.Fatalf("node listener after a realm was created = %q, want bound", state())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if d.realmPending() {
+		t.Fatal("the realm generation is still pending after the listener bound")
 	}
 }
