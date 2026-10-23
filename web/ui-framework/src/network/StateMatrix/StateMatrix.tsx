@@ -1,4 +1,4 @@
-import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import './StateMatrix.css';
@@ -49,6 +49,12 @@ export interface StateMatrixProps extends Omit<HTMLAttributes<HTMLDListElement>,
   unobservedLabel?: string;
   /** Accessible caption for the whole matrix. */
   label?: string;
+  /**
+   * Stack layout: a fixed width for the label column instead of the longest
+   * label (capped at 10rem). Give a matrix and a `DescriptionList` beside it
+   * the same width and their values share one edge.
+   */
+  labelWidth?: string;
 }
 
 /**
@@ -117,7 +123,9 @@ export const StateMatrix = forwardRef<HTMLDListElement, StateMatrixProps>(functi
     size = 'md',
     unobservedLabel = strings.unobserved,
     label,
+    labelWidth,
     className,
+    style,
     ...rest
   } = props;
   return (
@@ -131,6 +139,7 @@ export const StateMatrix = forwardRef<HTMLDListElement, StateMatrixProps>(functi
       data-layout={layout}
       data-size={size}
       className={clsx('stratum-state-matrix', className)}
+      style={labelWidth ? ({ ...style, '--_label-track': labelWidth } as CSSProperties) : style}
     >
       {dimensions.map((d) => {
         const observed = d.value !== null && d.value !== undefined && d.value !== '';

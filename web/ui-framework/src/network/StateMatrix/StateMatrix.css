@@ -23,7 +23,7 @@
    * and the value column holds still. */
   .stratum-state-matrix[data-layout='stack'] {
     display: grid;
-    grid-template-columns: fit-content(10rem) minmax(0, 1fr);
+    grid-template-columns: var(--_label-track, fit-content(10rem)) minmax(0, 1fr);
     align-items: baseline;
     /* Floor on the label-to-value distance — it applies at the longest label,
      * where the text reaches the track edge; a shorter one simply leaves the
