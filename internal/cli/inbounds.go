@@ -67,7 +67,13 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 			return invalid("config.inbound_native_invalid")
 		}
 	}
+	// Node and both inbounds get their own server material (11 §8.2):
+	// REALITY key and short ID, or a TLS certificate stored before the
+	// configuration commits.
+	generated := &configstore.GeneratedCertificates{}
+	g.generated = generated
 	return mutate(g, out, func(cfg *configstore.Config) (any, error) {
+		generated.Reset()
 		in, index, exists := configstore.FindInbound(cfg.Inbounds, id)
 		if action == "add" {
 			if exists {
@@ -75,6 +81,10 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 			}
 			in = configstore.InboundConfig{ID: id, Name: *name, Protocol: *protocol, Purpose: *purpose, Listen: *listen, CertificateID: *certificate, Native: native, Enabled: true}
 			in.ManagedUsers = *managed
+			var err error
+			if in, err = configstore.ProvisionNodeServerMaterial(in, nil, generated); err != nil {
+				return nil, err
+			}
 			cfg.Inbounds = append(cfg.Inbounds, in)
 		} else {
 			if !exists {
@@ -99,9 +109,13 @@ func localInboundByID(g globals, args []string, out io.Writer) error {
 			if visited["certificate"] {
 				patch.CertificateID = certificate
 			}
+			previous := in
 			var err error
 			in, err = configstore.PatchInbound(in, patch)
 			if err != nil {
+				return nil, err
+			}
+			if in, err = configstore.ProvisionNodeServerMaterial(in, &previous, generated); err != nil {
 				return nil, err
 			}
 			cfg.Inbounds[index] = in

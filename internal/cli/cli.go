@@ -34,6 +34,9 @@ type globals struct {
 	// targetSet is true whenever --target was given, even empty.
 	target    string
 	targetSet bool
+	// generated holds the TLS certificates a mutation generated for node or
+	// both inbounds; mutate stores them before the configuration commits.
+	generated *configstore.GeneratedCertificates
 }
 
 type ExecutionResult struct {
@@ -1039,6 +1042,9 @@ func mutate(g globals, out io.Writer, fn func(*configstore.Config) (any, error))
 		var err error
 		payload, err = fn(cfg)
 		if err != nil {
+			return err
+		}
+		if err := storeGeneratedCertificates(g, *cfg); err != nil {
 			return err
 		}
 		if err := validateDraftCertificates(g, *cfg); err != nil {

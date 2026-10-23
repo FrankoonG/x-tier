@@ -117,3 +117,68 @@ func TestCLIInboundProtocolCatalogIsReadOnly(t *testing.T) {
 		t.Fatal("protocol catalog classified as write")
 	}
 }
+
+// Node and both inbounds written through the CLI get their own server
+// material (11 §8.2, 14 WP2.4): a TLS certificate generated for the inbound
+// and stored before the configuration commits, or a REALITY key; a dry run
+// stores nothing and no output carries a private key.
+func TestCLINodeInboundsGetTheirOwnServerMaterial(t *testing.T) {
+	path := seedConfig(t, configstore.DefaultConfig())
+	store := openCLIStore(t, path)
+	nativeFile := func(name, payload string) string {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), name)
+		if _, err := controlapi.CreateToken(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(payload), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		code, output := runStoreDaemonCLI(t, store, append([]string{"--json"}, args...)...)
+		if code != 0 {
+			t.Fatalf("%v: %s", args, output)
+		}
+		if strings.Contains(output, "PRIVATE KEY") || strings.Contains(output, "privateKey") {
+			t.Fatal("CLI output carries server key material")
+		}
+		return output
+	}
+	both := nativeFile("both.json", `{"settings":{},"stream_settings":{"network":"tcp","security":"tls"}}`)
+	add := []string{"local", "inbound", "add", "both-in", "--protocol", "trojan", "--purpose", "both", "--managed-users", "--listen", "203.0.113.5:8444", "--native-file", both}
+	run(append([]string{"--dry-run"}, add...)...)
+	if inventory, err := store.ReadTLSInventory(); err != nil || inventory != nil {
+		t.Fatalf("a dry run stored a certificate: %+v %v", inventory, err)
+	}
+	run(append([]string{"--revision", "0"}, add...)...)
+	cfg, err := configstore.LoadStore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _, ok := configstore.FindInbound(cfg.Inbounds, "both-in")
+	if !ok || !strings.HasPrefix(in.CertificateID, "inbound-") {
+		t.Fatalf("both inbound has no generated certificate: %+v", in)
+	}
+	if certificate, key, err := store.LoadCertificate(in.CertificateID); err != nil || len(certificate) == 0 || len(key) == 0 {
+		t.Fatalf("generated certificate is not in the inventory: %v", err)
+	}
+	run("--revision", "1", "local", "inbound", "update", "both-in", "--name", "Both")
+	cfg, _ = configstore.LoadStore(store)
+	if renamed, _, _ := configstore.FindInbound(cfg.Inbounds, "both-in"); renamed.CertificateID != in.CertificateID {
+		t.Fatal("an edit replaced the inbound's certificate")
+	}
+	if inventory, _ := store.ReadTLSInventory(); inventory == nil || len(inventory.Certificates) != 1 {
+		t.Fatal("an edit generated another certificate")
+	}
+
+	node := nativeFile("node.json", `{"settings":{"decryption":"none"},"stream_settings":{"network":"tcp","security":"reality","realitySettings":{"target":"127.0.0.1:8445","serverNames":["node.example.test"]}}}`)
+	run("--revision", "2", "local", "inbound", "add", "node-in", "--protocol", "vless", "--purpose", "node", "--listen", "203.0.113.5:8443", "--native-file", node)
+	cfg, _ = configstore.LoadStore(store)
+	reality, _, _ := configstore.FindInbound(cfg.Inbounds, "node-in")
+	if reality.CertificateID != "" || !strings.Contains(string(reality.Native.StreamSettings), `"privateKey"`) {
+		t.Fatal("REALITY node inbound was not given its key")
+	}
+}

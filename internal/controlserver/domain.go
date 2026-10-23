@@ -42,6 +42,9 @@ type domainResult struct {
 
 type domainMutationEffects struct {
 	preparations []controlapi.MutationPreparation
+	// generated are TLS certificates generated for node or both inbounds
+	// (11 §8.2); they are stored before the configuration commits.
+	generated configstore.GeneratedCertificates
 }
 
 type domainMutation func(*configstore.Config, bool, *domainMutationEffects) (any, error)
@@ -505,7 +508,7 @@ func (s *Server) executeConfigDomainMutation(meta controlapi.DomainMutationReque
 		if err := configstore.Validate(cfg); err != nil {
 			return domainErrorResult(err, http.StatusUnprocessableEntity)
 		}
-		if err := configstore.ValidateCertificateReferences(cfg, s.domainCertificates()); err != nil {
+		if err := configstore.ValidateCertificateReferences(cfg, effects.generated.Source(s.domainCertificates())); err != nil {
 			return domainErrorResult(err, http.StatusUnprocessableEntity)
 		}
 		return domainMutationResult(true, before, before+1, payload)
@@ -531,9 +534,13 @@ func (s *Server) executeConfigDomainMutation(meta controlapi.DomainMutationReque
 	}
 	result, err := update(s.configPath, meta.Revision, func(cfg *configstore.Config) error {
 		var mutateErr error
+		effects.generated.Reset()
 		payload, mutateErr = mutation(cfg, false, effects)
 		if mutateErr != nil {
 			return mutateErr
+		}
+		if err := s.storeGeneratedCertificates(*cfg, &effects.generated); err != nil {
+			return err
 		}
 		return configstore.ValidateCertificateReferences(*cfg, s.domainCertificates())
 	})
@@ -1199,6 +1206,22 @@ func domainIdentityViewFromPublic(state string, public identity.PublicIdentity) 
 func domainNodeView(node configstore.NodeConfig) configstore.NodeConfig {
 	node.RendrInstanceID = ""
 	return node
+}
+
+// storeGeneratedCertificates stores the certificates a mutation generated for
+// node or both inbounds, after checking the configuration that will
+// reference them, so a refused mutation leaves none behind.
+func (s *Server) storeGeneratedCertificates(cfg configstore.Config, generated *configstore.GeneratedCertificates) error {
+	if generated.Len() == 0 {
+		return nil
+	}
+	if err := configstore.Validate(cfg); err != nil {
+		return err
+	}
+	if err := configstore.ValidateCertificateReferences(cfg, generated.Source(s.domainCertificates())); err != nil {
+		return err
+	}
+	return generated.Store(s.stateStore)
 }
 
 func (s *Server) domainCertificates() xrayconfig.CertificateSource {

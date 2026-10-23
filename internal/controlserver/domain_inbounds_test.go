@@ -186,3 +186,48 @@ func TestDomainNodeInboundGetsItsOwnREALITYMaterial(t *testing.T) {
 		t.Fatalf("REALITY without a target=%d %s", status, body)
 	}
 }
+
+// A Trojan+TLS both inbound written through the API without a certificate
+// gets one generated for it alone (11 §8.2), stored in the certificate
+// inventory before the configuration commits; a dry run stores nothing and
+// no response carries the private key.
+func TestDomainBothInboundGetsItsOwnCertificate(t *testing.T) {
+	server, store := startStoreTrafficServer(t, configstore.DefaultConfig(), nil)
+	request := controlapi.InboundCreateRequest{DomainMutationRequest: domainMutationRequest(0, "90000000000000000000000000000301"), ID: "both-in", Name: "both-in", Protocol: "trojan", Purpose: "both", Listen: "203.0.113.5:8444", ManagedUsers: true,
+		Native: &controlapi.NativeInboundInput{Settings: json.RawMessage(`{}`), StreamSettings: json.RawMessage(`{"network":"tcp","security":"tls"}`)}}
+	request.DryRun = true
+	status, body := requestStoreDomain(t, server, store, http.MethodPost, controlapi.DomainInboundsPath, request)
+	if status != http.StatusOK || bytes.Contains(body, []byte("PRIVATE KEY")) {
+		t.Fatalf("dry run=%d %s", status, body)
+	}
+	if inventory, err := store.ReadTLSInventory(); err != nil || inventory != nil {
+		t.Fatal("a dry run stored a certificate")
+	}
+	request.DryRun = false
+	status, body = requestStoreDomain(t, server, store, http.MethodPost, controlapi.DomainInboundsPath, request)
+	if status != http.StatusOK || bytes.Contains(body, []byte("PRIVATE KEY")) {
+		t.Fatalf("create=%d %s", status, body)
+	}
+	cfg, err := configstore.LoadStore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _, ok := configstore.FindInbound(cfg.Inbounds, "both-in")
+	if !ok || in.CertificateID == "" {
+		t.Fatal("no certificate was generated for the both inbound")
+	}
+	if _, _, err := store.LoadCertificate(in.CertificateID); err != nil {
+		t.Fatalf("generated certificate is not in the inventory: %v", err)
+	}
+	// A refused mutation leaves no certificate behind.
+	refused := request
+	refused.ID, refused.RequestID, refused.Revision = "both-two", "90000000000000000000000000000302", 1
+	// refused keeps both-in's listen address, which validation refuses.
+	status, _ = requestStoreDomain(t, server, store, http.MethodPost, controlapi.DomainInboundsPath, refused)
+	if status == http.StatusOK {
+		t.Fatal("a conflicting listener was accepted")
+	}
+	if inventory, _ := store.ReadTLSInventory(); inventory == nil || len(inventory.Certificates) != 1 {
+		t.Fatal("a refused mutation stored a certificate")
+	}
+}

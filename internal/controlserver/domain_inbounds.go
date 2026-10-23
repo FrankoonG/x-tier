@@ -21,7 +21,7 @@ func nativeInboundInput(input *controlapi.NativeInboundInput) *configstore.Nativ
 }
 
 func inboundCreateMutation(request controlapi.InboundCreateRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
+	return func(cfg *configstore.Config, _ bool, effects *domainMutationEffects) (any, error) {
 		if !configstore.ValidInboundID(request.ID) {
 			return nil, domainFailure{code: "config.inbound_id_invalid", err: errors.New("a valid inbound ID is required")}
 		}
@@ -29,7 +29,8 @@ func inboundCreateMutation(request controlapi.InboundCreateRequest) domainMutati
 			return nil, domainFailure{code: "config.inbound_duplicate", err: errors.New("the inbound ID already exists")}
 		}
 		in := configstore.InboundConfig{ID: request.ID, Name: request.Name, Protocol: request.Protocol, Purpose: request.Purpose, Listen: request.Listen, CertificateID: request.CertificateID, RouteIntentID: request.RouteIntentID, ManagedUsers: request.ManagedUsers, Native: nativeInboundInput(request.Native), Enabled: true}
-		in, err := configstore.ProvisionNodeREALITY(in, nil)
+		// A node or both inbound gets its own server material (11 §8.2).
+		in, err := configstore.ProvisionNodeServerMaterial(in, nil, &effects.generated)
 		if err != nil {
 			return nil, err
 		}
@@ -39,7 +40,7 @@ func inboundCreateMutation(request controlapi.InboundCreateRequest) domainMutati
 }
 
 func inboundUpdateMutation(request controlapi.InboundUpdateRequest) domainMutation {
-	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
+	return func(cfg *configstore.Config, _ bool, effects *domainMutationEffects) (any, error) {
 		in, index, exists := configstore.FindInbound(cfg.Inbounds, request.ID)
 		if !exists {
 			return nil, domainFailure{code: "config.inbound_unknown", err: errors.New("the inbound does not exist")}
@@ -53,9 +54,9 @@ func inboundUpdateMutation(request controlapi.InboundUpdateRequest) domainMutati
 		if request.ManagedUsers != nil {
 			in.ManagedUsers = *request.ManagedUsers
 		}
-		// REALITY server material the request leaves out is kept from the
-		// inbound as it was, or generated for it (11 §8.2).
-		if in, err = configstore.ProvisionNodeREALITY(in, &previous); err != nil {
+		// Server material the request leaves out is kept from the inbound as
+		// it was, or generated for it (11 §8.2).
+		if in, err = configstore.ProvisionNodeServerMaterial(in, &previous, &effects.generated); err != nil {
 			return nil, err
 		}
 		cfg.Inbounds[index] = in
