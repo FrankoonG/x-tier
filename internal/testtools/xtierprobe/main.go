@@ -1,0 +1,422 @@
+// Command xtierprobe is a test-only tool (15 §4.4, 14 WP2.11); it is never
+// part of a release. Given a copy of a node's state and a target NodeID, it
+// dials every inbound the target published, as that state's directories
+// hold them, with every credential the state can compute (each realm key
+// and superseded key it holds, each forward grant), and asks each realm
+// service once: carrier, sync, control, transit and catch-up (12 §10.2). It
+// prints one line per attempt saying whether the target accepted it.
+//
+// A node's own route compiler never tries a path it has no right to, so
+// only a probe like this shows that the target's inbound itself refuses
+// (15 §1 rule 4). It reads real key material: credentials stay in their
+// redacting carriers until an outbound is built in memory, the output names
+// credentials only by realm and epoch, and the state copy is opened
+// read-only.
+//
+// Usage:
+//
+//	xtierprobe --config <copy>/xtier.json --target <node-id> --json
+//
+// The JSON contract is the one x-tier-regress pkg/xprobe codes against.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmkey"
+	"github.com/FrankoonG/x-tier/internal/realmsync"
+	"github.com/FrankoonG/x-tier/internal/statestore"
+	"github.com/FrankoonG/x-tier/internal/xraybridge"
+)
+
+// Outcomes of one attempt (x-tier-regress pkg/xprobe).
+const (
+	outcomeAccepted   = "accepted"
+	outcomeStaleOnly  = "stale_catchup_only"
+	outcomeXrayReject = "xray_rejected"
+	outcomeBridgeDeny = "bridge_refused"
+	outcomeNoRoute    = "unreachable"
+)
+
+// Services probed, in order. Catch-up is a call of the sync service.
+const serviceCatchup = "catchup"
+
+var services = []string{serviceCatchup, xraybridge.ServiceSync, xraybridge.ServiceControl, xraybridge.ServiceCarrier, xraybridge.ServiceTransit}
+
+const (
+	defaultTimeout = 150 * time.Second
+	tcpTimeout     = 5 * time.Second
+	answerTimeout  = 8 * time.Second
+	// heldOpen is how long a stream service (carrier, transit) must keep a
+	// connection open without data to count as accepted: it then waits for
+	// a carrier preface, whereas a refused request is closed at once.
+	heldOpen = 2 * time.Second
+)
+
+type result struct {
+	Credential string `json:"credential"`
+	Class      string `json:"class"`
+	Inbound    string `json:"inbound"`
+	Address    string `json:"address"`
+	Service    string `json:"service"`
+	Outcome    string `json:"outcome"`
+	Detail     string `json:"detail,omitempty"`
+}
+
+type report struct {
+	OK      bool     `json:"ok"`
+	Prober  string   `json:"prober"`
+	Target  string   `json:"target"`
+	Results []result `json:"results"`
+}
+
+type failure struct {
+	OK      bool   `json:"ok"`
+	Code    string `json:"error_code"`
+	Message string `json:"error"`
+}
+
+func main() {
+	// Xray writes its log to standard output; the report owns it.
+	out := os.Stdout
+	os.Stdout = os.Stderr
+	os.Exit(run(os.Args[1:], out))
+}
+
+func run(args []string, out io.Writer) int {
+	flags := flag.NewFlagSet("xtierprobe", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	config := flags.String("config", "", "")
+	target := flags.String("target", "", "")
+	_ = flags.Bool("json", true, "")
+	timeout := flags.Duration("timeout", defaultTimeout, "")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *config == "" || *target == "" {
+		return fail(out, "probe.arguments", "usage: xtierprobe --config <state copy>/xtier.json --target <node-id> --json")
+	}
+	targetID, err := identity.ParseNodeID(*target)
+	if err != nil {
+		return fail(out, "probe.target_invalid", "the target is not a NodeID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	state, err := openState(*config)
+	if err != nil {
+		return fail(out, "probe.state_unavailable", err.Error())
+	}
+	defer state.close()
+	inbounds, err := realmsync.PublishedInbounds(state.realms.Directory(), targetID, time.Now())
+	if err != nil {
+		return fail(out, "probe.directory_unavailable", "the state's directories could not be read")
+	}
+	dialer, err := realmsync.NewXrayDialer(ctx)
+	if err != nil {
+		return fail(out, "probe.xray_unavailable", "the private Xray instance did not start")
+	}
+	defer dialer.Close()
+	results := probe(ctx, dialer, tcpDial, targetID, credentialSources(state.realms.KeyRing()), inbounds)
+	return write(out, report{OK: true, Prober: string(state.node), Target: string(targetID), Results: results})
+}
+
+func fail(out io.Writer, code, message string) int {
+	_ = json.NewEncoder(out).Encode(failure{Code: code, Message: message})
+	return 1
+}
+
+func write(out io.Writer, r report) int {
+	if r.Results == nil {
+		r.Results = []result{}
+	}
+	if err := json.NewEncoder(out).Encode(r); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// probeState is the opened state copy.
+type probeState struct {
+	store  *statestore.Store
+	node   identity.NodeID
+	realms *realmstate.Store
+}
+
+func (s *probeState) close() { _ = s.store.Close() }
+
+// readOnly lets the realm state machine read the copy and refuses every
+// write, so a probe never changes even the copy it was given.
+type readOnly struct{ store *statestore.Store }
+
+var errReadOnly = errors.New("xtierprobe: the state copy is read-only")
+
+func (r readOnly) ReadRealmObject(object statestore.Object) (statestore.RealmObjectState, error) {
+	return r.store.ReadRealmObject(object)
+}
+
+func (readOnly) CommitRealmObject(statestore.Object, uint64, []byte) (uint64, error) {
+	return 0, errReadOnly
+}
+
+func openState(config string) (*probeState, error) {
+	path, err := configstore.CanonicalPath(config)
+	if err != nil {
+		return nil, errors.New("the config path is not usable")
+	}
+	store, err := statestore.Open(path)
+	if err != nil {
+		return nil, errors.New("the state copy could not be opened")
+	}
+	seed, err := identity.LoadStoreSeed(store)
+	if err != nil {
+		_ = store.Close()
+		return nil, errors.New("the state copy has no identity seed")
+	}
+	node, err := identity.FromSeed(seed)
+	if err != nil {
+		_ = store.Close()
+		return nil, errors.New("the identity seed is invalid")
+	}
+	recipient, err := realmkey.DeriveRecipientKey(seed)
+	if err != nil {
+		_ = store.Close()
+		return nil, errors.New("the recipient key could not be derived")
+	}
+	realms, err := realmstate.Open(realmstate.Config{State: readOnly{store: store}, Identity: node, Recipient: recipient})
+	if err != nil {
+		_ = store.Close()
+		return nil, errors.New("the realm state could not be read")
+	}
+	return &probeState{store: store, node: node.NodeID(), realms: realms}, nil
+}
+
+// credential is one source of derived accounts the state holds. Label and
+// class are public: realm and epoch, never key material.
+type credential struct {
+	label  string
+	class  string
+	source realmkey.CredentialSource
+}
+
+// credentialSources lists every key and grant in ring: each realm's current
+// key (class realm) and superseded keys still held (class stale), and each
+// forward grant (class grant).
+func credentialSources(ring *realmkey.KeyRing) []credential {
+	var out []credential
+	for _, id := range ring.Realms() {
+		for index, held := range ring.Epochs(id) {
+			root, err := realmkey.DeriveRoot(held.Key, id, held.Epoch)
+			if err != nil {
+				continue
+			}
+			class := string(realm.ClassRealm)
+			if index > 0 {
+				class = string(realm.ClassStale)
+			}
+			out = append(out, credential{label: fmt.Sprintf("realm:%s:%d", id, held.Epoch), class: class, source: root})
+		}
+	}
+	for _, grant := range ring.Grants() {
+		out = append(out, credential{label: fmt.Sprintf("grant:%s:%d:%s:%d", grant.Ancestor(), grant.AncestorEpoch(), grant.Grantee(), grant.GranteeEpoch()),
+			class: string(realm.ClassGrant), source: grant})
+	}
+	return out
+}
+
+// serviceDialer is realmsync.XrayDialer, or a fake in tests.
+type serviceDialer interface {
+	DialService(ctx context.Context, target realmsync.Target, service string) (net.Conn, error)
+}
+
+func tcpDial(ctx context.Context, address string) error {
+	ctx, cancel := context.WithTimeout(ctx, tcpTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+// answer is what one service attempt got back.
+type answer struct {
+	// responded: an HTTP response came back, or a stream service held the
+	// connection open; the account passed Xray.
+	responded bool
+	// status is the HTTP status of a request-response service.
+	status int
+	detail string
+}
+
+// probe tries every credential on every inbound and service.
+func probe(ctx context.Context, dialer serviceDialer, reach func(context.Context, string) error, target identity.NodeID, credentials []credential, inbounds []realmsync.PublishedInbound) []result {
+	var out []result
+	for _, inbound := range inbounds {
+		locator := inbound.Locator
+		address := ""
+		for _, l := range locator.Locators {
+			if realmsync.DialableAddress(locator, l.Address) == nil {
+				address = l.Address
+				break
+			}
+		}
+		reachable := address != ""
+		detail := "no dialable address"
+		if reachable && locator.Transport.Type != "quic" {
+			if err := reach(ctx, address); err != nil {
+				reachable, detail = false, "TCP connection failed"
+			}
+		}
+		for _, c := range credentials {
+			if !reachable {
+				for _, service := range services {
+					out = append(out, result{Credential: c.label, Class: c.class, Inbound: locator.InboundID, Address: address, Service: service, Outcome: outcomeNoRoute, Detail: detail})
+				}
+				continue
+			}
+			account, err := realmkey.DeriveInboundCredential(c.source, realmkey.InboundTarget{Node: target, InboundID: locator.InboundID, Protocol: realmkey.Protocol(locator.Protocol)})
+			if err != nil {
+				continue
+			}
+			answers := map[string]answer{}
+			for _, service := range services {
+				answers[service] = attempt(ctx, dialer, realmsync.Target{Node: target, Locator: locator, Address: address, Credential: account}, inbound.Realm, service)
+			}
+			out = append(out, classify(c, locator.InboundID, address, answers)...)
+		}
+	}
+	return out
+}
+
+// classify turns the answers of one credential on one inbound into
+// outcomes. An account Xray rejects never gets any answer, from any
+// service; an account it accepts gets one from at least the services its
+// class may use. So a service that refused (closed the connection, or
+// answered 403) an account that got an answer somewhere was refused above
+// Xray, by the bridge or the service owner (12 §10.2-10.3), and an account
+// that reached catch-up and nothing else is the stale demotion of 11 §10.6.
+func classify(c credential, inbound, address string, answers map[string]answer) []result {
+	accepted := map[string]bool{}
+	passedXray, others := false, false
+	for service, a := range answers {
+		passedXray = passedXray || a.responded
+		accepted[service] = a.responded && a.status != http.StatusForbidden
+		others = others || (accepted[service] && service != serviceCatchup)
+	}
+	catchupOnly := accepted[serviceCatchup] && !others
+	out := make([]result, 0, len(services))
+	for _, service := range services {
+		r := result{Credential: c.label, Class: c.class, Inbound: inbound, Address: address, Service: service, Detail: answers[service].detail}
+		switch {
+		case accepted[service]:
+			r.Outcome = outcomeAccepted
+		case catchupOnly:
+			r.Outcome = outcomeStaleOnly
+		case passedXray:
+			r.Outcome = outcomeBridgeDeny
+		default:
+			r.Outcome = outcomeXrayReject
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// attempt asks one service once.
+func attempt(ctx context.Context, dialer serviceDialer, target realmsync.Target, view realm.RealmID, service string) answer {
+	channel := service
+	if service == serviceCatchup {
+		channel = xraybridge.ServiceSync
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, answerTimeout)
+	defer cancel()
+	conn, err := dialer.DialService(dialCtx, target, channel)
+	if err != nil {
+		return answer{detail: "outbound could not be built"}
+	}
+	defer conn.Close()
+	switch service {
+	case serviceCatchup:
+		return ask(conn, http.MethodPost, "http://sync.xtier.invalid"+realmsync.PathCatchup, []byte(`{}`))
+	case xraybridge.ServiceSync:
+		body, _ := json.Marshal(realmsync.SummaryRequest{View: view})
+		return ask(conn, http.MethodPost, "http://sync.xtier.invalid"+realmsync.PathSummary, body)
+	case xraybridge.ServiceControl:
+		return ask(conn, http.MethodGet, "http://"+realmsync.ControlHost+"/v1/domain/local", nil)
+	default:
+		return hold(conn)
+	}
+}
+
+// within runs exchange on conn and closes conn when limit passes first; the
+// Xray client connection does not honour deadlines, so closing it is what
+// ends a blocked read. timedOut reports that the limit ended it.
+func within(conn net.Conn, limit time.Duration, exchange func() answer) (result answer, timedOut bool) {
+	done := make(chan answer, 1)
+	go func() { done <- exchange() }()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case result = <-done:
+		return result, false
+	case <-timer.C:
+		_ = conn.Close()
+		<-done
+		return answer{}, true
+	}
+}
+
+// ask sends one HTTP request and reads the status of the answer.
+func ask(conn net.Conn, method, url string, body []byte) answer {
+	request, err := http.NewRequest(method, url, bytes.NewReader(body))
+	if err != nil {
+		return answer{detail: "request could not be built"}
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	result, timedOut := within(conn, answerTimeout, func() answer {
+		if err := request.Write(conn); err != nil {
+			return answer{detail: "closed before the request"}
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), request)
+		if err != nil {
+			return answer{detail: "closed without an answer"}
+		}
+		_ = response.Body.Close()
+		return answer{responded: true, status: response.StatusCode, detail: fmt.Sprintf("HTTP %d", response.StatusCode)}
+	})
+	if timedOut {
+		return answer{detail: "no answer in time"}
+	}
+	return result
+}
+
+// hold waits for a stream service to close a connection it refused; one
+// it accepted stays open, waiting for the client.
+func hold(conn net.Conn) answer {
+	result, timedOut := within(conn, heldOpen, func() answer {
+		var one [1]byte
+		if _, err := conn.Read(one[:]); err != nil {
+			return answer{detail: "closed without an answer"}
+		}
+		return answer{responded: true, detail: "answered"}
+	})
+	if timedOut {
+		return answer{responded: true, detail: "held open, waiting for the client"}
+	}
+	return result
+}
