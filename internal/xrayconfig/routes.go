@@ -331,6 +331,7 @@ func clonePath(path route.PathPlan) route.PathPlan {
 	path.Hops = slices.Clone(path.Hops)
 	path.Exit = slices.Clone(path.Exit)
 	path.Segments = slices.Clone(path.Segments)
+	path.Warnings = slices.Clone(path.Warnings)
 	return path
 }
 

@@ -3,6 +3,7 @@ package route
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -270,10 +271,28 @@ func TestFateGroupsJoinPathsThroughACommonNode(t *testing.T) {
 	if name := FateGroupName(long); len(name) != 18 || name != FateGroupName(long) {
 		t.Fatalf("name %q", name)
 	}
+	// Under a selector nothing warns; under a bond every path whose group
+	// another path shares does (13 §9.4).
+	for _, p := range plan.Paths {
+		if len(p.Warnings) != 0 {
+			t.Fatalf("selector path %s warns %v", p.ID, p.Warnings)
+		}
+	}
+	plan.Strategy = StrategyBond
+	AssignFateGroups(&plan)
+	for _, p := range plan.Paths {
+		shared := p.ID == "via-r2" || p.ID == "via-r2-r3" || p.ID == "via-r3"
+		if got := slices.Contains(p.Warnings, WarningFateGroupShared); got != shared {
+			t.Fatalf("bond path %s warnings %v, shared %v", p.ID, p.Warnings, shared)
+		}
+	}
 	// Recomputing on a changed plan drops a group that no longer applies.
 	plan.Paths[1].Hops = []HopPlan{hop("T")}
 	AssignFateGroups(&plan)
 	if plan.Paths[1].FateGroup != "" {
 		t.Fatalf("stale group %q", plan.Paths[1].FateGroup)
+	}
+	if again := plan.Paths[2].Warnings; len(again) != 1 {
+		t.Fatalf("recomputing repeated a warning: %v", again)
 	}
 }

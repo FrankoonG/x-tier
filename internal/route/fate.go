@@ -3,10 +3,17 @@ package route
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 )
 
 // FateGroupPrefix starts every fate group name (13 §9.4).
 const FateGroupPrefix = "r:"
+
+// WarningFateGroupShared marks a path of a bond or race whose fate group
+// another path of the route shares: rendr uses one member of a group at a
+// time, so bonding them adds no bandwidth and racing them no choice
+// (13 §9.4: the route editor says so).
+const WarningFateGroupShared = "route.fate_group_shared"
 
 // FateGroupName names the fate group of the paths through node: "r:" and
 // the first 16 hex digits of the SHA-256 of its NodeID. A NodeID itself is
@@ -54,9 +61,21 @@ func AssignFateGroups(plan *Plan) {
 			smallest[root] = node
 		}
 	}
+	members := map[string]int{}
 	for index := range plan.Paths {
 		if node, ok := smallest[find(index)]; ok {
 			plan.Paths[index].FateGroup = FateGroupName(node)
+			members[plan.Paths[index].FateGroup]++
+		}
+	}
+	for index := range plan.Paths {
+		path := &plan.Paths[index]
+		path.Warnings = slices.DeleteFunc(path.Warnings, func(w string) bool { return w == WarningFateGroupShared })
+		if len(path.Warnings) == 0 {
+			path.Warnings = nil
+		}
+		if (plan.Strategy == StrategyBond || plan.Strategy == StrategyRace) && path.FateGroup != "" && members[path.FateGroup] > 1 {
+			path.Warnings = append(path.Warnings, WarningFateGroupShared)
 		}
 	}
 }
