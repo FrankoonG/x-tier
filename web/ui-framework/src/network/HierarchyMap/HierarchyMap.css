@@ -755,6 +755,10 @@
     align-items: center;
     gap: var(--stratum-space-3);
     min-inline-size: 0;
+    /* The height of an xs badge, so a card whose second line is a tag ("this
+     * node") and one whose second line is text set their titles on the same
+     * line; they were a pixel apart, side by side in one row. */
+    min-block-size: 18px;
     white-space: nowrap;
     /* Aligned under the title, past the dot. */
     padding-inline-start: calc(8px + var(--stratum-space-3));
