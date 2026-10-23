@@ -396,11 +396,21 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   const openingView = useCallback((): View | null => {
     const fitted = fitView();
     const s = sizeRef.current;
-    if (!fitted || !s || !interactive || fitted.zoom >= hiddenBelow) return fitted;
+    if (!fitted || !s) return fitted;
     const l = layoutRef.current;
+    if (!interactive) {
+      // A miniature cannot be panned. When even its smallest zoom cannot hold
+      // the whole tree, it shows the viewer's group and what is around it,
+      // not whatever happens to sit in the middle of the tree.
+      const fits = l.content.width * fitted.zoom <= s.width - FIT_MARGIN * 2 + 1
+        && l.content.height * fitted.zoom <= s.height - FIT_MARGIN * 2 + 1;
+      if (fits) return fitted;
+    } else if (fitted.zoom >= hiddenBelow) {
+      return fitted;
+    }
     const anchor = (emphasisId && l.byId.get(emphasisId)) || l.groups[0];
     if (!anchor) return fitted;
-    const zoom = clamp(hiddenBelow, minZoom, maxZoom);
+    const zoom = interactive ? clamp(hiddenBelow, minZoom, maxZoom) : fitted.zoom;
     const cx = anchor.x + anchor.width / 2;
     // Keep the top of the tree in view when the anchor is near it.
     const top = Math.max(l.content.y, anchor.y + anchor.height / 2 - (s.height / 2 - FIT_MARGIN) / zoom);
