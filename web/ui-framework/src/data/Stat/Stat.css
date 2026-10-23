@@ -86,6 +86,15 @@
     overflow-wrap: anywhere;
   }
 
+  /* The unit or whole after a value: the hint's size and grade, on the
+   * value's baseline, so the value alone carries the type size. */
+  .stratum-stat__unit {
+    flex: none;
+    color: var(--stratum-text-muted);
+    font-size: var(--stratum-text-sm);
+    font-weight: var(--stratum-weight-medium);
+  }
+
   /* NOT OBSERVED.
    *
    * The words, not a dash. At this size a lone em dash reads as a rendering

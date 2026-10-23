@@ -21,6 +21,12 @@ export interface StatProps extends Omit<HTMLAttributes<HTMLDListElement>, 'child
    * docblock about wrapping a metric here.
    */
   value: ReactNode;
+  /**
+   * What the value is counted in, or the whole it is part of ("/ 6", "ms"):
+   * set after it, a step smaller and quieter, so every value in a row keeps
+   * one size and weight. Not shown when the value is unobserved.
+   */
+  unit?: ReactNode;
   /** One short line under the value: what the number actually counts. */
   hint?: ReactNode;
   /** Leading glyph. Inherits `currentColor` and is sized in `em`. */
@@ -108,6 +114,7 @@ export const Stat = forwardRef<HTMLDListElement, StatProps>(function Stat(props,
   const {
     label,
     value,
+    unit,
     hint,
     icon,
     tone = 'neutral',
@@ -161,6 +168,7 @@ export const Stat = forwardRef<HTMLDListElement, StatProps>(function Stat(props,
         <span className="stratum-stat__number" data-unobserved={!observed || undefined}>
           {observed ? value : unobservedLabel}
         </span>
+        {observed && unit != null && <span className="stratum-stat__unit">{unit}</span>}
         {effectiveTone !== 'neutral' && (
           <span className="stratum-visually-hidden">, {strings[TONE_TEXT[effectiveTone]]}</span>
         )}
