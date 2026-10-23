@@ -158,6 +158,10 @@ type targetState struct {
 	// the interval damps flapping, and this is the use the parking waited
 	// for (13 §5.5: a lapsed mapping is asked for again when needed).
 	stopgap bool
+	// failed: a lane of the current realisation failed. The next decision
+	// replaces it at once: a failover must not wait out the minimum
+	// interval (15 fault/relay-kill-*: a new session within 30 s).
+	failed bool
 }
 
 type mappingState struct {
@@ -501,15 +505,26 @@ func (o *laneObserver) LaneClosed() {
 
 // LaneFailed marks the lane's realisation failed, so the next session moves
 // to the next candidate (13 §4.4). A mapped lane drops its mapping; it is
-// asked for, and tried, again.
+// asked for, and tried, again. What the planner remembered of reaching the
+// lane's transit node is forgotten: the node may be what failed, and a
+// cached success would keep choosing it.
 func (o *laneObserver) LaneFailed(error) {
 	p := o.p
 	now := p.cfg.Now()
 	moved := false
 	p.mu.Lock()
 	p.trials[o.trial] = trialResult{ok: false, at: now}
+	relay := o.relay
+	if relay == "" && o.mapping != nil {
+		relay = o.mapping.relay
+	}
+	if relay != "" {
+		p.forgetTrialsThroughLocked(o.tree, relay)
+	}
 	if o.target != nil {
-		p.schedule(p.target(*o.target, now), now)
+		t := p.target(*o.target, now)
+		t.failed = true
+		p.schedule(t, now)
 	}
 	if o.mapping != nil && o.mapped {
 		// A hand-written path's mapping is dropped and asked for again; an
@@ -525,6 +540,17 @@ func (o *laneObserver) LaneFailed(error) {
 	p.mu.Unlock()
 	if moved {
 		p.changed()
+	}
+}
+
+// forgetTrialsThroughLocked drops the remembered trial results whose first
+// hop is relay in tree. The caller holds mu.
+func (p *Planner) forgetTrialsThroughLocked(tree realm.TreeID, relay route.NodeID) {
+	prefix := string(tree) + "|" + string(relay) + ","
+	for key, r := range p.trials {
+		if r.ok && strings.HasPrefix(key, prefix) {
+			delete(p.trials, key)
+		}
 	}
 }
 

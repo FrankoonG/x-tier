@@ -420,32 +420,55 @@ func TestPlannerTriesAtMostThreeRelaysAndPrefersTheLastOneThatWorked(t *testing.
 	}
 }
 
-// Changes of one target are at least MinRealisationInterval apart, and a
-// failed lane moves the next session on (13 §4.4).
-func TestPlannerHoldsAChoiceForTheMinimumIntervalAndMovesOnAfterAFailure(t *testing.T) {
+// A failed lane moves the next session on at once (13 §4.4), without
+// waiting out MinRealisationInterval, which only damps changes between ways
+// that work.
+func TestPlannerMovesOnAtOnceAfterAFailure(t *testing.T) {
 	f := newPlanFixture(t)
 	f.allow("direct t@203.0.113.2:443", "direct r", "nested r2>")
 	direct := f.realise(f.tn)
 	if direct.Shape != route.ShapeDirect || f.changes != 1 {
 		t.Fatalf("realisation %+v", direct)
 	}
+	// A failed lane moves the target at once, interval or not: the next
+	// session must not wait for a way that no longer works (15
+	// fault/relay-kill-*).
 	f.deny("direct t@203.0.113.2:443")
 	lane := f.observe(route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeDirect})
 	f.advance(10 * time.Second)
 	lane.LaneFailed(errors.New("refused"))
 	f.run()
-	if got := f.current(f.tn); got != direct || f.changes != 1 {
-		t.Fatalf("changed within %s: %+v", MinRealisationInterval, got)
-	}
-	f.advance(MinRealisationInterval)
-	if got := f.current(f.tn); got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[1]) || f.changes != 2 {
-		t.Fatalf("realisation %+v after the interval", got)
+	nested := f.current(f.tn)
+	if nested.Shape != route.ShapeNested || nested.Relay != route.NodeID(f.relays[1]) || f.changes != 2 {
+		t.Fatalf("realisation %+v after the failure", nested)
 	}
 	// Direct is tried again after DirectRetry, and wins when it works.
 	f.allow("direct t@10.9.0.2:443")
 	f.advance(DirectRetry)
 	if got := f.current(f.tn); got.Shape != route.ShapeDirect || got.Address != "10.9.0.2:443" {
 		t.Fatalf("direct was not retried: %+v", got)
+	}
+}
+
+// A failed lane through a relay forgets that the relay was reachable: the
+// next evaluation tries it again instead of trusting a cached success.
+func TestPlannerForgetsAFailedRelaysTrials(t *testing.T) {
+	f := newPlanFixture(t)
+	f.allow("direct r", "mapped r1@", "nested r1>", "nested r2>")
+	mapped := f.realise(f.tn)
+	if mapped.Shape != route.ShapeMapped || mapped.Relay != route.NodeID(f.relays[0]) {
+		t.Fatalf("realisation %+v", mapped)
+	}
+	relay := route.HopPlan{Node: route.NodeID(f.relays[0]), Address: mapped.Listen, Shape: route.ShapeRelay}
+	target := route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeMapped}
+	// r1 dies: nothing through it answers any more.
+	f.deny("direct r", "mapped r1@", "nested r1>")
+	f.allow("direct r2", "direct r3", "direct r4")
+	f.observe(relay, target).LaneFailed(errors.New("gone"))
+	f.run()
+	got := f.current(f.tn)
+	if got.Relay == route.NodeID(f.relays[0]) || got.Shape == route.ShapeNone {
+		t.Fatalf("realisation %+v after r1 died", got)
 	}
 }
 

@@ -361,13 +361,13 @@ func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked boo
 	moved := false
 	switch {
 	case t.decided && t.current == choice:
-	case t.decided && now.Sub(t.changed) < MinRealisationInterval && !(t.stopgap && choice.Shape == route.ShapeMapped):
+	case t.decided && now.Sub(t.changed) < MinRealisationInterval && !t.failed && !(t.stopgap && choice.Shape == route.ShapeMapped):
 		later(t.changed.Add(MinRealisationInterval))
 		p.mu.Unlock()
 		return
 	default:
 		t.current, t.decided, t.changed, moved = choice, true, now, true
-		t.stopgap = parked
+		t.stopgap, t.failed = parked, false
 	}
 	switch choice.Shape {
 	case route.ShapeDirect:
