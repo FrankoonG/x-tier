@@ -252,6 +252,41 @@ func (d *nftDriver) Remove(ctx context.Context, k KernelLease) error {
 	return nil
 }
 
+// RemoveLegacyTable implements LegacyKernelRemover: it flushes the table's
+// activation set, deletes the conntrack entries of the lease's zone and mark
+// (operator-reserved to this owner; never a global flush), deletes the table
+// by handle when its ownership comment matches, and reads back that neither
+// the table nor such an entry remains.
+func (d *nftDriver) RemoveLegacyTable(ctx context.Context, t LegacyKernelTable) error {
+	probe := KernelLease{Family: t.Family, Table: t.Table, Ownership: t.Ownership}
+	table, exists, err := d.inspect(ctx, probe)
+	if err != nil {
+		return err
+	}
+	if exists {
+		drop, _ := json.Marshal(nftObject{"nftables": []any{nftObject{"flush": nftObject{"set": nftObject{"family": t.Family, "table": t.Table, "name": "active"}}}}})
+		// A table that never got its set (an interrupted install) cannot
+		// be flushed; deleting the table below still removes it.
+		_ = d.run(ctx, d.nft, []string{"--json", "--file", "-"}, drop)
+	}
+	_ = d.run(ctx, d.conntrack, legacyConntrackArguments(t, "--delete"), nil)
+	if exists {
+		remove, _ := json.Marshal(nftObject{"nftables": []any{nftObject{"delete": nftObject{"table": nftObject{"family": t.Family, "handle": table.Handle}}}}})
+		if result := d.run(ctx, d.nft, []string{"--json", "--file", "-"}, remove); result.err != nil {
+			return errors.Join(ErrUncertain, result.err)
+		}
+		if _, present, err := d.inspect(ctx, probe); err != nil || present {
+			return errors.Join(ErrUncertain, err)
+		}
+		_ = d.run(ctx, d.conntrack, legacyConntrackArguments(t, "--delete"), nil)
+	}
+	remaining := d.run(ctx, d.conntrack, legacyConntrackArguments(t, "--dump"), nil)
+	if remaining.err != nil || len(bytes.TrimSpace(remaining.output)) != 0 {
+		return errors.Join(ErrUncertain, remaining.err)
+	}
+	return nil
+}
+
 func (d *nftDriver) Counters(ctx context.Context, k KernelLease) (Statistics, error) {
 	if err := validateKernelLease(k); err != nil {
 		return Statistics{}, err

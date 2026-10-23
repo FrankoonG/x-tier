@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 type memoryJournal struct {
@@ -36,21 +37,32 @@ func (m *memoryJournal) Save(_ context.Context, raw []byte) error {
 	m.raw = bytes.Clone(raw)
 	return nil
 }
+
+// testRealm is a fixed canonical realm ID.
+const testRealm realm.RealmID = "realm-aaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func testPrincipal() realm.Principal {
+	return realm.Principal{Class: realm.ClassRealm, Tree: realm.TreeOf(testRealm), Realm: testRealm, Epoch: 3, Tier: realm.TierFullControl}
+}
+
 func testSpec(t *testing.T, protocol Protocol) Spec {
 	t.Helper()
-	ids := make([]identity.NodeID, 3)
-	for i := range ids {
-		seed, err := identity.NewNodeSeed(bytes.Repeat([]byte{byte(i + 1)}, 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		root, err := identity.FromSeed(seed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids[i] = root.NodeID()
+	seed, err := identity.NewNodeSeed(bytes.Repeat([]byte{3}, 32))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return Spec{ID: "lease-one", BookID: strings.Repeat("a", 64), Origin: ids[0], Forward: ids[1], TargetNode: ids[2], OrderedHops: ids, ManifestDigest: strings.Repeat("b", 64), CheckpointDigest: strings.Repeat("c", 64), AuthorizationRevision: 1, TargetInboundID: "node-entry", TargetLocatorID: "direct-one", Protocol: protocol, Listen: netip.MustParseAddrPort("127.0.0.1:34101"), Target: netip.MustParseAddrPort("127.0.0.1:34102"), SourceIP: netip.MustParseAddr("127.0.0.1"), Ingress: IngressFilter{Prefix: netip.MustParsePrefix("127.0.0.1/32")}, ExpiresAt: time.Now().UTC().Add(time.Minute), Limits: Limits{MaxBytes: 1 << 20, ByteRate: 1 << 20, PacketRate: 1000, OpenRate: 10, MaxFlows: 4, IdleTimeout: 5 * time.Second, MaxDatagram: 1200, AmplificationFactor: 1}}
+	root, err := identity.FromSeed(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{ID: "lease-one", RealmID: testRealm, Principal: testPrincipal(), Epoch: 3, TargetNode: root.NodeID(), TargetInboundID: "node-entry", Protocol: protocol, Listen: netip.MustParseAddrPort("127.0.0.1:34101"), SourceIP: netip.MustParseAddr("127.0.0.1"), Ingress: IngressFilter{Prefix: netip.MustParsePrefix("127.0.0.1/32")}, ExpiresAt: time.Now().UTC().Add(time.Minute), Limits: Limits{MaxBytes: 1 << 20, ByteRate: 1 << 20, PacketRate: 1000, OpenRate: 10, MaxFlows: 4, IdleTimeout: MinIdleTimeout, MaxDatagram: 1200, AmplificationFactor: 1}}
+	setTarget(&spec, netip.MustParseAddrPort("127.0.0.1:34102"))
+	return spec
+}
+
+// setTarget points a spec at target, as published.
+func setTarget(spec *Spec, target netip.AddrPort) {
+	spec.Target, spec.TargetLocatorID = target, target.String()
 }
 func testAuthority(revocation context.Context) Authorizer {
 	return func(ctx context.Context, s Spec, _ Phase) (Evidence, error) {
@@ -116,7 +128,7 @@ func TestTCPForwardCarriesOpaqueBytesFencesRenewAndJoinsRevocation(t *testing.T)
 	o := testOwner(t, &memoryJournal{}, testAuthority(revocation), nil)
 	spec := testSpec(t, TCP)
 	spec.Listen = reserveTestPort(t, TCP)
-	spec.Target = target.Addr().(*net.TCPAddr).AddrPort()
+	setTarget(&spec, target.Addr().(*net.TCPAddr).AddrPort())
 	spec.Preference = []Backend{UserspaceStream}
 	view, err := o.Create(ctx, spec)
 	if err != nil {
@@ -190,7 +202,7 @@ func TestUDPForwardPreservesDatagramsFiltersSourceAndBoundsAmplification(t *test
 	o := testOwner(t, &memoryJournal{}, testAuthority(context.Background()), nil)
 	spec := testSpec(t, UDP)
 	spec.Listen = reserveTestPort(t, UDP)
-	spec.Target = target.LocalAddr().(*net.UDPAddr).AddrPort()
+	setTarget(&spec, target.LocalAddr().(*net.UDPAddr).AddrPort())
 	spec.Preference = []Backend{UserspacePacket}
 	spec.Ingress.SourcePort = client.LocalAddr().(*net.UDPAddr).AddrPort().Port()
 	view, err := o.Create(ctx, spec)
@@ -229,7 +241,7 @@ func TestUDPForwardPreservesDatagramsFiltersSourceAndBoundsAmplification(t *test
 	}
 }
 
-func TestJournalFailureCannotStartForwardingAndUntrustedExactIsDenied(t *testing.T) {
+func TestJournalFailureCannotStartForwardingAndUnknownBindingIsDenied(t *testing.T) {
 	store := &memoryJournal{}
 	o := testOwner(t, store, testAuthority(context.Background()), nil)
 	store.fail = true
@@ -241,12 +253,14 @@ func TestJournalFailureCannotStartForwardingAndUntrustedExactIsDenied(t *testing
 	store = &memoryJournal{}
 	authority := func(ctx context.Context, s Spec, phase Phase) (Evidence, error) {
 		e, _ := testAuthority(context.Background())(ctx, s, phase)
-		e.Binding = ExactTuple
+		// An exact source tuple needed a proof from the removed node
+		// session layer; no authorizer can claim it any more.
+		e.Binding = "exact_tuple"
 		return e, nil
 	}
 	o = testOwner(t, store, authority, nil)
 	if _, err := o.Create(context.Background(), spec); !errors.Is(err, ErrDenied) {
-		t.Fatal("self-asserted exact binding without socket proof accepted", err)
+		t.Fatal("a binding other than source prefix was accepted", err)
 	}
 }
 
@@ -274,7 +288,7 @@ func TestScopeAndJournalBindEveryImmutableEndpointAndQuota(t *testing.T) {
 	if ScopeDigest(later) != scope {
 		t.Fatal("renewable expiry changed immutable scope")
 	}
-	for _, mutate := range []func(*Spec){func(s *Spec) { s.Target = netip.MustParseAddrPort("127.0.0.1:34567") }, func(s *Spec) { s.Limits.MaxFlows++ }, func(s *Spec) { s.ManifestDigest = strings.Repeat("e", 64) }, func(s *Spec) { s.Ingress.SourcePort = 34567 }, func(s *Spec) { s.OrderedHops[0], s.OrderedHops[2] = s.OrderedHops[2], s.OrderedHops[0] }} {
+	for _, mutate := range []func(*Spec){func(s *Spec) { s.Target = netip.MustParseAddrPort("127.0.0.1:34567") }, func(s *Spec) { s.Limits.MaxFlows++ }, func(s *Spec) { s.Principal.Epoch++ }, func(s *Spec) { s.Ingress.SourcePort = 34567 }, func(s *Spec) { s.TargetInboundID = "other-entry" }, func(s *Spec) { s.Principal.Class, s.Principal.Tier = realm.ClassStale, "" }} {
 		changed := cloneSpec(spec)
 		mutate(&changed)
 		if ScopeDigest(changed) == scope {
@@ -283,11 +297,14 @@ func TestScopeAndJournalBindEveryImmutableEndpointAndQuota(t *testing.T) {
 	}
 	generation := strings.Repeat("d", 32)
 	r := record{View: View{Handle: Handle{ID: spec.ID, OwnerGeneration: generation, Generation: generation, Fence: 1}, Spec: spec, Backend: UserspacePacket, Binding: SourcePrefix, State: "active"}, ScopeDigest: scope, AuthorityGeneration: "fixture"}
-	raw, _ := json.Marshal(journal{Version: 1, Records: []record{r}})
+	raw, _ := json.Marshal(journal{Version: JournalVersion, Records: []record{r}})
 	if err := ValidateJournal(raw); err != nil {
 		t.Fatal(err)
 	}
-	duplicate := bytes.Replace(raw, []byte(`"version":1`), []byte(`"version":1,"version":1`), 1)
+	duplicate := bytes.Replace(raw, []byte(`"version":2`), []byte(`"version":2,"version":2`), 1)
+	if !errors.Is(ValidateJournal(bytes.Replace(raw, []byte(`"version":2`), []byte(`"version":1`), 1)), ErrJournal) {
+		t.Fatal("a version 1 journal was loaded as current")
+	}
 	if !errors.Is(ValidateJournal(duplicate), ErrJournal) {
 		t.Fatal("duplicate journal fields accepted")
 	}

@@ -1,16 +1,21 @@
-// Package forwarding owns finite opaque forwarding leases. It never terminates
-// Xray, NodeSession, or Rendr, and a source tuple never becomes node identity.
+// Package forwarding owns finite opaque forwarding leases: the port mappings
+// a transit node grants (13 §5). It never terminates Xray or Rendr, and a
+// source address never becomes node identity: a lease is granted to an
+// inbound principal (a realm and a class, 12 §9.3), not to a node.
 package forwarding
 
 import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
 const (
@@ -18,9 +23,19 @@ const (
 	OperationTimeout     = 5 * time.Second
 	AuthorizationTimeout = time.Second
 	MaxLeases            = 64
-	MaxFlows             = 1024
-	MaxDatagram          = 65507
-	MaxJournalBytes      = 1 << 20
+	// MaxFlows bounds the concurrent flows of one lease.
+	MaxFlows = 1024
+	// MaxOwnerFlows bounds the flows reserved by all leases of one owner:
+	// every lease at the transit default of 64 flows (13 §5.6).
+	MaxOwnerFlows   = MaxLeases * 64
+	MaxDatagram     = 65507
+	MaxJournalBytes = 1 << 20
+	// MinIdleTimeout is the shortest per-flow idle timeout a lease may
+	// carry: longer than Rendr's passive retention of 34 s (13 §9.5).
+	MinIdleTimeout = time.Minute
+	// JournalVersion is the lease journal format. Version 1 leases were
+	// authorised by relay circuits; they are only swept (SweepLegacyKernel).
+	JournalVersion = 2
 )
 
 var (
@@ -64,12 +79,12 @@ const (
 	PacketEndToEnd Semantics = "packet_end_to_end"
 )
 
+// BindingStrength says how a lease's ingress is bound to its requester. Only
+// a source prefix exists: an exact source tuple needed a proof from the
+// removed node session layer (13 §5.7).
 type BindingStrength string
 
-const (
-	ExactTuple   BindingStrength = "exact_tuple"
-	SourcePrefix BindingStrength = "source_prefix"
-)
+const SourcePrefix BindingStrength = "source_prefix"
 
 type Phase string
 
@@ -93,9 +108,8 @@ type Limits struct {
 	MaxFlows    int           `json:"max_flows"`
 	IdleTimeout time.Duration `json:"idle_timeout"`
 	MaxDatagram int           `json:"max_datagram"`
-	// AmplificationFactor is enforced by the userspace packet backend. Kernel
-	// UDP requires verified exact ingress and has PPS/byte/conntrack limits;
-	// its status explicitly reports no userspace reply-credit enforcement.
+	// AmplificationFactor is enforced by the userspace packet backend, the
+	// only backend UDP uses (13 §5.1).
 	AmplificationFactor uint32 `json:"amplification_factor"`
 }
 type PortRange struct {
@@ -103,10 +117,10 @@ type PortRange struct {
 	Last  uint16 `json:"last"`
 }
 
-// KernelSpec names resources reserved for this operator/forwarding owner.
-// Authorize must verify interface/source ownership and zone/mark/range allocation.
-// It must reject punched sockets/native handoff and interfaces with offload that
-// can bypass per-packet lease checks; no automatic host sysctl change is made.
+// KernelSpec names resources the operator reserved for kernel forwarding
+// (transit.kernel, 13 §5.9): the interfaces, a conntrack zone, a mark and a
+// source port range. Interfaces with offload that can bypass per-packet lease
+// checks are rejected; no host sysctl or firewall is changed automatically.
 type KernelSpec struct {
 	IngressInterface string    `json:"ingress_interface"`
 	EgressInterface  string    `json:"egress_interface"`
@@ -115,42 +129,55 @@ type KernelSpec struct {
 	EgressPorts      PortRange `json:"egress_ports"`
 }
 
-type Spec struct {
-	ID                    string            `json:"id"`
-	BookID                string            `json:"book_id"`
-	Origin                identity.NodeID   `json:"origin"`
-	Forward               identity.NodeID   `json:"forward"`
-	TargetNode            identity.NodeID   `json:"target_node"`
-	OrderedHops           []identity.NodeID `json:"ordered_hops"`
-	ManifestDigest        string            `json:"manifest_digest"`
-	CheckpointDigest      string            `json:"checkpoint_digest"`
-	AuthorizationRevision uint64            `json:"authorization_revision"`
-	TargetInboundID       string            `json:"target_inbound_id"`
-	TargetLocatorID       string            `json:"target_locator_id"`
-	Protocol              Protocol          `json:"protocol"`
-	Listen                netip.AddrPort    `json:"listen"`
-	Target                netip.AddrPort    `json:"target"`
-	SourceIP              netip.Addr        `json:"source_ip"`
-	Ingress               IngressFilter     `json:"ingress"`
-	ExpiresAt             time.Time         `json:"expires_at"`
-	Limits                Limits            `json:"limits"`
-	Preference            []Backend         `json:"preference,omitempty"`
-	RequireEndToEndTCP    bool              `json:"require_end_to_end_tcp"`
-	RequireWirePacketRate bool              `json:"require_wire_packet_rate"`
-	RequireExactIngress   bool              `json:"require_exact_ingress"`
-	Kernel                *KernelSpec       `json:"kernel,omitempty"`
+// ValidateKernelSpec checks an operator's kernel reservation on its own.
+func ValidateKernelSpec(k KernelSpec) error {
+	if !validID(k.IngressInterface) || !validID(k.EgressInterface) || len(k.IngressInterface) > 15 || len(k.EgressInterface) > 15 || k.ConntrackZone == 0 || k.FlowMark == 0 || k.EgressPorts.First == 0 || k.EgressPorts.Last < k.EgressPorts.First || int(k.EgressPorts.Last)-int(k.EgressPorts.First)+1 > MaxFlows {
+		return ErrInvalid
+	}
+	return nil
 }
 
-// Evidence is returned only by the parent's trusted governance/manifest/
-// channel-receipt validator, never decoded from network input. ExactTuple needs
-// verified B-directed socket/preflight evidence named by SourceProofDigest.
+// Spec is one lease (13 §5.7): who asked for it (the principal and the realm
+// whose directory names the target), which published inbound address of
+// which node it reaches, where it listens and its budget. It carries no
+// secret.
+type Spec struct {
+	ID string `json:"id"`
+	// RealmID is the realm the principal's account belongs to: this node's
+	// realm in the tree whose directory names the target.
+	RealmID realm.RealmID `json:"realm_id"`
+	// Principal is the requester's inbound principal, for quota and
+	// revocation. Only realm and grant principals hold leases.
+	Principal realm.Principal `json:"principal"`
+	// Epoch is the epoch of the credential the request came with; a new
+	// epoch revokes the lease.
+	Epoch           realm.Epoch     `json:"epoch"`
+	TargetNode      identity.NodeID `json:"target_node"`
+	TargetInboundID string          `json:"target_inbound_id"`
+	// TargetLocatorID is the target address exactly as the target node
+	// published it; it must name Target.
+	TargetLocatorID       string         `json:"target_locator_id"`
+	Protocol              Protocol       `json:"protocol"`
+	Listen                netip.AddrPort `json:"listen"`
+	Target                netip.AddrPort `json:"target"`
+	SourceIP              netip.Addr     `json:"source_ip"`
+	Ingress               IngressFilter  `json:"ingress"`
+	ExpiresAt             time.Time      `json:"expires_at"`
+	Limits                Limits         `json:"limits"`
+	Preference            []Backend      `json:"preference,omitempty"`
+	RequireEndToEndTCP    bool           `json:"require_end_to_end_tcp"`
+	RequireWirePacketRate bool           `json:"require_wire_packet_rate"`
+	Kernel                *KernelSpec    `json:"kernel,omitempty"`
+}
+
+// Evidence is returned only by the transit service's authorizer, never
+// decoded from network input.
 type Evidence struct {
-	ScopeDigest       string
-	Generation        string
-	Binding           BindingStrength
-	SourceProofDigest string
-	ValidUntil        time.Time
-	Revocation        context.Context
+	ScopeDigest string
+	Generation  string
+	Binding     BindingStrength
+	ValidUntil  time.Time
+	Revocation  context.Context
 }
 
 // Authorizer must honor context and cancel the returned immutable generation's
@@ -230,7 +257,6 @@ func validIP(ip netip.Addr) bool {
 }
 func validEndpoint(ep netip.AddrPort) bool { return validIP(ep.Addr()) && ep.Port() != 0 }
 func cloneSpec(s Spec) Spec {
-	s.OrderedHops = append([]identity.NodeID(nil), s.OrderedHops...)
 	s.Preference = append([]Backend(nil), s.Preference...)
 	if s.Kernel != nil {
 		k := *s.Kernel
@@ -239,32 +265,47 @@ func cloneSpec(s Spec) Spec {
 	return s
 }
 
+// validPrincipal accepts the principals that may hold a lease: a valid realm
+// or grant principal of realm id at epoch.
+func validPrincipal(p realm.Principal, id realm.RealmID, epoch realm.Epoch) bool {
+	if p.Validate() != nil || p.Class != realm.ClassRealm && p.Class != realm.ClassGrant {
+		return false
+	}
+	return p.Realm == id && p.Epoch == epoch
+}
+
+// validLocator reports that locator is a published address of target: the
+// same port, and the same address unless the host is a name, which the
+// verifier resolved to target before proving it.
+func validLocator(locator string, target netip.AddrPort) bool {
+	host, portText, err := net.SplitHostPort(locator)
+	if err != nil || len(locator) > 255 || portText != strconv.FormatUint(uint64(target.Port()), 10) || host == "" {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Zone() == "" && ip.Unmap() == target.Addr()
+	}
+	for _, c := range host {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func ValidateSpec(s Spec) error {
-	if !validID(s.ID) || !validHex(s.BookID, 32) || !validHex(s.ManifestDigest, 32) || !validHex(s.CheckpointDigest, 32) || s.AuthorizationRevision == 0 || !validID(s.TargetInboundID) || !validID(s.TargetLocatorID) || s.Protocol != TCP && s.Protocol != UDP || !validEndpoint(s.Listen) || !validEndpoint(s.Target) || !validIP(s.SourceIP) || s.Listen == s.Target || s.Listen.Addr().Is4() != s.Target.Addr().Is4() || s.SourceIP.Is4() != s.Target.Addr().Is4() || s.Listen.Addr().IsLinkLocalUnicast() || s.Target.Addr().IsLinkLocalUnicast() || s.SourceIP.IsLinkLocalUnicast() || s.ExpiresAt.IsZero() {
+	if !validID(s.ID) || !s.RealmID.Valid() || !validPrincipal(s.Principal, s.RealmID, s.Epoch) || !validID(s.TargetInboundID) || s.Protocol != TCP && s.Protocol != UDP || !validEndpoint(s.Listen) || !validEndpoint(s.Target) || !validIP(s.SourceIP) || s.Listen == s.Target || s.Listen.Addr().Is4() != s.Target.Addr().Is4() || s.SourceIP.Is4() != s.Target.Addr().Is4() || s.Listen.Addr().IsLinkLocalUnicast() || s.Target.Addr().IsLinkLocalUnicast() || s.SourceIP.IsLinkLocalUnicast() || s.ExpiresAt.IsZero() {
+		return ErrInvalid
+	}
+	if _, err := identity.ParseNodeID(string(s.TargetNode)); err != nil || !validLocator(s.TargetLocatorID, s.Target) {
 		return ErrInvalid
 	}
 	if !s.Ingress.Prefix.IsValid() || s.Ingress.Prefix != s.Ingress.Prefix.Masked() || s.Ingress.Prefix.Bits() == 0 || s.Ingress.Prefix.Addr().Is4() != s.Listen.Addr().Is4() || !validIP(s.Ingress.Prefix.Addr()) {
 		return ErrInvalid
 	}
-	if len(s.OrderedHops) < 3 || len(s.OrderedHops) > 16 || s.OrderedHops[0] != s.Origin {
-		return ErrInvalid
-	}
-	index := -1
-	seen := map[identity.NodeID]bool{}
-	for i, id := range s.OrderedHops {
-		if _, err := identity.ParseNodeID(string(id)); err != nil || seen[id] {
-			return ErrInvalid
-		}
-		seen[id] = true
-		if id == s.Forward {
-			index = i
-		}
-	}
-	if index < 1 || index+1 >= len(s.OrderedHops) || s.OrderedHops[index+1] != s.TargetNode {
-		return ErrInvalid
-	}
 	l := s.Limits
-	if l.MaxBytes < 1 || l.MaxBytes > 1<<50 || l.ByteRate < 1 || l.ByteRate > 1<<40 || l.PacketRate < 1 || l.PacketRate > 1<<20 || l.OpenRate < 1 || l.OpenRate > 1<<16 || l.MaxFlows < 1 || l.MaxFlows > MaxFlows || l.IdleTimeout < time.Second || l.IdleTimeout > 10*time.Minute || l.MaxDatagram < 1 || l.MaxDatagram > MaxDatagram || l.AmplificationFactor < 1 || l.AmplificationFactor > 3 {
+	if l.MaxBytes < 1 || l.MaxBytes > 1<<50 || l.ByteRate < 1 || l.ByteRate > 1<<40 || l.PacketRate < 1 || l.PacketRate > 1<<20 || l.OpenRate < 1 || l.OpenRate > 1<<16 || l.MaxFlows < 1 || l.MaxFlows > MaxFlows || l.IdleTimeout < MinIdleTimeout || l.IdleTimeout > 10*time.Minute || l.MaxDatagram < 1 || l.MaxDatagram > MaxDatagram || l.AmplificationFactor < 1 || l.AmplificationFactor > 3 {
 		return ErrInvalid
 	}
 	if len(s.Preference) > 3 {
@@ -275,12 +316,14 @@ func ValidateSpec(s Spec) error {
 		if b != KernelNFT && b != UserspaceStream && b != UserspacePacket || unique[b] {
 			return ErrInvalid
 		}
-		unique[b] = true
-	}
-	if k := s.Kernel; k != nil {
-		if !validID(k.IngressInterface) || !validID(k.EgressInterface) || len(k.IngressInterface) > 15 || len(k.EgressInterface) > 15 || k.ConntrackZone == 0 || k.FlowMark == 0 || k.EgressPorts.First == 0 || k.EgressPorts.Last < k.EgressPorts.First || int(k.EgressPorts.Last)-int(k.EgressPorts.First)+1 > MaxFlows {
+		// UDP never uses the kernel backend (13 §5.1).
+		if b == KernelNFT && s.Protocol == UDP {
 			return ErrInvalid
 		}
+		unique[b] = true
+	}
+	if k := s.Kernel; k != nil && (s.Protocol != TCP || ValidateKernelSpec(*k) != nil) {
+		return ErrInvalid
 	}
 	return nil
 }
@@ -292,5 +335,5 @@ func normalizedPreference(s Spec) []Backend {
 	if s.Protocol == TCP {
 		return []Backend{KernelNFT, UserspaceStream}
 	}
-	return []Backend{KernelNFT, UserspacePacket}
+	return []Backend{UserspacePacket}
 }

@@ -136,3 +136,13 @@ func conntrackArguments(k KernelLease, operation string) []string {
 	}
 	return args
 }
+
+// legacyConntrackArguments selects the entries of a version 1 lease by its
+// reserved zone and mark alone: the sweep has no live spec to name tuples.
+func legacyConntrackArguments(t LegacyKernelTable, operation string) []string {
+	family := "ipv4"
+	if t.Family == "ip6" {
+		family = "ipv6"
+	}
+	return []string{operation, "--family", family, "--zone", strconv.Itoa(int(t.ConntrackZone)), "--mark", strconv.FormatUint(uint64(t.FlowMark), 10), "--proto", string(t.Protocol)}
+}
