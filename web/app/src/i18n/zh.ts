@@ -3039,7 +3039,7 @@ export const zh: Dictionary = {
   'realm.member.current': '当前 · {epoch}',
   'realm.member.currentPlain': '当前',
   'realm.reach.public': '公网地址',
-  'realm.reach.relayOnly': '仅可经中转',
+  'realm.reach.relayOnly': '无公网地址',
   'realm.reach.publicShort': '公网',
   'realm.reach.private': '私网',
   'realm.link.direct': '直连',

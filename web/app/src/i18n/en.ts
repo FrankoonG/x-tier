@@ -3039,7 +3039,7 @@ export const en = {
   'realm.member.current': 'Current · {epoch}',
   'realm.member.currentPlain': 'Current',
   'realm.reach.public': 'Public address',
-  'realm.reach.relayOnly': 'Only via transit',
+  'realm.reach.relayOnly': 'No public address',
   'realm.reach.publicShort': 'Public',
   'realm.reach.private': 'Private',
   'realm.link.direct': 'Direct',

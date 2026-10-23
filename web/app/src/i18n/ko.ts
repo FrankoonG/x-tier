@@ -3039,7 +3039,7 @@ export const ko: Dictionary = {
   'realm.member.current': '최신 · {epoch}',
   'realm.member.currentPlain': '최신',
   'realm.reach.public': '공인 주소',
-  'realm.reach.relayOnly': '중계로만',
+  'realm.reach.relayOnly': '공인 주소 없음',
   'realm.reach.publicShort': '공인',
   'realm.reach.private': '사설',
   'realm.link.direct': '직접',

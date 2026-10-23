@@ -50,7 +50,7 @@ type TabKey = 'members' | 'events' | 'credentials';
 const TABS: readonly TabKey[] = ['members', 'events', 'credentials'];
 
 export function Realm() {
-  const { revision, epoch, refresh } = useControl();
+  const { revision, epoch, refresh, local } = useControl();
   const query = useScreenQuery();
   const navigate = useNavigate();
   const { t } = useT();
@@ -96,7 +96,9 @@ export function Realm() {
     return new Map(seenNames.current);
   }, [memberRows]);
   const nameOf = (node: string) => names.get(node) || undefined;
-  const nodeLabel = (node: string) => nameOf(node) || shortNodeId(node);
+  // This node is named as such even where its realm roster is gone (removed).
+  const selfId = local?.identity.node_id;
+  const nodeLabel = (node: string) => nameOf(node) || (node === selfId ? t('realm.member.thisNode') : shortNodeId(node));
   // A realm this node was removed from keeps only its history: the roster it
   // last saw is stale and nothing on it can be acted on (16 §3.11).
   const visibleTabs = TABS.filter((key) => (key === 'members' && !kicked) || (key === 'events' && showEvents) || (key === 'credentials' && showCredentials));
