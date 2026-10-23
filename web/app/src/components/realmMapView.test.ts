@@ -45,6 +45,8 @@ test('from below a last layer the realms above the cut are dashed', () => {
   assert.deepEqual([...aboveCut(view)], [id('p')]);
   const fromP = { ...view, self_realm: id('p') };
   assert.equal(aboveCut(fromP).size, 0);
+  const fromC = { ...view, self_realm: id('c') };
+  assert.equal(aboveCut(fromC).size, 0, "a mark on this node's own realm cuts only below it");
 });
 
 test('revealing a deep realm opens every realm above it', () => {

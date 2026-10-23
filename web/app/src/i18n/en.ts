@@ -3553,6 +3553,16 @@ export const en = {
   'routes.st.method': 'Way',
   'routes.st.sharedFate': 'Shares a transit node with {paths}: if it fails, they fail together.',
   'routes.ed.bondSharedRelay': 'Paths {paths} of this bond pass the same transit node, so their bandwidth does not add up.',
+  'realm.event.split': 'Split',
+  'realm.event.adopted': 'Adopted a realm',
+  'realm.event.adopted_by': 'Adopted by a realm',
+  'realm.event.released': 'Released a realm',
+  'realm.event.handed_over': 'Key handed over',
+  'realm.event.position_changed': 'Position changed',
+  'realm.event.under': 'Under {realm}',
+  'realm.event.underLast': 'Under {realm}, as a last layer',
+  'realm.event.top': 'Top realm',
+  'realm.event.topLast': 'Top realm, marked last layer',
 } as const;
 
 export type MessageKey = keyof typeof en;

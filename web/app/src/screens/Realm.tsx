@@ -319,7 +319,11 @@ export function Realm() {
     } },
     { key: 'actor', header: t('realm.col.actor'), width: 180, cell: (event) => event.actor ? nodeLabel(event.actor) : <Absent /> },
     { key: 'nodes', header: t('realm.col.subject'), cell: (event) => event.nodes?.length ? event.nodes.map(nodeLabel).join(t('bulk.separator'))
-      : event.code ? <Code variant="plain">{event.code}</Code> : <Absent /> },
+      : event.code ? <Code variant="plain">{event.code}</Code>
+        // A tree event names the other realm; a position change its new parent and mark.
+        : event.kind === 'position_changed' ? (event.realm ? t(event.last_layer ? 'realm.event.underLast' : 'realm.event.under', { realm: realmName(event.realm) })
+          : t(event.last_layer ? 'realm.event.topLast' : 'realm.event.top'))
+          : event.realm ? realmName(event.realm) : <Absent /> },
     { key: 'epoch', header: t('realm.col.epochChange'), width: 130, cell: (event) => event.from_epoch !== undefined && event.to_epoch !== undefined && event.from_epoch !== event.to_epoch
       ? <span style={{ fontVariantNumeric: 'tabular-nums' }}>{event.from_epoch} → {event.to_epoch}</span>
       : event.to_epoch !== undefined ? <span style={{ fontVariantNumeric: 'tabular-nums' }}>{event.to_epoch}</span> : <Absent /> },

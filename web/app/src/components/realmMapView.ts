@@ -74,10 +74,12 @@ export function aboveCut(view: TreeView): Set<string> {
   const realms = realmIndex(view);
   const out = new Set<string>();
   let crossed = false;
-  for (const id of selfChain(view)) {
+  // A mark on this node's own realm cuts only below it (10 §6): the realms
+  // above are past the cut once a last layer lies strictly between.
+  selfChain(view).forEach((id, index) => {
     if (crossed) out.add(id);
-    if (realms.get(id)?.last_layer) crossed = true;
-  }
+    if (index > 0 && realms.get(id)?.last_layer) crossed = true;
+  });
   return out;
 }
 
