@@ -37,8 +37,13 @@ func TestGroupLanesReachingAnotherInstanceAreRefusedWithInstanceMismatch(t *test
 		t.Fatal(err)
 	}
 
-	// Lane "a" reaches the bound instance until it is cut; lane "b" waits
+	// Lane "a" reaches the bound instance until it is cut; lane "b" is down
 	// until the session has opened on "a" and then reaches the other one.
+	// A dial of "b" before that fails at once rather than waiting: the
+	// opening race (internal/sched) starts an OPEN on "b" when "a" has not
+	// won within its stagger, and a waiting attempt would deliver that OPEN
+	// to the other instance later, which admits it as a race loser. That
+	// is the race, not the instance check this test is about.
 	var mu sync.Mutex
 	var aCut bool
 	var aConns []net.Conn
@@ -68,8 +73,8 @@ func TestGroupLanesReachingAnotherInstanceAreRefusedWithInstanceMismatch(t *test
 	laneB := func(ctx context.Context) (net.Conn, error) {
 		select {
 		case <-releaseB:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		default:
+			return nil, errors.New("lane b is not up yet")
 		}
 		bDials.Add(1)
 		return inject(ctx, other)
