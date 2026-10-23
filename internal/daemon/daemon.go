@@ -109,6 +109,10 @@ type Daemon struct {
 	lease         *instanceLease
 	stateStore    *statestore.Store
 	reconcileDone chan struct{}
+	// reconcileWake makes the reconcile loop look at once instead of at
+	// its next tick (wakeReconcile); nil in tests that build a Daemon by
+	// hand, where the tick alone drives it.
+	reconcileWake chan struct{}
 
 	stateMu        sync.RWMutex
 	state          controlapi.DaemonState
@@ -235,6 +239,7 @@ func start(ctx context.Context, opts Options, startPlane runtimePlaneStarter) (*
 		},
 		done:                       make(chan struct{}),
 		reconcileDone:              make(chan struct{}),
+		reconcileWake:              make(chan struct{}, 1),
 		retryDelay:                 100 * time.Millisecond,
 		shutdownLimit:              defaultRuntimePlaneShutdownLimit,
 		configReadFailureTolerance: normalizedConfigReadFailureTolerance(opts.ConfigReadFailureTolerance),
@@ -964,6 +969,7 @@ func (d *Daemon) reconcileLoop(initialRevision int64) {
 		case <-d.ctx.Done():
 			return
 		case <-ticker.C:
+		case <-d.reconcileWake:
 		}
 		d.applyPersistMu.Lock()
 		if err := d.ctx.Err(); err != nil {
@@ -1103,6 +1109,19 @@ func (d *Daemon) reconcileLoop(initialRevision int64) {
 			d.refreshOperationalStateFrom(cfg.Revision, configuredDigest, appliedStatus)
 		}
 		d.applyPersistMu.Unlock()
+	}
+}
+
+// wakeReconcile has the reconcile loop look at once. The realm service
+// calls it when its keys or route inputs move, so a rotation reaches this
+// node's listeners without waiting for the next tick. It never blocks.
+func (d *Daemon) wakeReconcile() {
+	if d == nil || d.reconcileWake == nil {
+		return
+	}
+	select {
+	case d.reconcileWake <- struct{}{}:
+	default:
 	}
 }
 

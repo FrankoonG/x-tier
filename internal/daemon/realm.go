@@ -67,10 +67,19 @@ type realmRuntime struct {
 // the identity seed derives; realm keys are bound to the seed's NodeID.
 var errRealmIdentity = errors.New("daemon: configured node identity differs from the identity seed")
 
+// realmHooks connect the realm service to the daemon's reconcile loop.
+type realmHooks struct {
+	// changed is called when the keys or the route inputs moved; it must
+	// not block.
+	changed func()
+	// awaitKeys blocks until the plane applied a key generation.
+	awaitKeys func(ctx context.Context, generation uint64) error
+}
+
 // startRealmRuntime opens the realm service. It returns nil and no error
 // while the node has no identity seed: realms need one, and the operator
 // creates it.
-func startRealmRuntime(ctx context.Context, store *statestore.Store, configuredNode string) (*realmRuntime, error) {
+func startRealmRuntime(ctx context.Context, store *statestore.Store, configuredNode string, hooks realmHooks) (*realmRuntime, error) {
 	seed, err := identity.LoadStoreSeed(store)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -99,7 +108,8 @@ func startRealmRuntime(ctx context.Context, store *statestore.Store, configuredN
 		cancel()
 		return nil, err
 	}
-	service, err := realmsync.Open(realmsync.Config{Store: states, Identity: node, Recipient: recipient.Public(), Dialer: dialer})
+	service, err := realmsync.Open(realmsync.Config{Store: states, Identity: node, Recipient: recipient.Public(), Dialer: dialer,
+		OnKeysChanged: hooks.changed, OnRoutesChanged: hooks.changed, AwaitKeys: hooks.awaitKeys})
 	if err != nil {
 		cancel()
 		_ = dialer.Close()
@@ -140,6 +150,9 @@ type realmState struct {
 	lastSeen  realmInputs
 	applied   realmInputs
 	appliedOK bool
+	// appliedCh is closed, and replaced, whenever the plane applied realm
+	// inputs (awaitRealmKeys).
+	appliedCh chan struct{}
 }
 
 // realmInputs are the realm service generations a compile depends on: the
@@ -191,7 +204,7 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 		return
 	}
 	d.realm.lastAttempt, d.realm.lastNode = now, cfg.Node.NodeID
-	runtime, err := startRealmRuntime(d.ctx, d.stateStore, cfg.Node.NodeID)
+	runtime, err := startRealmRuntime(d.ctx, d.stateStore, cfg.Node.NodeID, realmHooks{changed: d.wakeReconcile, awaitKeys: d.awaitRealmKeys})
 	d.realm.lastError = err
 	if err != nil || runtime == nil {
 		return
@@ -222,6 +235,30 @@ func (d *Daemon) stopRealmRuntime() error {
 		plane.SetRealmHandler(nil)
 	}
 	return runtime.close()
+}
+
+// awaitRealmKeys blocks until the plane applied realm inputs of key
+// generation generation or a later one, or ctx ends: from then on this
+// node's listeners accept that generation's node accounts. The realm
+// service announces a new epoch only after it (realmsync.Config.AwaitKeys).
+func (d *Daemon) awaitRealmKeys(ctx context.Context, generation uint64) error {
+	for {
+		d.realm.mu.Lock()
+		if d.realm.appliedOK && d.realm.applied.keys >= generation {
+			d.realm.mu.Unlock()
+			return nil
+		}
+		if d.realm.appliedCh == nil {
+			d.realm.appliedCh = make(chan struct{})
+		}
+		applied := d.realm.appliedCh
+		d.realm.mu.Unlock()
+		select {
+		case <-applied:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // realmPending reports whether the plane has not yet applied the current
@@ -268,6 +305,10 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		}
 		d.realm.mu.Lock()
 		d.realm.applied, d.realm.appliedOK = current, true
+		if d.realm.appliedCh != nil {
+			close(d.realm.appliedCh)
+			d.realm.appliedCh = nil
+		}
 		d.realm.mu.Unlock()
 	} else if err := d.plane.Apply(ctx, cfg); err != nil {
 		return err
