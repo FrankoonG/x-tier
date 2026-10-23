@@ -88,24 +88,46 @@ function slotBelow(group: PlacedGroup, slot: PlacedSlot): boolean {
   return group.slots.some((s) => s.column === slot.column && s.row === slot.row + 1);
 }
 
+/**
+ * How far a line leaving a group downward keeps from the stem below it. The
+ * stem carries the collapse handle ("2 subgroups"), a pill about 100 world
+ * pixels wide; a line dropped through it would strike its text.
+ */
+export const STEM_CLEAR = 72;
+
 /** From the end's box down into the band below its level. */
 function exitDown(layout: HierarchyLayout, end: RouteEnd, towardX: number): Point[] {
   const r = rectOf(end);
   const cx = centreX(r);
   const by = bandY(layout, depthOf(end));
   const bottom = r.y + r.height;
+  let points: Point[];
   if (end.kind !== 'slot' || !slotBelow(end.group, end.slot)) {
-    return [{ x: cx, y: bottom }, { x: cx, y: by }];
+    points = [{ x: cx, y: bottom }, { x: cx, y: by }];
+  } else {
+    const { itemGap } = layout.options;
+    const gy = bottom + itemGap / 2;
+    const gx = towardX >= cx ? r.x + r.width + itemGap / 2 : r.x - itemGap / 2;
+    points = [
+      { x: cx, y: bottom },
+      { x: cx, y: gy },
+      { x: gx, y: gy },
+      { x: gx, y: by },
+    ];
   }
-  const { itemGap } = layout.options;
-  const gy = bottom + itemGap / 2;
-  const gx = towardX >= cx ? r.x + r.width + itemGap / 2 : r.x - itemGap / 2;
-  return [
-    { x: cx, y: bottom },
-    { x: cx, y: gy },
-    { x: gx, y: gy },
-    { x: gx, y: by },
-  ];
+  if (end.kind !== 'slot') return points;
+  // A card's group with an open subtree has its stem, and the handle on it,
+  // right below: drop beside the stem instead, running along the group's
+  // bottom padding to get there.
+  const stem = layout.stems.find((s) => s.groupId === end.group.id);
+  const dropX = points[points.length - 1]!.x;
+  if (!stem || Math.abs(dropX - stem.x) >= STEM_CLEAR) return points;
+  const g = end.group;
+  const { padding } = layout.options;
+  const side = towardX < stem.x ? -1 : towardX > stem.x ? 1 : dropX <= stem.x ? -1 : 1;
+  const x = Math.min(g.x + g.width - padding / 2, Math.max(g.x + padding / 2, stem.x + side * STEM_CLEAR));
+  const gy = g.y + g.height - padding / 2;
+  return [...points.slice(0, -1), { x: dropX, y: gy }, { x, y: gy }, { x, y: by }];
 }
 
 /**

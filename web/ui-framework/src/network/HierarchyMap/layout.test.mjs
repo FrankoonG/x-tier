@@ -8,7 +8,7 @@ import {
   rectsIntersect,
   segmentCrossesRect,
 } from './layout.ts';
-import { routeBetween, roundedPath, labelAnchor, spreadLabels } from './route.ts';
+import { routeBetween, roundedPath, labelAnchor, spreadLabels, STEM_CLEAR } from './route.ts';
 
 /* Seeded PRNG so a failing property names a reproducible tree. */
 function rng(seed) {
@@ -250,6 +250,30 @@ test('overlay routes between cards in different groups never enter a third box',
       }
       assert.ok(roundedPath(points).startsWith('M'));
       assert.ok(labelAnchor(points));
+    }
+  }
+});
+
+test('an overlay leaving a group keeps clear of the collapse handle on its stem', () => {
+  for (const [parentItems, childItems] of [[1, 1], [2, 1], [3, 2], [1, 4], [7, 1]]) {
+    const layout = computeHierarchyLayout({ groups: [
+      { id: 'p', itemCount: parentItems },
+      { id: 'c', parent: 'p', itemCount: childItems },
+      { id: 'd', parent: 'p', itemCount: 1 },
+    ] });
+    const p = layout.groups.find((g) => g.id === 'p');
+    const c = layout.groups.find((g) => g.id === 'c');
+    const stem = layout.stems.find((s) => s.groupId === 'p');
+    assert.ok(stem);
+    for (const slot of p.slots) {
+      const points = routeBetween(layout, { kind: 'slot', group: p, slot }, { kind: 'slot', group: c, slot: c.slots[0] });
+      for (let i = 1; i < points.length; i += 1) {
+        const a = points[i - 1];
+        const b = points[i];
+        if (a.x !== b.x) continue;
+        const crossesHandle = Math.min(a.y, b.y) < stem.y + 12 && Math.max(a.y, b.y) > stem.y - 12;
+        if (crossesHandle) assert.ok(Math.abs(a.x - stem.x) >= STEM_CLEAR, `${parentItems}/${childItems}: drops ${Math.abs(a.x - stem.x)} from the stem`);
+      }
     }
   }
 });
