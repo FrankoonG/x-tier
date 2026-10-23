@@ -51,6 +51,9 @@ interface Props {
 
 type Purpose = 'join' | 'adopt';
 
+/** The label column of the token's facts and of both check lists: the longest check name fits on one line. */
+const LABEL_WIDTH = '13rem';
+
 const CHECK_LABEL: Record<string, MessageKey> = {
   not_held: 'realm.check.notHeld',
   token_current: 'realm.check.current',
@@ -245,8 +248,9 @@ export function ImportTokenDialog({ open, onClose, onJoined }: Props) {
             </Field>
             {failure && <FailureNotice failure={failure} />}
             {join && <>
-              <DescriptionList layout="inline" labelWidth="10rem" items={facts} />
-              <StateMatrix layout="stack" size="sm" label={t('realm.preview')} dimensions={joinChecks} />
+              {/* One label width for the facts and the checks, so their values share an edge. */}
+              <DescriptionList layout="inline" labelWidth={LABEL_WIDTH} items={facts} />
+              <StateMatrix layout="stack" size="sm" labelWidth={LABEL_WIDTH} label={t('realm.preview')} dimensions={joinChecks} />
               <InlineMessage variant="warning">{t('realm.effect.tokenGrantsMembership')}</InlineMessage>
             </>}
           </>}
@@ -272,7 +276,7 @@ export function ImportTokenDialog({ open, onClose, onJoined }: Props) {
               </Field>
               {adoptChecking && <InlineMessage variant="info"><Spinner size="sm" /> {t('realm.adoptChecking')}</InlineMessage>}
               {adoptFailure && <FailureNotice failure={adoptFailure} variant="inline" />}
-              {adoptChecks.length > 0 && <StateMatrix layout="stack" size="sm" label={t('realm.adoptChecks')} dimensions={adoptChecks} />}
+              {adoptChecks.length > 0 && <StateMatrix layout="stack" size="sm" labelWidth={LABEL_WIDTH} label={t('realm.adoptChecks')} dimensions={adoptChecks} />}
               {((adoption?.parent === parent && adoption.change.blocked) || adoptFailure) && (
                 <Row gap="var(--stratum-space-5)" justify="space-between" wrap={false}>
                   {adoption?.change.blocked ? <InlineMessage variant="danger">{t('realm.adoptBlocked')}</InlineMessage> : <span />}
