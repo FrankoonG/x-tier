@@ -132,9 +132,24 @@ type realmState struct {
 	// (identity init) is retried at once rather than after realmStartRetry.
 	lastNode  string
 	lastError error
-	// applied is the realm generation the plane last applied, plus one;
-	// zero means none.
-	applied uint64
+	// inputs numbers the realm inputs handed to the plane: it moves
+	// whenever the key generation or the route generation of the realm
+	// service moves (realmInputs). applied is the inputs the plane last
+	// applied; appliedOK is false until it applied any.
+	inputs    uint64
+	lastSeen  realmInputs
+	applied   realmInputs
+	appliedOK bool
+}
+
+// realmInputs are the realm service generations a compile depends on: the
+// keys (12 §12.2) and what routes are compiled from (13 §4.1).
+type realmInputs struct {
+	keys, routes uint64
+}
+
+func realmInputsOf(service *realmsync.Service) realmInputs {
+	return realmInputs{keys: service.KeyGeneration(), routes: service.RouteGeneration()}
 }
 
 // Realms returns the realm service, or nil while it is unavailable (no
@@ -220,9 +235,10 @@ func (d *Daemon) realmPending() bool {
 	if _, ok := d.plane.(realmAwarePlane); !ok {
 		return true
 	}
+	current := realmInputsOf(service)
 	d.realm.mu.Lock()
 	defer d.realm.mu.Unlock()
-	return d.realm.applied != service.KeyGeneration()+1
+	return !d.realm.appliedOK || d.realm.applied != current
 }
 
 // applyPlane applies cfg, with the current realm inputs while the realm
@@ -237,12 +253,21 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		if !ok {
 			return errRealmPlane
 		}
-		generation := service.KeyGeneration()
+		// Read the generations before the inputs, so a change in between
+		// is seen as pending and applied again.
+		current := realmInputsOf(service)
+		d.realm.mu.Lock()
+		if current != d.realm.lastSeen || d.realm.inputs == 0 {
+			d.realm.inputs++
+			d.realm.lastSeen = current
+		}
+		generation := d.realm.inputs
+		d.realm.mu.Unlock()
 		if err := plane.ApplyRealms(ctx, cfg, service.NodeRealms(), service.RouteRealms(), generation); err != nil {
 			return err
 		}
 		d.realm.mu.Lock()
-		d.realm.applied = generation + 1
+		d.realm.applied, d.realm.appliedOK = current, true
 		d.realm.mu.Unlock()
 	} else if err := d.plane.Apply(ctx, cfg); err != nil {
 		return err

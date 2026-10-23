@@ -152,14 +152,16 @@ func TestRealmGenerationIsAppliedLikeARevision(t *testing.T) {
 	if !installed {
 		t.Fatal("realm handler not installed on the plane")
 	}
-	start := service.KeyGeneration()
-	waitApplied(t, plane, func(generation uint64, realms []realm.RealmID) bool { return generation == start && len(realms) == 0 })
+	// The plane is handed a generation that moves whenever the keys (or
+	// the route inputs) of the realm service move.
+	var start uint64
+	waitApplied(t, plane, func(generation uint64, realms []realm.RealmID) bool { start = generation; return len(realms) == 0 })
 	created, err := service.Create("R")
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitApplied(t, plane, func(generation uint64, realms []realm.RealmID) bool {
-		return generation == service.KeyGeneration() && slices.Equal(realms, []realm.RealmID{created.ID})
+		return generation != start && slices.Equal(realms, []realm.RealmID{created.ID})
 	})
 	if _, _, n := plane.last(); n > 3 {
 		t.Fatalf("an unchanged generation was applied again: %d applies", n)
