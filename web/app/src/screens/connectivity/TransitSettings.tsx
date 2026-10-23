@@ -17,7 +17,7 @@
  * ======================================================================== */
 import { useState } from 'react';
 import {
-  Button, Card, CardBody, CardHeader, Disclosure, Field, FormActions, InlineMessage, Input, PageHeader, PortRangeInput, Row, Screen,
+  Button, Card, CardBody, Disclosure, Field, FormActions, InlineMessage, Input, PageHeader, PortRangeInput, Row, Screen,
   SkeletonText, StateMatrix, Switch, Table,
 } from '@stratum/ui';
 import type { TableColumn } from '@stratum/ui';
@@ -101,8 +101,8 @@ export function TransitSettings() {
       {!read.failure && !read.loading && setting === null && (
         <InlineMessage variant="info">{t('transitSettings.notReported')}</InlineMessage>
       )}
+      {/* No card title: the page title already names the one thing on it. */}
       <Card variant="outlined">
-        <CardHeader headingLevel={2} title={t('transitSettings.card')} />
         <CardBody>
           {read.pristine && read.loading ? <SkeletonText lines={6} /> : setting === null ? (
             <StateMatrix layout="stack" label={t('transitSettings.card')} unobservedLabel={t('realm.notObserved')} dimensions={[

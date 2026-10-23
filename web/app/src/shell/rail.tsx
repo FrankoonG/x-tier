@@ -3,7 +3,7 @@
  * foot, whose panel lists its sections. */
 import {
   IconArrowBoth, IconDaemon, IconDiagnostics, IconFilter, IconGlobe, IconIdentity, IconInbound,
-  IconLock, IconOverview, IconPlug, IconRelay, IconSettings, IconSignal, IconTopology, IconTunnel, IconUsers, StatusDot,
+  IconLock, IconOverview, IconPath, IconPlug, IconRelay, IconSettings, IconSignal, IconTopology, IconTunnel, IconUsers, StatusDot,
 } from '@stratum/ui';
 import { useControl } from '../state/store';
 import { useTarget } from '../state/target';
@@ -109,7 +109,7 @@ export function useRailPages(): RailPage[] {
         ] },
         { key: 'routing', title: t('nav.group.routing'), entries: [
           e('rules', t('nav.rules'), 'rules', <IconFilter />),
-          e('routes', t('nav.routes'), 'routes', <IconRelay />),
+          e('routes', t('nav.routes'), 'routes', <IconPath />),
           e('dns', t('nav.dns'), 'dns', <IconGlobe />),
         ] },
         { key: 'gateway', title: t('console.sec.gateway'), entries: [
