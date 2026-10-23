@@ -269,7 +269,7 @@ export function Users() {
   const sessionTable = (
     <DataTable key="sessions" data={sessions ?? []} columns={sessionColumns} rowKey={(session) => session.id} {...sessionPrefs} stackBelow={720}
       loading={runtime.pristine && runtime.loading} aria-label={t('users.sessionsCaption')}
-      emptyState={<EmptyState headingLevel={3} size="sm"
+      emptyState={<EmptyState headingLevel={2} size="sm"
         title={sessions === null ? t('users.sessions.notObserved') : t('users.sessions.none')}
         description={sessions === null ? (runtime.failure?.title ?? t('users.sessions.notReported')) : t('users.sessions.nobody')} />} />
   );

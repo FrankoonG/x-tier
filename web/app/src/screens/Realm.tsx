@@ -342,7 +342,7 @@ export function Realm() {
 
       {realm && !kicked && treeView && (
         <Card variant="outlined" padding="sm" href={`#/map?tree=${encodeURIComponent(treeView.tree)}`} aria-label={t('realm.tile.open', { name: realm.name })}>
-          <Card.Header divider={false} title={t('realm.section.map')} description={t('realm.section.mapHelp')} />
+          <Card.Header divider={false} headingLevel={2} title={t('realm.section.map')} description={t('realm.section.mapHelp')} />
           <div style={{ blockSize: 200, padding: '0 var(--stratum-space-6) var(--stratum-space-6)' }}>
             <RealmMap view={treeView} interactive={false} label={t('map.label', { name: realm.name })} />
           </div>

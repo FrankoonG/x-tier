@@ -23,7 +23,7 @@ export function RealmTreeTile({ view, mapHeight = 168 }: { view: TreeView; mapHe
 
   return (
     <Card variant="outlined" padding="sm" href={`#/map?tree=${encodeURIComponent(view.tree)}`} aria-label={t('realm.tile.open', { name })}>
-      <Card.Header divider={false}
+      <Card.Header divider={false} headingLevel={2}
         title={<Row gap="var(--stratum-space-4)" wrap={false}>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
           {self?.tier && <TierBadge fields={self} compact size="xs" />}
