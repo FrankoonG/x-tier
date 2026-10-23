@@ -180,6 +180,14 @@ func (s *Service) open(ctx context.Context, id realm.RealmID, epoch realm.Epoch,
 	})
 }
 
+// openWith dials one of the peer's inbounds with the account source derives
+// for it: a realm root, or a forward grant (12 §5.3, child to parent).
+func (s *Service) openWith(ctx context.Context, source realmkey.CredentialSource, p peer) (*session, error) {
+	return s.openCredential(ctx, p, func(locator realmdir.InboundLocator) (realmkey.InboundCredential, error) {
+		return realmkey.DeriveInboundCredential(source, realmkey.InboundTarget{Node: p.node, InboundID: locator.InboundID, Protocol: realmkey.Protocol(locator.Protocol)})
+	})
+}
+
 // openCredential dials one of the peer's inbounds with the account derive
 // returns for it.
 func (s *Service) openCredential(ctx context.Context, p peer, derive func(realmdir.InboundLocator) (realmkey.InboundCredential, error)) (*session, error) {
@@ -262,14 +270,29 @@ func (s *Service) exchange(ctx context.Context, tree realm.TreeID, sess *session
 		_ = s.store.ObserveEpoch(home, summary.Epoch)
 		return summary.Epoch, nil
 	}
+	theirs, err := s.pull(ctx, tree, sess, summary.Heads)
+	if err != nil {
+		return summary.Epoch, err
+	}
+	return summary.Epoch, s.pushDirectory(ctx, tree, sess, theirs)
+}
+
+// pull fetches the summarised heads this node lacks or holds older and
+// ingests them with the source the session's account proves (12 §3.2). It
+// returns the peer's heads for the push that follows.
+func (s *Service) pull(ctx context.Context, tree realm.TreeID, sess *session, heads []realmdir.Head) (map[addressbook.Digest]position, error) {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return nil, ErrUnknownRealm
+	}
 	theirs := map[addressbook.Digest]position{}
-	for _, head := range summary.Heads {
+	for _, head := range heads {
 		theirs[head.Stream] = position{epoch: head.Epoch, sequence: head.Sequence, digest: head.Digest}
 	}
 	source := realmdir.FromDialedPeer(sess.principal)
 	mine := localHeads(dir, s.now())
 	var want []addressbook.Digest
-	for _, head := range summary.Heads {
+	for _, head := range heads {
 		if own, ok := mine[head.Stream]; !ok || theirs[head.Stream].newer(own) {
 			want = append(want, head.Stream)
 		}
@@ -278,13 +301,13 @@ func (s *Service) exchange(ctx context.Context, tree realm.TreeID, sess *session
 		batch := want[:min(len(want), MaxStreamsPerFetch)]
 		var fetched FetchResponse
 		if err := sess.call(ctx, PathFetch, FetchRequest{Streams: batch}, &fetched); err != nil {
-			return summary.Epoch, err
+			return theirs, err
 		}
 		if len(fetched.Bundle.Records) == 0 {
 			break
 		}
 		if _, err := s.ingest(ctx, tree, source, fetched.Bundle); err != nil {
-			return summary.Epoch, err
+			return theirs, err
 		}
 		// Ask again for what did not fit in the batch.
 		got := localHeads(s.mustDirectory(tree), s.now())
@@ -299,7 +322,7 @@ func (s *Service) exchange(ctx context.Context, tree realm.TreeID, sess *session
 		}
 		want = rest
 	}
-	return summary.Epoch, s.pushDirectory(ctx, tree, sess, theirs)
+	return theirs, nil
 }
 
 func (s *Service) mustDirectory(tree realm.TreeID) realmdir.Directory {
@@ -326,6 +349,12 @@ func (s *Service) pushDirectory(ctx context.Context, tree realm.TreeID, sess *se
 			streams = append(streams, head.Stream)
 		}
 	}
+	return pushStreams(ctx, dir, env, sess, streams)
+}
+
+// pushStreams pushes the named heads of dir the session's account may
+// receive, in batches.
+func pushStreams(ctx context.Context, dir realmdir.Directory, env realmdir.Env, sess *session, streams []addressbook.Digest) error {
 	for len(streams) > 0 {
 		bundle, err := dir.PushBundle(env, sess.principal, streams)
 		if err != nil {
@@ -384,9 +413,11 @@ func (s *Service) syncTree(ctx context.Context, tree realm.TreeID) bool {
 	return false
 }
 
-// pushTree pushes this node's view to up to PushFanout current members.
+// pushTree pushes this node's view to up to PushFanout current members, and
+// along the tree to the parent and the children (syncLinks).
 func (s *Service) pushTree(ctx context.Context, tree realm.TreeID) {
 	s.pushTreeTo(ctx, tree, map[identity.NodeID]bool{})
+	s.syncLinks(ctx, tree)
 }
 
 // pushTreeTo pushes this node's view to current members not in done until

@@ -182,6 +182,9 @@ type Service struct {
 	pushPending map[realm.TreeID]bool
 	pushTimer   *time.Timer
 
+	// links tracks the pushes down the tree (sync_tree.go).
+	links linkState
+
 	lifeMu sync.Mutex
 	closed bool
 	// active counts the background workers running now. Unlike workers,

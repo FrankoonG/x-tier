@@ -888,17 +888,26 @@ func (s *Service) collectGrantsLocked(tree realm.TreeID) ([]realmkey.Grant, func
 }
 
 // pushToRealm pushes this node's directory to up to PushFanout members of
-// realm h in tree it can reach (12 §5.3: down to a descendant with its key,
-// up to an ancestor with the grant). It asks each member's heads first and
-// sends only what the member lacks or holds older; a member that refuses
-// the summary (its rate) gets everything.
+// realm h in tree it can reach (12 §5.3). Down to a descendant whose key it
+// holds it only pushes (pushDownTo): the descendant's realm account would
+// serve all of view(h), and honest software keeps its own view only
+// (12 §5.4). Up to an ancestor with the grant it asks each member's heads
+// first and sends only what the member lacks or holds older; a member that
+// refuses the summary (its rate) gets everything.
 func (s *Service) pushToRealm(ctx context.Context, tree realm.TreeID, h realm.RealmID) {
 	dir, ok := s.directory(tree)
 	if !ok {
 		return
 	}
+	peers := rawPeers(dir, s.now(), h, s.Self())
+	if own, ok := s.ownRealm(tree); ok && own.ID != h {
+		if _, held := s.store.KeyRing().Current(h); held {
+			s.pushDownTo(ctx, tree, h, peers)
+			return
+		}
+	}
 	done := 0
-	for _, p := range rawPeers(dir, s.now(), h, s.Self()) {
+	for _, p := range peers {
 		if done >= PushFanout {
 			return
 		}
@@ -918,34 +927,6 @@ func (s *Service) pushToRealm(ctx context.Context, tree realm.TreeID, h realm.Re
 			done++
 		}
 		_ = sess.Close()
-	}
-}
-
-// pushTreeEdges pushes this node's directory across the links of its realm
-// in tree: down to the members of each child realm it holds, up to the
-// members of its parent (12 §5.3). Directory records reach the realms of a
-// tree only across these links; an operation pushes at once, this keeps
-// them in step afterwards.
-func (s *Service) pushTreeEdges(ctx context.Context, tree realm.TreeID) {
-	own, ok := s.ownRealm(tree)
-	if !ok || own.Status != realmstate.StatusCurrent {
-		return
-	}
-	dir, ok := s.directory(tree)
-	if !ok {
-		return
-	}
-	view, err := dir.View(s.env())
-	if err != nil {
-		return
-	}
-	for _, rv := range view.Realms {
-		switch {
-		case rv.Parent == own.ID && rv.Held:
-			s.pushToRealm(ctx, tree, rv.ID)
-		case rv.ID == own.ID && rv.Parent != "" && s.reachable(tree, rv.Parent):
-			s.pushToRealm(ctx, tree, rv.Parent)
-		}
 	}
 }
 

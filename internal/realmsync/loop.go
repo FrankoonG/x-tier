@@ -99,7 +99,9 @@ func (s *Service) maintainTree(ctx context.Context, tree realm.TreeID) {
 	}
 	s.catchupHeld(ctx, tree)
 	s.reconcileTree(ctx, tree)
-	s.pushTreeEdges(ctx, tree)
+	// The tree links run after the tree is reconciled, so a grant or a
+	// child key taken this round is used at once (12 §5.3).
+	s.syncLinks(ctx, tree)
 }
 
 // SyncNow runs one exchange of every tree at once, outside the schedule.

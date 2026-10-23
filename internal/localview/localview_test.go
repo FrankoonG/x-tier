@@ -167,3 +167,84 @@ func TestNodeInTwoTreesGetsOneEdgePreferringTheUsableOne(t *testing.T) {
 		t.Fatalf("edges = %+v", topo.Edges)
 	}
 }
+
+// exampleView is the directory view of the example tree of 10 §4.4 (P > S,
+// P > C[last layer] > D > E) as a node of self holds it: the realms of
+// 12 §4.1's table for self, one online member each with a public inbound.
+func exampleView(t *testing.T, self realm.RealmID, ids map[string]realm.RealmID, nodes map[string]identity.NodeID) realmdir.View {
+	t.Helper()
+	parents := map[string]string{"S": "P", "C": "P", "D": "C", "E": "D"}
+	inView := []string{"P", "S", "C"}
+	if self == ids["C"] || self == ids["D"] || self == ids["E"] {
+		inView = append(inView, "D", "E")
+	}
+	view := realmdir.View{Self: self, Tree: realm.TreeSnapshot{Tree: realm.TreeOf(self)}}
+	for index, name := range inView {
+		id := ids[name]
+		entry := realm.TreeRealm{ID: id, Parent: ids[parents[name]], LastLayer: name == "C", Epoch: 1, Members: []identity.NodeID{nodes[name]}}
+		view.Tree.Realms = append(view.Tree.Realms, entry)
+		view.Realms = append(view.Realms, realmdir.RealmView{ID: id, Parent: entry.Parent, LastLayer: entry.LastLayer, Epoch: 1,
+			Members: []realmdir.Member{member(nodes[name], id, name, true, "203.0.113."+string(rune('1'+index))+":443")}})
+	}
+	return view
+}
+
+// 10 §4.4, §5 with realm.Evaluate: each node's topology lists the nodes of
+// its view with the example tiers; D and E reach P only through C, and the
+// edges go to exactly the nodes it may use directly.
+func TestExampleTreeTopologyFollowsTheTiers(t *testing.T) {
+	ids, nodes := map[string]realm.RealmID{}, map[string]identity.NodeID{}
+	for _, name := range []string{"P", "S", "C", "D", "E"} {
+		ids[name], nodes[name] = testRealm("example "+name), testNode(t, "example "+name)
+	}
+	want := map[string]map[string]string{
+		"P": {"P": "member", "S": "full_control", "C": "full_control"},
+		"S": {"P": "direct_forward", "S": "member", "C": "visible"},
+		"C": {"P": "direct_forward", "S": "visible", "C": "member", "D": "full_control", "E": "full_control"},
+		"D": {"P": "via_forward", "S": "visible", "C": "direct_forward", "D": "member", "E": "full_control"},
+		"E": {"P": "via_forward", "S": "visible", "C": "direct_forward", "D": "direct_forward", "E": "member"},
+	}
+	for self, row := range want {
+		v, err := Build(nodes[self], exampleView(t, ids[self], ids, nodes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := map[string]Node{}
+		for _, n := range v.Nodes {
+			for name, id := range nodes {
+				if n.ID == id {
+					listed[name] = n
+				}
+			}
+		}
+		if len(listed) != len(row) {
+			t.Errorf("%s lists %d nodes, want %d", self, len(listed), len(row))
+		}
+		usable := 0
+		for target, tier := range row {
+			n, ok := listed[target]
+			if !ok {
+				t.Errorf("%s does not list %s", self, target)
+				continue
+			}
+			if got := n.Decision.DisplayTier(); got != tier {
+				t.Errorf("%s -> %s = %s, want %s", self, target, got, tier)
+			}
+			if tier == "via_forward" && n.Decision.FirstHopRealm != ids["C"] {
+				t.Errorf("%s -> %s first hop %v, want C", self, target, n.Decision.FirstHopRealm)
+			}
+			if n.Usable() && target != self {
+				usable++
+			}
+		}
+		edges := 0
+		for _, e := range v.Topology().Edges {
+			if e.Enabled {
+				edges++
+			}
+		}
+		if edges != usable {
+			t.Errorf("%s has %d enabled edges, want %d", self, edges, usable)
+		}
+	}
+}
