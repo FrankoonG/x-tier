@@ -33,7 +33,7 @@ export function RealmTreeTile({ view, mapHeight = 168 }: { view: TreeView; mapHe
         <RealmMap view={view} interactive={false} label={t('map.label', { name })} />
       </div>
       <Card.Body>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--stratum-space-6)', fontSize: 'var(--stratum-text-sm)', color: 'var(--stratum-text-secondary)' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 'var(--stratum-space-6)', rowGap: 'var(--stratum-space-3)', fontSize: 'var(--stratum-text-sm)', color: 'var(--stratum-text-secondary)' }}>
           <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{t('map.online', { online: counts.online, total: counts.nodes })}</span>
           {counts.nodes > 0 && (
             <span style={{ inlineSize: 64, flex: 'none' }}>
@@ -46,7 +46,7 @@ export function RealmTreeTile({ view, mapHeight = 168 }: { view: TreeView; mapHe
             ? <Badge size="xs" variant="warning">{t('realm.epoch.behind', { count: behind })}</Badge>
             : <span style={{ whiteSpace: 'nowrap' }}>{t('realm.tile.consistent')}</span>}
           {latest && (
-            <span style={{ marginInlineStart: 'auto', display: 'inline-flex', gap: 'var(--stratum-space-3)', whiteSpace: 'nowrap', minInlineSize: 0, overflow: 'hidden' }}>
+            <span style={{ marginInlineStart: 'auto', display: 'inline-flex', alignItems: 'baseline', gap: 'var(--stratum-space-3)', whiteSpace: 'nowrap' }}>
               {kind ? t(kind) : latest.kind}
               <Timestamp value={latest.at} display="relative" size="sm" muted />
             </span>
