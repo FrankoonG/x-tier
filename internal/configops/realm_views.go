@@ -12,6 +12,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
+	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/route"
 )
 
@@ -218,11 +219,28 @@ type AccountView struct {
 	RestartsOnRotation bool                 `json:"restarts_on_rotation"`
 }
 
-// GrantView is one forward grant this node holds (11 §7; M3).
+// GrantView is one forward grant this node holds (11 §7; M3): the ancestor
+// it forwards to, the epochs it was issued for and whether those are the
+// epochs the directory names now (active) or older ones (stale: it awaits a
+// renewed grant, 11 §10.4).
 type GrantView struct {
-	Ancestor realm.RealmID `json:"ancestor"`
-	State    string        `json:"state"`
+	Ancestor      realm.RealmID `json:"ancestor"`
+	AncestorEpoch realm.Epoch   `json:"ancestor_epoch"`
+	GranteeEpoch  realm.Epoch   `json:"grantee_epoch"`
+	State         string        `json:"state"`
 	*TierView
+}
+
+// Grant states.
+const (
+	GrantActive = "active"
+	GrantStale  = "stale"
+)
+
+// RealmGrantReader is a realm state that holds forward grants: the keyring
+// only lists them here, by realm and epoch, never their secret.
+type RealmGrantReader interface {
+	KeyRing() *realmkey.KeyRing
 }
 
 // TreeList is /v1/domain/realms/tree: the map's only data source (16 §4.7).
@@ -572,7 +590,40 @@ func RealmCredentials(runtime RealmRuntime, id realm.RealmID, inboundID string) 
 	slices.SortFunc(out.Accounts, func(a, b AccountView) int {
 		return cmp.Or(cmp.Compare(a.InboundID, b.InboundID), cmp.Compare(a.Class, b.Class), cmp.Compare(b.Epoch, a.Epoch))
 	})
+	out.ForwardGrants = forwardGrants(runtime, id)
 	return out, nil
+}
+
+// forwardGrants lists the forward grants this node holds as a member of id,
+// one per ancestor: active when issued for the epochs id's directory names
+// now for the ancestor and for id, stale otherwise.
+func forwardGrants(runtime RealmRuntime, id realm.RealmID) []GrantView {
+	out := []GrantView{}
+	reader, ok := runtime.RealmState().(RealmGrantReader)
+	info, held := runtime.RealmState().Realm(id)
+	if !ok || !held || reader.KeyRing() == nil {
+		return out
+	}
+	view, haveView := runtime.RealmDirectory(info.Tree)
+	for _, grant := range reader.KeyRing().Grants() {
+		if grant.Grantee() != id {
+			continue
+		}
+		entry := GrantView{Ancestor: grant.Ancestor(), AncestorEpoch: grant.AncestorEpoch(), GranteeEpoch: grant.GranteeEpoch(), State: GrantStale}
+		if haveView {
+			ancestor, known := view.Tree.Realm(grant.Ancestor())
+			grantee, own := view.Tree.Realm(id)
+			if known && own && ancestor.Epoch == grant.AncestorEpoch() && grantee.Epoch == grant.GranteeEpoch() {
+				entry.State = GrantActive
+			}
+			if tier, ok := tierOf(realm.Evaluate(id, grant.Ancestor(), view.Tree)); ok {
+				entry.TierView = tier
+			}
+		}
+		out = append(out, entry)
+	}
+	slices.SortFunc(out, func(a, b GrantView) int { return cmp.Compare(a.Ancestor, b.Ancestor) })
+	return out
 }
 
 // RealmTrees answers /v1/domain/realms/tree for every tree this node is a
