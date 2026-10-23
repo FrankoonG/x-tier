@@ -53,14 +53,17 @@ const (
 	GeodataBlob
 	ConnectivityJournal
 	ConnectivityEnrollment
-	ForwardingJournal
-	ForwardingEnrollment
 	// RealmKeyring and RealmDirectory are the realm state objects of
 	// 14 §10, each committed with its external fence by CommitRealmObject.
 	RealmKeyring
 	RealmKeyringFence
 	RealmDirectory
 	RealmDirectoryFence
+	// ForwardingJournal is the version 2 lease journal of transit port
+	// mapping (14 §10); the version 1 journal and its enrollment marker are
+	// retired (retired.go).
+	ForwardingJournal
+	ForwardingEnrollment
 )
 
 var (
@@ -752,10 +755,6 @@ func objectName(object Object) (string, error) {
 		return "connectivity-leases.v1.json", nil
 	case ConnectivityEnrollment:
 		return "connectivity-enrollment.v1", nil
-	case ForwardingJournal:
-		return "forwarding-leases.v1.json", nil
-	case ForwardingEnrollment:
-		return "forwarding-enrollment.v1", nil
 	case RealmKeyring:
 		return "realm-keyring.v1.json", nil
 	case RealmKeyringFence:
@@ -764,6 +763,10 @@ func objectName(object Object) (string, error) {
 		return "realm-directory.v1.json", nil
 	case RealmDirectoryFence:
 		return "realm-directory-fence.v1.json", nil
+	case ForwardingJournal:
+		return "forwarding-leases.v2.json", nil
+	case ForwardingEnrollment:
+		return "forwarding-enrollment.v2", nil
 	default:
 		return "", fmt.Errorf("statestore.object_invalid")
 	}

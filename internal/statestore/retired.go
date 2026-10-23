@@ -36,6 +36,36 @@ var retiredObjectNames = []string{
 	"books-pending.v1.json",
 	// The peer credential quarantine ledger, removed with manual peers.
 	"peer-credential-quarantines.v1.json",
+	// The version 1 lease journal of signed forwarding intents, replaced by
+	// the version 2 journal of transit port mapping. The kernel tables it
+	// names are swept from the copy set aside (forwardstate.SweepLegacy).
+	"forwarding-leases.v1.json",
+	"forwarding-enrollment.v1",
+}
+
+// ReadLegacyObject reads a retired object that RetireLegacyObjects set aside,
+// at most limit bytes. Only retired object names are readable; a name never
+// set aside reports fs.ErrNotExist. The caller must own the store.
+func (s *Store) ReadLegacyObject(name string, limit int64) ([]byte, error) {
+	if s == nil || s.state == nil {
+		return nil, fmt.Errorf("statestore.closed")
+	}
+	if !RetiredObjectName(name) {
+		return nil, fmt.Errorf("statestore.object_invalid")
+	}
+	info, err := s.state.Lstat(LegacyDirectory)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a directory", ErrInsecureState, LegacyDirectory)
+	}
+	legacy, err := s.state.OpenRoot(LegacyDirectory)
+	if err != nil {
+		return nil, err
+	}
+	defer legacy.Close()
+	return readFromRoot(legacy, name, limit)
 }
 
 // Credential recovery forensic and audit records carry their creation time
