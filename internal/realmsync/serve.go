@@ -400,6 +400,11 @@ func (s *Service) serveTree(_ context.Context, p realm.Principal, body []byte) (
 		return refuse(http.StatusBadRequest, CodeBadRequest)
 	}
 	request := delivery.Request
+	if info, ok := s.store.Realm(request.Realm); !ok || info.Tree != p.Tree {
+		// A request names a realm of the principal's tree only: an account
+		// of one tree never acts on a realm this node keeps in another.
+		return refuse(http.StatusForbidden, CodeForbidden)
+	}
 	switch {
 	case p.Class == realm.ClassRealm && p.Realm == request.Realm:
 		_, err := s.writeBatch(p.Tree, func(view realmstate.View) (realmstate.RotationRecord, error) {

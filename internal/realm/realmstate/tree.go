@@ -555,6 +555,15 @@ func (s *Store) ApplyHandover(tree realm.TreeID, record HandoverRecord, view Vie
 	}
 	placed := realm.TreeSnapshot{Tree: view.Tree.Tree, Realms: slices.Clone(view.Tree.Realms)}
 	for _, key := range record.Header.Keys {
+		if value := s.realms[key.Realm]; value != nil && value.Tree != tree {
+			// A realm this node keeps in another tree is never touched by a
+			// record of this one: trees do not mix (10 §3.6), and a key
+			// holder of this tree must not re-key or re-home a realm of
+			// the other.
+			security("handover_other_tree")
+			_ = s.commitLocked(true, false, false)
+			return HandoverResult{}, ErrRejected
+		}
 		if listed, known := placed.Realm(key.Realm); known {
 			if listed.Parent != key.Parent {
 				security("handover_misplaced")

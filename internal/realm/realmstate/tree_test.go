@@ -352,3 +352,67 @@ func TestAncestorFindsHiddenRecipients(t *testing.T) {
 		t.Fatal("the reset still reaches the hidden holder")
 	}
 }
+
+// A holder of one tree cannot touch a realm this node keeps in another tree
+// (10 §3.6): a member of x1's second realm A writes a hand-over that
+// re-homes Y, which x1 holds below X, under A with a key of its own. x1
+// refuses it and keeps Y where it was, with its key.
+func TestHandoverCannotReachAnotherTree(t *testing.T) {
+	f := newAdoptFixture(t)
+	a, err := f.x1.store.Create("A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newRealNode(t, "m")
+	if _, err := m.store.Join(tokenOf(t, f.x1, a.ID), f.x1.view(t, a.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.x1.store.ObserveMember(a.ID, m.identity.NodeID(), m.recipient.Public(), 1); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.x1.store.KeyRing().Current(f.Y)
+	// The attacker's own key, sealed to x1 as Y's next epoch under A.
+	q, err := m.store.Create("Q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	material, ok := m.store.keys.at(q.ID, 1)
+	if !ok {
+		t.Fatal("no key")
+	}
+	fingerprint, err := m.store.keys.fingerprint(material, f.Y, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := HandoverRecord{Header: HandoverHeader{Version: handoverVersion, Initiator: m.identity.Public(),
+		Keys: []HandoverKey{{Realm: f.Y, Epoch: 2, Parent: a.ID, Fingerprint: fingerprint}}}}
+	digest, err := record.Header.HeaderDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := m.store.keys.seal(f.x1.recipient.Public(), realmkeyContext(f.Y, 2, f.x1.identity.NodeID(), digest), material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Sealed = []HandoverCopy{{Recipient: f.x1.identity.NodeID(), Realm: f.Y, As: a.ID, Sealed: sealed}}
+	resignHandover(t, m, &record)
+	if err := record.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	members := []identity.NodeID{f.x1.identity.NodeID(), m.identity.NodeID()}
+	slices.Sort(members)
+	viewA := View{Tree: realm.TreeSnapshot{Tree: realm.TreeOf(a.ID), Realms: []realm.TreeRealm{{ID: a.ID, Epoch: 1, Members: members}}},
+		Recipients: f.recipients()}
+	viewA.Recipients[m.identity.NodeID()] = m.recipient.Public()
+	if result, err := f.x1.store.ApplyHandover(realm.TreeOf(a.ID), record, viewA); !errors.Is(err, ErrRejected) || len(result.Installed) > 0 {
+		t.Fatalf("a hand-over of another tree's realm: %+v, %v", result, err)
+	}
+	info, ok := f.x1.store.Realm(f.Y)
+	if !ok || info.Tree != realm.TreeOf(f.X) || info.Parent != f.X || info.Epoch != 1 {
+		t.Fatalf("Y moved: %+v", info)
+	}
+	after, _ := f.x1.store.KeyRing().Current(f.Y)
+	if after.Epoch != before.Epoch || !after.Key.Equal(before.Key) {
+		t.Fatal("Y was re-keyed from another tree")
+	}
+}
