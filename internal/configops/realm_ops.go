@@ -30,6 +30,29 @@ type RealmChange struct {
 	// Rotates lists every realm whose key the change rotates: the realm and,
 	// from M3, the descendants it holds keys for (10 §3.5).
 	Rotates []realm.RealmID `json:"rotates,omitempty"`
+	// Parent is the parent realm of an adoption or a detach.
+	Parent realm.RealmID `json:"parent,omitempty"`
+	// Children are the children a release or a last-layer change acts on
+	// (RealmID is then their parent); Unchanged the ones of a last-layer
+	// change already marked as asked.
+	Children  []realm.RealmID `json:"children,omitempty"`
+	Unchanged []realm.RealmID `json:"unchanged,omitempty"`
+	// LastLayer is the mark a last-layer change sets.
+	LastLayer *bool `json:"last_layer,omitempty"`
+	// Cut lists the ancestors that stop holding a realm's next key (11
+	// §11.3): the parent and every realm above it.
+	Cut []realm.RealmID `json:"cut,omitempty"`
+	// Deletes lists the realms whose keys, records, grants and accounts this
+	// node deletes: a released child and what it held below it, or the
+	// descendants a new last-layer mark hides from the parent (10 §6).
+	Deletes []realm.RealmID `json:"deletes,omitempty"`
+	// Adopt is the preview of an adoption: the realm the token names.
+	Adopt *realmstate.AdoptPreview `json:"adopt,omitempty"`
+	// Checks are the conditions of an adoption (10 §3.2, §3.3), for the
+	// preview's pass / blocked list (16 §3.8); Blocked is set when one
+	// fails, and the preview then answers instead of an error.
+	Checks  []RealmCheck `json:"checks,omitempty"`
+	Blocked bool         `json:"blocked,omitempty"`
 	// Leave says how a leave proceeds (LeaveRemoveRecord, LeaveDissolve,
 	// LeaveLocalOnly or LeaveRequestRotation).
 	Leave string `json:"leave,omitempty"`
@@ -81,6 +104,38 @@ const (
 	// EffectOthersMustKick: the remaining members still hold the old key and
 	// must kick this node to complete the rotation (11 K5).
 	EffectOthersMustKick = "others_must_kick"
+	// EffectParentControlsChild: the parent realm, and every ancestor that
+	// recognises it, gets full control of the adopted realm and its
+	// subtree (10 §3.2).
+	EffectParentControlsChild = "parent_controls_child"
+	// EffectChildForwardsUp: the adopted realm's members may use the
+	// parent and its recognising ancestors as egress and transit (10 §3.1).
+	EffectChildForwardsUp = "child_forwards_up"
+	// EffectChildRotates: the released realm's members rotate it and its
+	// subtree; the new keys no longer go up (11 §11.3).
+	EffectChildRotates = "child_rotates"
+	// EffectAncestorsCut: the parent and every realm above it stop holding
+	// the realm's key and lose control of it (11 §11.3).
+	EffectAncestorsCut = "ancestors_cut"
+	// EffectForwardGrantsEnd: the forward grants towards the cut ancestors
+	// end; their nodes are no longer egress or transit (10 §3.4).
+	EffectForwardGrantsEnd = "forward_grants_end"
+	// EffectDescendantsUnrecognised: the parent and the realms above it
+	// stop recognising the realms below the mark and delete their keys and
+	// records (10 §6).
+	EffectDescendantsUnrecognised = "descendants_unrecognised"
+	// EffectDescendantsRotate: the marked realm's members rotate the realms
+	// below it without handing the keys up (11 §12).
+	EffectDescendantsRotate = "descendants_rotate"
+	// EffectDescendantsViaForward: the realms below the mark reach the
+	// parent and above only through a first hop in the marked realm.
+	EffectDescendantsViaForward = "descendants_via_forward"
+	// EffectPolicyLineOnly: a last layer is a policy line, not isolation
+	// from the parent (10 §6, honest boundary).
+	EffectPolicyLineOnly = "policy_line_only"
+	// EffectDescendantsRecognised: an unmark hands the keys and records of
+	// the realms below up again; they regain direct forwarding (11 §12).
+	EffectDescendantsRecognised = "descendants_recognised"
 )
 
 // CreateRealm creates a realm, or previews it.

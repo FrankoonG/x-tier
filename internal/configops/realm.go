@@ -170,6 +170,11 @@ const (
 	CodeRealmOutcomeUnknown      = "realm.outcome_unknown"
 	CodeRealmNoSeedInbound       = "realm.no_seed_inbound"
 	CodeRealmSyncBusy            = "realm.sync_busy"
+	CodeRealmNotTopLevel         = "realm.not_top_level"
+	CodeRealmNotChild            = "realm.not_child"
+	CodeRealmNoParent            = "realm.no_parent"
+	CodeRealmTreeCycle           = "realm.tree_cycle"
+	CodeRealmTreeInvalid         = "realm.tree_invalid"
 	CodeRealmFailed              = "realm.failed"
 )
 
@@ -225,6 +230,16 @@ func RealmErrorCode(err error) string {
 		return CodeRealmRotationPending
 	case errors.Is(err, realmstate.ErrCorruptState):
 		return CodeRealmStateCorrupt
+	case errors.Is(err, realmstate.ErrNotTopLevel):
+		return CodeRealmNotTopLevel
+	case errors.Is(err, realmstate.ErrNotChild):
+		return CodeRealmNotChild
+	case errors.Is(err, realmstate.ErrTopLevel):
+		return CodeRealmNoParent
+	case errors.Is(err, realmstate.ErrTreeCycle):
+		return CodeRealmTreeCycle
+	case errors.Is(err, realm.ErrInvalidTree):
+		return CodeRealmTreeInvalid
 	case errors.Is(err, realmstate.ErrInvalidArgument):
 		return CodeRealmRequestInvalid
 	}
