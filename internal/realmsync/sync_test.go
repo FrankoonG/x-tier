@@ -327,3 +327,25 @@ func TestRouteGenerationFollowsRouteInputsOnly(t *testing.T) {
 		t.Fatal("b's republished card did not move the route generation")
 	}
 }
+
+// PublishedInbounds reads a state's directories without opening a service
+// (xtierprobe), whatever epoch the records were written under.
+func TestPublishedInboundsReadsTheRawRecords(t *testing.T) {
+	n, id, a, b, c := threeMembers(t)
+	if _, err := a.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	got, err := PublishedInbounds(a.store.Directory(), b.id(), n.clock.Now())
+	if err != nil || len(got) == 0 {
+		t.Fatalf("b's inbounds in a's state: %+v, %v", got, err)
+	}
+	for _, inbound := range got {
+		if inbound.Locator.NodeID != b.id() || inbound.Locator.InboundID != testInbound || inbound.Realm != id {
+			t.Fatalf("published inbound %+v", inbound)
+		}
+	}
+	if none, err := PublishedInbounds(a.store.Directory(), identity.NodeID("xtier-v2-ed25519-unknown"), n.clock.Now()); err != nil || len(none) != 0 {
+		t.Fatalf("an unknown node has inbounds: %+v, %v", none, err)
+	}
+}
