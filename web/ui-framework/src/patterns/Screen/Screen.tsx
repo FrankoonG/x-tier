@@ -102,7 +102,9 @@ export function Columns({ children, min = '26rem' }: ColumnsProps) {
         display: 'grid',
         gap: 'var(--stratum-space-12)',
         gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${min}), 1fr))`,
-        alignItems: 'start',
+        // Side by side, two cards end on one line. Each kept its own height
+        // and the shorter one stopped early, a ragged edge across the page.
+        alignItems: 'stretch',
       }}
     >
       {children}
