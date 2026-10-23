@@ -83,10 +83,13 @@ type Realiser interface {
 	// Realise returns the realisation of target in tree, false while there
 	// is none yet.
 	Realise(tree realm.TreeID, target NodeID) (Realisation, bool)
-	// Mapping returns the port relay maps to next for this node, false
-	// while there is none: the first intermediate hop of a hand-written
-	// path is then nested instead (13 §7.2).
-	Mapping(tree realm.TreeID, relay NodeID, next MappingTarget) (string, bool)
+	// Mapping returns the port relay maps for this node towards next, and
+	// the address of next's node it maps to: next itself, or another
+	// published inbound address of the same node the relay verified when it
+	// refused next's (13 §5.4, §7.2: the relay verifies the hop after it).
+	// False while there is none: the first intermediate hop of a
+	// hand-written path is then nested instead (13 §7.2).
+	Mapping(tree realm.TreeID, relay NodeID, next MappingTarget) (string, MappingTarget, bool)
 	// Stale says a realisation Realise returned no longer fits the
 	// directory, so it was not used.
 	Stale(tree realm.TreeID, target NodeID)
@@ -142,9 +145,21 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 		} else if len(path.Hops) >= 2 && path.Hops[1].Shape != ShapeMapped {
 			next := path.Hops[1]
 			relay, _ := t.Node(path.Hops[0].Node)
-			if listen, ok := r.Mapping(path.Tree, path.Hops[0].Node, MappingTarget{Node: next.Node, Inbound: next.InboundID, Address: next.Address}); ok && RelayListens(membershipIn(relay, path.Tree), listen) {
-				path.Hops[0] = relayHop(path.Hops[0], listen)
-				path.Hops[1].Shape = ShapeMapped
+			listen, target, ok := r.Mapping(path.Tree, path.Hops[0].Node, MappingTarget{Node: next.Node, Inbound: next.InboundID, Address: next.Address})
+			if ok && target.Node == next.Node && RelayListens(membershipIn(relay, path.Tree), listen) {
+				if target.Inbound != next.InboundID || target.Address != next.Address {
+					// The relay maps to another published address of the
+					// same node: the hop speaks to that inbound there.
+					if c, found := candidateFor(t, path.Tree, next.Node, target.Inbound, target.Address, accept); found {
+						path.Hops[1] = c.hop(next.Online)
+					} else {
+						ok = false
+					}
+				}
+				if ok {
+					path.Hops[0] = relayHop(path.Hops[0], listen)
+					path.Hops[1].Shape = ShapeMapped
+				}
 			}
 		}
 		observers[index] = r.Observe(path.Tree, *path)

@@ -557,12 +557,12 @@ func TestPlannerMapsTheFirstRelayOfAHandWrittenPath(t *testing.T) {
 	f := newPlanFixture(t)
 	next := route.MappingTarget{Node: route.NodeID(f.tn), Inbound: "t-main", Address: "203.0.113.2:443"}
 	relay := route.NodeID(f.relays[0])
-	if _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
+	if _, _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
 		t.Fatal("a mapping before any was requested")
 	}
 	f.allow("mapped r1@")
 	f.run()
-	listen, ok := f.planner.Mapping(f.tree(), relay, next)
+	listen, _, ok := f.planner.Mapping(f.tree(), relay, next)
 	if !ok || !strings.HasPrefix(listen, "198.51.100.10:") || f.changes != 1 {
 		t.Fatalf("listen %q ok %v changes %d", listen, ok, f.changes)
 	}
@@ -574,20 +574,20 @@ func TestPlannerMapsTheFirstRelayOfAHandWrittenPath(t *testing.T) {
 	// A failed mapped lane drops the mapping and asks again.
 	f.log()
 	lane.LaneFailed(errors.New("refused"))
-	if _, ok := f.planner.Mapping(f.tree(), relay, next); ok || f.changes != 2 {
+	if _, _, ok := f.planner.Mapping(f.tree(), relay, next); ok || f.changes != 2 {
 		t.Fatalf("the failed mapping was kept (changes %d)", f.changes)
 	}
 	f.run()
 	if _, mapped := f.log(); len(mapped) != 1 {
 		t.Fatalf("not asked again: %v", mapped)
 	}
-	listen, ok = f.planner.Mapping(f.tree(), relay, next)
+	listen, _, ok = f.planner.Mapping(f.tree(), relay, next)
 	if !ok {
 		t.Fatal("no mapping after asking again")
 	}
 	// Idle: it lapses, and a session on the nested lane asks for it again.
 	f.advance(MappingIdle)
-	if _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
+	if _, _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
 		t.Fatal("an idle mapping did not lapse")
 	}
 	f.log()
@@ -601,7 +601,7 @@ func TestPlannerMapsTheFirstRelayOfAHandWrittenPath(t *testing.T) {
 	}}
 	f.planner.Observe(f.tree(), nested).LaneOpened()
 	f.run()
-	if again, ok := f.planner.Mapping(f.tree(), relay, next); !ok || again == listen {
+	if again, _, ok := f.planner.Mapping(f.tree(), relay, next); !ok || again == listen {
 		t.Fatalf("listen %q ok %v", again, ok)
 	}
 	// A relay that offers no mapping is never asked.
@@ -630,5 +630,40 @@ func TestPlannerRunsUntilCancelled(t *testing.T) {
 	<-done
 	if got, ok := f.planner.Realise(f.tree(), route.NodeID(f.tn)); !ok || got.Shape != route.ShapeDirect {
 		t.Fatalf("realisation %+v ok %v", got, ok)
+	}
+}
+
+// The relay of a hand-written path that cannot verify the derived address
+// of the hop after it is asked for the node's next published address
+// (13 §7.2), and the planner answers with the target it maps to.
+func TestPlannerMapsAHandWrittenHopAtAnAddressTheRelayVerifies(t *testing.T) {
+	f := newPlanFixture(t)
+	f.planner.cfg.Mapper = MapperFunc(func(ctx context.Context, tree realm.TreeID, relay identity.NodeID, target MapTarget) (string, error) {
+		if target.Address == "203.0.113.2:443" {
+			return "", &MapRefusal{Code: CodeTargetUnverified}
+		}
+		return f.mapPort(ctx, tree, relay, target)
+	})
+	f.allow("mapped r1@")
+	next := route.MappingTarget{Node: route.NodeID(f.tn), Inbound: "t-main", Address: "203.0.113.2:443"}
+	relay := route.NodeID(f.relays[0])
+	f.planner.Mapping(f.tree(), relay, next)
+	f.run()
+	listen, target, ok := f.planner.Mapping(f.tree(), relay, next)
+	if !ok || listen == "" || target.Node != next.Node || target.Address != "10.9.0.2:443" {
+		t.Fatalf("listen %q target %+v ok %v", listen, target, ok)
+	}
+	// A lane on the hop it maps to keeps the mapping in use.
+	lane := f.planner.Observe(f.tree(), route.PathPlan{ID: "hand", Tree: f.tree(), Hops: []route.HopPlan{
+		{Node: relay, Address: listen, Shape: route.ShapeRelay},
+		{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "10.9.0.2:443", Shape: route.ShapeMapped},
+	}})
+	lane.LaneOpened()
+	f.advance(MappingIdle + time.Second)
+	if again, _, ok := f.planner.Mapping(f.tree(), relay, next); !ok || again != listen {
+		t.Fatalf("a mapping in use lapsed: %q %v", again, ok)
+	}
+	if status := f.planner.Status(); len(status.Mappings) != 1 || status.Mappings[0].Address != "10.9.0.2:443" {
+		t.Fatalf("status %+v", status.Mappings)
 	}
 }

@@ -161,8 +161,12 @@ type targetState struct {
 }
 
 type mappingState struct {
-	wanted   time.Time
-	listen   string
+	wanted time.Time
+	listen string
+	// target is the address listen maps to: the one asked for, or another
+	// published address of the same node when the relay refused that one
+	// (a hand-written path, 13 §7.2).
+	target   route.MappingTarget
 	granted  time.Time
 	carriers int
 	idle     time.Time
@@ -347,7 +351,7 @@ func (p *Planner) Realise(tree realm.TreeID, target route.NodeID) (route.Realisa
 // Mapping is route.Realiser: the port relay maps to next for this node,
 // false while there is none. Asking marks the mapping wanted; the planner
 // requests it unless it lapsed for lack of use.
-func (p *Planner) Mapping(tree realm.TreeID, relay route.NodeID, next route.MappingTarget) (string, bool) {
+func (p *Planner) Mapping(tree realm.TreeID, relay route.NodeID, next route.MappingTarget) (string, route.MappingTarget, bool) {
 	now := p.cfg.Now()
 	key := mappingKey{tree: tree, relay: relay, node: next.Node, inbound: next.Inbound, address: next.Address}
 	p.mu.Lock()
@@ -355,13 +359,17 @@ func (p *Planner) Mapping(tree realm.TreeID, relay route.NodeID, next route.Mapp
 	m := p.mapping(key, now)
 	m.handWritten = true
 	if m.listen != "" {
-		return m.listen, true
+		target := m.target
+		if target.Node == "" {
+			target = next
+		}
+		return m.listen, target, true
 	}
 	if !m.lapsed && !m.running && m.due.IsZero() && !now.Before(m.retryAt) {
 		m.due = now
 		p.poke()
 	}
-	return "", false
+	return "", route.MappingTarget{}, false
 }
 
 // Stale is route.Realiser: the compile could not use the target's
@@ -575,12 +583,18 @@ func (p *Planner) Status() Status {
 	for key, t := range p.targets {
 		out.Targets = append(out.Targets, TargetStatus{Tree: key.tree, Node: key.node, Decided: t.decided, Realisation: t.current, Since: t.changed})
 	}
+	listed := map[*mappingState]bool{}
 	for key, m := range p.mappings {
-		if m.listen == "" && !m.lapsed {
+		if m.listen == "" && !m.lapsed || listed[m] {
 			continue
 		}
-		out.Mappings = append(out.Mappings, MappingStatus{Tree: key.tree, Relay: key.relay, Node: key.node, Inbound: key.inbound,
-			Address: key.address, Listen: m.listen, Granted: m.granted, Carriers: m.carriers, Lapsed: m.lapsed})
+		listed[m] = true
+		inbound, address := key.inbound, key.address
+		if m.target.Node != "" {
+			inbound, address = m.target.Inbound, m.target.Address
+		}
+		out.Mappings = append(out.Mappings, MappingStatus{Tree: key.tree, Relay: key.relay, Node: key.node, Inbound: inbound,
+			Address: address, Listen: m.listen, Granted: m.granted, Carriers: m.carriers, Lapsed: m.lapsed})
 	}
 	slices.SortFunc(out.Targets, func(a, b TargetStatus) int { return strings.Compare(string(a.Node), string(b.Node)) })
 	slices.SortFunc(out.Mappings, func(a, b MappingStatus) int {

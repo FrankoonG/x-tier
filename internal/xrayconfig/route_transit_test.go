@@ -38,9 +38,9 @@ func (s *stubRealiser) Realise(_ realm.TreeID, target route.NodeID) (route.Reali
 	return r, ok
 }
 
-func (s *stubRealiser) Mapping(_ realm.TreeID, relay route.NodeID, _ route.MappingTarget) (string, bool) {
+func (s *stubRealiser) Mapping(_ realm.TreeID, relay route.NodeID, next route.MappingTarget) (string, route.MappingTarget, bool) {
 	listen, ok := s.mappings[relay]
-	return listen, ok
+	return listen, next, ok
 }
 
 func (s *stubRealiser) Stale(_ realm.TreeID, target route.NodeID) { s.stale = append(s.stale, target) }

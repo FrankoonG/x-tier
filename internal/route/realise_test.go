@@ -14,6 +14,8 @@ import (
 type fakeRealiser struct {
 	realisations map[NodeID]Realisation
 	mappings     map[NodeID]string
+	// targets answers a mapping with another target than asked for.
+	targets map[NodeID]MappingTarget
 	stale        []NodeID
 	asked        []MappingTarget
 	observed     []PathPlan
@@ -24,10 +26,13 @@ func (f *fakeRealiser) Realise(_ realm.TreeID, target NodeID) (Realisation, bool
 	return r, ok
 }
 
-func (f *fakeRealiser) Mapping(_ realm.TreeID, relay NodeID, next MappingTarget) (string, bool) {
+func (f *fakeRealiser) Mapping(_ realm.TreeID, relay NodeID, next MappingTarget) (string, MappingTarget, bool) {
 	f.asked = append(f.asked, next)
 	listen, ok := f.mappings[relay]
-	return listen, ok
+	if target, moved := f.targets[relay]; moved {
+		return listen, target, ok
+	}
+	return listen, next, ok
 }
 
 func (f *fakeRealiser) Stale(_ realm.TreeID, target NodeID) { f.stale = append(f.stale, target) }
@@ -294,5 +299,34 @@ func TestFateGroupsJoinPathsThroughACommonNode(t *testing.T) {
 	}
 	if again := plan.Paths[2].Warnings; len(again) != 1 {
 		t.Fatalf("recomputing repeated a warning: %v", again)
+	}
+}
+
+// A hand-written path's relay may map to another published address of the
+// hop after it than the one derived, when it could not verify that one
+// (13 §5.4, §7.2): the hop then speaks to the inbound at that address.
+func TestRealiseTakesTheAddressTheRelayMapsTo(t *testing.T) {
+	_, topo := exampleTransit()
+	plan := planFor(t, topo, single("D2", path("hand", "C2", "D2")))
+	if plan.Paths[0].Hops[1].Address != "203.0.113.10:443" {
+		t.Fatalf("derived %+v", plan.Paths[0].Hops[1])
+	}
+	r := &fakeRealiser{mappings: map[NodeID]string{"C2": "203.0.113.10:41234"},
+		targets: map[NodeID]MappingTarget{"C2": {Node: "D2", Inbound: "node-main", Address: "10.0.0.20:443"}}}
+	if _, err := Realise(topo, &plan, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	hops := plan.Paths[0].Hops
+	if hops[0].Shape != ShapeRelay || hops[1].Shape != ShapeMapped || hops[1].Address != "10.0.0.20:443" || hops[1].InboundID != "node-main" || hops[1].Node != "D2" {
+		t.Fatalf("hops=%+v", hops)
+	}
+	// An address the node never published is not taken.
+	plan = planFor(t, topo, single("D2", path("hand", "C2", "D2")))
+	r.targets["C2"] = MappingTarget{Node: "D2", Inbound: "node-main", Address: "192.0.2.9:443"}
+	if _, err := Realise(topo, &plan, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	if hops := plan.Paths[0].Hops; hops[0].Shape == ShapeRelay || hops[1].Address != "203.0.113.10:443" {
+		t.Fatalf("a foreign target was used: %+v", hops)
 	}
 }
