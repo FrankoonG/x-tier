@@ -471,8 +471,17 @@ func (s *Service) probeForks(ctx context.Context, tree realm.TreeID) {
 		return
 	}
 	from := info.LastRotation.FromEpoch
-	if info.LastRotation.ToEpoch != info.Epoch || !s.recentlyRotated(home, info.Epoch) {
+	if info.LastRotation.ToEpoch != info.Epoch {
 		return
+	}
+	peers := rawPeers(dir, s.now(), home, s.Self())
+	if !s.recentlyRotated(home, info.Epoch) {
+		// After the window a concurrent record is a split (or a removed
+		// node's late counter-rotation, which the state machine refuses):
+		// members on the other side of a long partition never republished
+		// here, so they still look behind, and they answer catch-up for the
+		// epoch this node left. Only they are asked (11 §10.5).
+		peers = s.behindPeers(home, peers)
 	}
 	known := map[string]bool{}
 	for _, record := range s.store.Chain(home, from) {
@@ -480,7 +489,7 @@ func (s *Service) probeForks(ctx context.Context, tree realm.TreeID) {
 			known[digest] = true
 		}
 	}
-	for _, p := range rawPeers(dir, s.now(), home, s.Self()) {
+	for _, p := range peers {
 		chain, err := s.fetchChain(ctx, home, from, p)
 		if err != nil {
 			continue
@@ -494,6 +503,28 @@ func (s *Service) probeForks(ctx context.Context, tree realm.TreeID) {
 			s.applyRotation(ctx, record)
 		}
 	}
+}
+
+// behindPeers keeps the peers that are roster members of home still behind
+// this node's epoch.
+func (s *Service) behindPeers(home realm.RealmID, peers []peer) []peer {
+	roster, err := s.store.Members(home)
+	if err != nil {
+		return nil
+	}
+	behind := map[identity.NodeID]bool{}
+	for _, m := range roster {
+		if m.Behind && !m.Self {
+			behind[m.Node] = true
+		}
+	}
+	out := peers[:0:0]
+	for _, p := range peers {
+		if behind[p.node] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // pushRotation delivers a rotation record at once to every other node with

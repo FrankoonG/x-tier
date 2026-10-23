@@ -372,3 +372,52 @@ func TestRepublishedCardIsPushedAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// A long partition (11 §10.5): {a, b} and {c, d} each rotate the same epoch
+// and heal only after the fork window. Each side then finds the other's
+// record through the old epoch's catch-up and shows the realm split; the
+// chains are not merged.
+func TestLongPartitionIsShownAsASplit(t *testing.T) {
+	n := newNetwork(t)
+	a, b, c, d := n.node("a"), n.node("b"), n.node("c"), n.node("d")
+	created, err := a.svc.Create("R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.ID
+	for _, node := range []*testNode{b, c, d} {
+		join(t, a, node, id)
+	}
+	n.syncAll(a, b, c, d)
+	c.offline, d.offline = true, true
+	if _, err := a.svc.Kick(id, []identity.NodeID{b.id()}); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	c.offline, d.offline = false, false
+	a.offline, b.offline = true, true
+	if _, err := c.svc.Kick(id, []identity.NodeID{d.id()}); err != nil {
+		t.Fatal(err)
+	}
+	c.wait()
+	a.offline, b.offline = false, false
+	n.clock.Advance(realmstate.ForkWindow + time.Minute)
+	for range 2 {
+		n.syncAll(a, c)
+	}
+	for _, node := range []*testNode{a, c} {
+		info := node.info(t, id)
+		if info.Split == nil || len(info.Split.Chains) != 2 {
+			t.Fatalf("%s after the heal: split %+v", node.name, info.Split)
+		}
+		if info.Epoch != 2 || info.Status != realmstate.StatusCurrent {
+			t.Fatalf("%s left its chain: %+v", node.name, info)
+		}
+	}
+	if got := members(t, a, id); !slices.Equal(got, ids(a, c, d)) {
+		t.Fatalf("side A merged: roster %v", got)
+	}
+	if got := members(t, c, id); !slices.Equal(got, ids(a, b, c)) {
+		t.Fatalf("side B merged: roster %v", got)
+	}
+}
