@@ -775,7 +775,8 @@ function requireStatusFields(
 const DAEMON_STATES = new Set(['starting', 'running', 'degraded', 'stopping', 'stopped']);
 const RUNTIME_STATES = new Set(['unavailable', 'starting', 'running', 'stopping', 'stopped', 'failed']);
 const RECONCILE_STATES = new Set(['pending', 'applied', 'failed']);
-const XRAY_INBOUND_STATES = new Set(['bound', 'missing', 'unexpected', 'unavailable']);
+// waiting_for_realm: a node inbound with no realm account yet has no socket.
+const XRAY_INBOUND_STATES = new Set(['bound', 'missing', 'unexpected', 'unavailable', 'waiting_for_realm']);
 const PUBLIC_ERROR_NAMESPACES = new Set([
   'config', 'control', 'daemon', 'dataplane', 'domain', 'identity', 'lastgood', 'node',
   'path', 'peer', 'rendradapter', 'route', 'runtime', 'service', 'settings', 'topology',

@@ -163,7 +163,7 @@ export function Inbounds() {
       const tag = row.runtime_tag ?? (row.kind === 'node-vless' ? 'xtier-node-vless' : row.kind === 'socks' ? 'xtier-user-socks' : null);
       const observed = tag ? daemon.xray.inbounds.find((item) => item.tag === tag) : null;
       if (!observed) return <Badge size="sm" variant="unknown">{t('inbounds.notReported')}</Badge>;
-      return <Badge size="sm" variant={observed.state === 'bound' ? 'success' : observed.state === 'missing' ? 'danger' : 'warning'}>
+      return <Badge size="sm" variant={observed.state === 'bound' ? 'success' : observed.state === 'missing' ? 'danger' : observed.state === 'waiting_for_realm' ? 'neutral' : 'warning'}>
         {stateWord(observed.state)}
       </Badge>;
     } },

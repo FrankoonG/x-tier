@@ -3192,4 +3192,5 @@ export const zh: Dictionary = {
   'overview.realmMembers': '域成员',
   'overview.realmsUnavailable': '域服务未运行',
   'overview.inRealms': '在线，共 {realms} 个域 · {trees} 棵树',
+  'state.waiting_for_realm': '等待加入域',
 };

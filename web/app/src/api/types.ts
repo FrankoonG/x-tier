@@ -176,7 +176,7 @@ export interface XrayGenerationStatus {
   cleanup_error?: string;
 }
 
-export type XrayInboundState = 'bound' | 'missing' | 'unexpected' | 'unavailable';
+export type XrayInboundState = 'bound' | 'missing' | 'unexpected' | 'unavailable' | 'waiting_for_realm';
 
 export interface XrayInboundStatus {
   tag: string;

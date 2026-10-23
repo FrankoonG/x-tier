@@ -79,7 +79,8 @@ export function Overview() {
       attention.push({ key: `in-${name}`, severity: 'warning', screen: 'inbounds', action: t('overview.open', { screen: t('nav.inbounds') }), text: tx('overview.att.inboundDisabled', { name: <strong>{name}</strong>, cause: inbound.disabled_cause.replace(/^disabled\s*/i, '') }) });
     }
     const observed = inbound.enabled && daemon && inbound.runtime_tag ? daemon.xray.inbounds.find((item) => item.tag === inbound.runtime_tag) : null;
-    if (observed && observed.state !== 'bound') {
+    // A node inbound waits for a realm by design until this node joins one.
+    if (observed && observed.state !== 'bound' && observed.state !== 'waiting_for_realm') {
       attention.push({ key: `bind-${name}`, severity: 'danger', screen: 'inbounds', action: t('overview.open', { screen: t('nav.inbounds') }), text: tx('overview.att.listener', { name: <strong>{name}</strong>, state: observed.state }) });
     }
   }

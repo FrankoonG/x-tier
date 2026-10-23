@@ -3192,4 +3192,5 @@ export const ko: Dictionary = {
   'overview.realmMembers': '영역 구성원',
   'overview.realmsUnavailable': '영역 서비스 실행 안 됨',
   'overview.inRealms': '온라인, 영역 {realms}개 · 트리 {trees}개',
+  'state.waiting_for_realm': '영역 대기 중',
 };

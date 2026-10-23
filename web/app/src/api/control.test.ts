@@ -734,6 +734,22 @@ test('illegal daemon status values are rejected before screens consume them', as
   }
 });
 
+test('a node inbound waiting for a realm is a valid listener state', async () => {
+  const waiting = validDaemonStatus();
+  (waiting.xray as Record<string, unknown>).inbounds = [
+    { tag: 'xtier-inbound/node/node-in', listen: '10.0.0.1:443', state: 'waiting_for_realm' },
+  ];
+  const originalFetch = globalThis.fetch;
+  try {
+    resetControlSession();
+    globalThis.fetch = async () => Response.json(waiting);
+    const status = await getDaemonStatus();
+    assert.equal(status.xray.inbounds[0]?.state, 'waiting_for_realm');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('unavailable and fail-stopped Xray runtimes are valid shapes', async () => {
   const unavailable = validDaemonStatus();
   unavailable.xray = {
@@ -965,6 +981,24 @@ test('inbound reads keep the route an inbound exits through and its user source'
       { id: 'socks-users', listen: '127.0.0.1:1080', enabled: true, managed_users: 'yes' },
     ] });
     await assert.rejects(getInbounds(), (error: unknown) => error instanceof TransportFailure);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a node inbound waiting for a realm is a valid listener state', async () => {
+  const originalFetch = globalThis.fetch;
+  resetControlSession();
+  const status = validDaemonStatus();
+  (status.xray as Record<string, unknown>).inbounds = [
+    { tag: 'xtier-inbound/node/node-in', listen: '10.130.40.1:11443', state: 'waiting_for_realm' },
+  ];
+  globalThis.fetch = async () => Response.json(status);
+  try {
+    const daemon = await getDaemonStatus();
+    assert.equal(daemon.xray.inbounds[0]?.state, 'waiting_for_realm');
+    (status.xray as Record<string, unknown>).inbounds = [{ tag: 'x', state: 'asleep' }];
+    await assert.rejects(getDaemonStatus(), (error: unknown) => error instanceof TransportFailure);
   } finally {
     globalThis.fetch = originalFetch;
   }

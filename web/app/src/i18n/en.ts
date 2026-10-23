@@ -3192,6 +3192,7 @@ export const en = {
   'overview.realmMembers': 'Realm members',
   'overview.realmsUnavailable': 'Realm service not running',
   'overview.inRealms': 'online, in {realms} realms · {trees} trees',
+  'state.waiting_for_realm': 'waiting for a realm',
 } as const;
 
 export type MessageKey = keyof typeof en;
