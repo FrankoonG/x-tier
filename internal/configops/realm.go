@@ -70,11 +70,22 @@ type RealmState interface {
 
 var _ RealmState = (*realmstate.Store)(nil)
 
-// RealmLinkObserver is implemented by a runtime that knows how this node
-// currently reaches other nodes (16 §3.3 "链路", §4.7). Without it every
-// link reads "unobserved", as does a node it has not sampled yet.
+// RealmLinkObserver is implemented by a runtime that samples how this node
+// reaches other nodes directly (16 §3.3 "链路", §4.7): health and latency of
+// a connection to each member's published inbound. Without it, or a way
+// from a RealmWayObserver, every link reads "unobserved", as does a node
+// not sampled yet.
 type RealmLinkObserver interface {
 	RealmLinks() map[identity.NodeID]LinkView
+}
+
+// RealmWayObserver is implemented by a runtime that decides how this node
+// reaches the targets of its routes (the transit planner, 13 §4), per tree:
+// a node in two of this node's trees is reached apart in each. A decided
+// way takes the place of the direct sample; a direct way keeps the
+// sample's health and latency.
+type RealmWayObserver interface {
+	RealmWays() map[realm.TreeID]map[identity.NodeID]LinkView
 }
 
 // NodeAccount is one compiled node account: which inbound carries it, which
@@ -170,6 +181,11 @@ const (
 	CodeRealmOutcomeUnknown      = "realm.outcome_unknown"
 	CodeRealmNoSeedInbound       = "realm.no_seed_inbound"
 	CodeRealmSyncBusy            = "realm.sync_busy"
+	CodeRealmNotTopLevel         = "realm.not_top_level"
+	CodeRealmNotChild            = "realm.not_child"
+	CodeRealmNoParent            = "realm.no_parent"
+	CodeRealmTreeCycle           = "realm.tree_cycle"
+	CodeRealmTreeInvalid         = "realm.tree_invalid"
 	CodeRealmFailed              = "realm.failed"
 )
 
@@ -225,6 +241,16 @@ func RealmErrorCode(err error) string {
 		return CodeRealmRotationPending
 	case errors.Is(err, realmstate.ErrCorruptState):
 		return CodeRealmStateCorrupt
+	case errors.Is(err, realmstate.ErrNotTopLevel):
+		return CodeRealmNotTopLevel
+	case errors.Is(err, realmstate.ErrNotChild):
+		return CodeRealmNotChild
+	case errors.Is(err, realmstate.ErrTopLevel):
+		return CodeRealmNoParent
+	case errors.Is(err, realmstate.ErrTreeCycle):
+		return CodeRealmTreeCycle
+	case errors.Is(err, realm.ErrInvalidTree):
+		return CodeRealmTreeInvalid
 	case errors.Is(err, realmstate.ErrInvalidArgument):
 		return CodeRealmRequestInvalid
 	}

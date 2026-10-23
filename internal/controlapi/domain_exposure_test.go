@@ -43,6 +43,10 @@ func TestDomainRouteRemoteExceptions(t *testing.T) {
 		"POST " + DomainRealmLeavePath:       true,
 		"POST " + DomainRealmKickPath:        true,
 		"POST " + DomainRealmRotatePath:      true,
+		"POST " + DomainRealmAdoptPath:       true,
+		"POST " + DomainRealmReleasePath:     true,
+		"POST " + DomainRealmDetachPath:      true,
+		"POST " + DomainRealmLastLayerPath:   true,
 	}
 	for _, route := range DomainRoutes() {
 		key := route.Method + " " + route.Path
@@ -53,7 +57,8 @@ func TestDomainRouteRemoteExceptions(t *testing.T) {
 }
 
 // The planned exposure of 14 §11.1: only the token leaves (after a password)
-// and only the join brings one in (after a password, except its preview).
+// and only the join and the adoption bring one in (after a password, except
+// their previews).
 func TestRealmRouteExposure(t *testing.T) {
 	for _, route := range DomainRoutes() {
 		if !strings.HasPrefix(route.Path, DomainRealmsPath) {
@@ -63,7 +68,7 @@ func TestRealmRouteExposure(t *testing.T) {
 		switch route.Path {
 		case DomainRealmTokenPath:
 			wantSecret, wantReauth = SecretResponse, ReauthRecentPassword
-		case DomainRealmJoinPath:
+		case DomainRealmJoinPath, DomainRealmAdoptPath:
 			wantSecret, wantReauth = SecretRequest, ReauthRecentPassword
 		}
 		if route.Secret != wantSecret || route.Reauth != wantReauth || route.Remote != RemoteDenied {

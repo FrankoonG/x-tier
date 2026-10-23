@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 )
 
@@ -29,13 +31,15 @@ import (
 //
 // Inside the daemon (the command endpoint, reached over SSH by `remote`)
 // only the realm reads run; SSH remote never exports a token or changes a
-// membership (14 WP2.7).
+// membership or the tree (14 WP2.7).
 
 const maxRealmTokenBytes = 64 << 10
 
 const realmUsage = "use realm list | show <realm> | create --name <name> | rename <realm> --name <name> | token <realm> [--out <file>] | " +
 	"join [--file <file>] [--dry-run] | leave <realm> [--force] | kick <realm> <node-id>... | rotate <realm> | members <realm> | " +
-	"events <realm> | credentials <realm> [--inbound <id>] | tree [<realm>]"
+	"events <realm> | credentials <realm> [--inbound <id>] | tree [<realm>] | adopt <parent-realm> [--file <file>] [--dry-run] | " +
+	"release <parent-realm> <child-realm> | detach <realm> | mark-last-layer <parent-realm> <child-realm>... | " +
+	"unmark-last-layer <parent-realm> <child-realm>..."
 
 type realmRuntimeKey struct{}
 
@@ -216,8 +220,66 @@ func parseRealmCall(conn RealmConnection, args []string, stdin io.Reader) (realm
 		}
 		return realmCall{method: http.MethodPost, path: controlapi.DomainRealmRotatePath, mutating: true,
 			body: controlapi.RealmRotateRequest{DomainMutationRequest: request(), Realm: p[0]}}, nil
+	case "adopt":
+		return parseRealmAdopt(flags, rest, request(), stdin)
+	case "release":
+		p, err := positional(2)
+		if err != nil || flags.NArg() != 0 {
+			return realmCall{}, realmUsageError()
+		}
+		return realmCall{method: http.MethodPost, path: controlapi.DomainRealmReleasePath, mutating: true,
+			body: controlapi.RealmReleaseRequest{DomainMutationRequest: request(), Parent: p[0], Child: p[1]}}, nil
+	case "detach":
+		p, err := positional(1)
+		if err != nil || flags.NArg() != 0 {
+			return realmCall{}, realmUsageError()
+		}
+		return realmCall{method: http.MethodPost, path: controlapi.DomainRealmDetachPath, mutating: true,
+			body: controlapi.RealmDetachRequest{DomainMutationRequest: request(), Realm: p[0]}}, nil
+	case "mark-last-layer", "unmark-last-layer":
+		if len(rest) < 2 {
+			return realmCall{}, realmUsageError()
+		}
+		mark := action == "mark-last-layer"
+		return realmCall{method: http.MethodPost, path: controlapi.DomainRealmLastLayerPath, mutating: true,
+			body: controlapi.RealmLastLayerRequest{DomainMutationRequest: request(), Parent: rest[0], Children: rest[1:], LastLayer: &mark}}, nil
 	}
 	return realmCall{}, realmUsageError()
+}
+
+// parseRealmAdopt reads `realm adopt <parent-realm> [--file <file>]
+// [--dry-run]`, flags before or after the parent. The token comes from
+// standard input or the file only: a token in place of an argument is
+// refused without being sent or echoed.
+func parseRealmAdopt(flags *flag.FlagSet, rest []string, request controlapi.DomainMutationRequest, stdin io.Reader) (realmCall, error) {
+	file := flags.String("file", "", "")
+	dryRun := flags.Bool("dry-run", false, "")
+	parent, args := "", rest
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		parent, args = args[0], args[1:]
+	}
+	if err := flags.Parse(args); err != nil {
+		// Never echo an unknown argument: it may be a pasted token.
+		return realmCall{}, realmUsageError()
+	}
+	extra := flags.Args()
+	if parent == "" && len(extra) > 0 {
+		parent, extra = extra[0], extra[1:]
+	}
+	forbidden := commandError{"realm.token_argument_forbidden", errors.New("a token is read from standard input or --file, never from the command line")}
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(parent)), realmkey.TokenPrefix) || len(extra) != 0 {
+		return realmCall{}, forbidden
+	}
+	if parent == "" {
+		return realmCall{}, realmUsageError()
+	}
+	text, err := readRealmToken(*file, stdin)
+	if err != nil {
+		return realmCall{}, err
+	}
+	adopt := controlapi.RealmAdoptRequest{DomainMutationRequest: request, Parent: parent, Token: controlapi.SecretText(text)}
+	adopt.DryRun = adopt.DryRun || *dryRun
+	return realmCall{method: http.MethodPost, path: controlapi.DomainRealmAdoptPath, mutating: !adopt.DryRun, body: adopt, secretBody: text}, nil
 }
 
 // readRealmToken reads a token from a protected file or standard input.
@@ -292,9 +354,18 @@ func RunRealm(ctx context.Context, conn RealmConnection, args []string, stdin io
 	}
 	var outcome struct {
 		Outcome controlapi.MutationOutcome `json:"outcome"`
+		Result  struct {
+			Blocked bool `json:"blocked"`
+		} `json:"result"`
 	}
-	if call.mutating && json.Unmarshal(body, &outcome) == nil && outcome.Outcome == controlapi.MutationOutcomeIndeterminate {
+	decoded := json.Unmarshal(body, &outcome) == nil
+	if call.mutating && decoded && outcome.Outcome == controlapi.MutationOutcomeIndeterminate {
 		return controlapi.IndeterminateExitCode
+	}
+	if decoded && outcome.Result.Blocked {
+		// A preview whose checks block (an adoption's): the change would
+		// be refused, so a script must not read success.
+		return 1
 	}
 	return 0
 }
@@ -384,7 +455,7 @@ func dispatchRealmDaemon(g globals, args []string, out io.Writer) error {
 		return realmUsageError()
 	}
 	switch args[0] {
-	case "token", "join", "create", "rename", "leave", "kick", "rotate":
+	case "token", "join", "create", "rename", "leave", "kick", "rotate", "adopt", "release", "detach", "mark-last-layer", "unmark-last-layer":
 		return commandError{"realm.local_process_required", errors.New("realm changes and token exports run only from the local xtierctl process")}
 	}
 	var runtime configops.RealmRuntime
@@ -443,15 +514,15 @@ func runRealmRead(g globals, runtime configops.RealmRuntime, call realmCall) (an
 		}
 		return configops.RealmCredentials(runtime, id, body.InboundID)
 	case controlapi.RealmTreeRequest:
-		tree := realm.TreeID("")
+		within := realm.RealmID("")
 		if body.Tree != "" {
 			id, err := parse(body.Tree)
 			if err != nil {
 				return nil, err
 			}
-			tree = realm.TreeOf(id)
+			within = id
 		}
-		return configops.RealmTrees(runtime, tree)
+		return configops.RealmTrees(runtime, within)
 	}
 	return nil, realmUsageError()
 }

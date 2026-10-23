@@ -41,6 +41,10 @@ type Runtime struct {
 	// dialable, 12 §14.2).
 	Addresses map[identity.NodeID]string
 	Accounts  []configops.NodeAccount
+	// Links are the direct samples RealmLinks reports, and Ways the
+	// decided ways RealmWays reports per tree.
+	Links map[identity.NodeID]configops.LinkView
+	Ways  map[realm.TreeID]map[identity.NodeID]configops.LinkView
 	// Unreachable makes every network step fail as the realm channel
 	// would without a reachable peer.
 	Unreachable bool
@@ -51,9 +55,13 @@ type Runtime struct {
 
 	mu       sync.Mutex
 	sponsors map[realm.RealmID]sponsor
-	calls    []string
-	tokens   [][]byte
-	syncs    int
+	// adopted are the realms this node adopted through the runtime, with
+	// their parent and last-layer mark; the fixture tree does not hold
+	// them, so the directory view adds them.
+	adopted map[realm.RealmID]adoptedLink
+	calls   []string
+	tokens  [][]byte
+	syncs   int
 }
 
 type sponsor struct {
@@ -66,7 +74,8 @@ var _ configops.RealmRuntime = (*Runtime)(nil)
 // New returns the runtime of node name in tree, with a directory view.
 func New(t testing.TB, tree *realmtest.Tree, name string) *Runtime {
 	return &Runtime{T: t, Tree: tree, Node: tree.Node(name), Directory: true, Offline: map[identity.NodeID]bool{},
-		Addresses: map[identity.NodeID]string{}, sponsors: map[realm.RealmID]sponsor{}}
+		Addresses: map[identity.NodeID]string{}, sponsors: map[realm.RealmID]sponsor{},
+		adopted: map[realm.RealmID]adoptedLink{}}
 }
 
 // Sponsor lets a token of the node's realm be joined through it.
@@ -107,14 +116,22 @@ func (r *Runtime) RealmDirectory(tree realm.TreeID) (realmdir.View, bool) {
 	if info, ok := r.Node.Store.Realm(home.ID); !ok || info.Status != realmstate.StatusCurrent {
 		return realmdir.View{}, false
 	}
-	snapshot := r.Tree.Snapshot(r.Node.Name)
+	snapshot := r.snapshot()
 	view := realmdir.View{Self: home.ID, Tree: snapshot}
 	for _, listed := range snapshot.Realms {
-		entry := realmdir.RealmView{ID: listed.ID, Parent: listed.Parent, LastLayer: listed.LastLayer, Epoch: listed.Epoch, Held: listed.ID == home.ID}
+		// A real node holds the key of its realm and of every descendant
+		// its realm recognises; the fixture's stores do not, so the view
+		// says so from the tree.
+		decision := realm.Evaluate(home.ID, listed.ID, snapshot)
+		entry := realmdir.RealmView{ID: listed.ID, Parent: listed.Parent, LastLayer: listed.LastLayer, Epoch: listed.Epoch,
+			Held: decision.Tier == realm.TierFullControl}
 		for _, fixture := range r.Tree.Realms() {
 			if fixture.ID == listed.ID {
 				entry.DisplayName = fixture.Name
 			}
+		}
+		if info, ok := r.Node.Store.Realm(listed.ID); ok && info.Role == realmstate.RoleAncestor {
+			entry.DisplayName, entry.Held = info.Name, true
 		}
 		for _, node := range listed.Members {
 			member := realmdir.Member{Node: node, Realm: listed.ID, ProfileEpoch: listed.Epoch,
