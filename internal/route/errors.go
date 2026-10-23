@@ -30,8 +30,21 @@ type CompileError struct {
 	// Path is the ID of the path at fault, empty for a route-level error.
 	Path string
 	// Node is the hop at fault, empty when no single hop is.
-	Node    NodeID
+	Node NodeID
+	// Reason is the public code of what refused the hop when that was not
+	// this node: a transit node's refusal of the target (13 §5.2), for
+	// route.no_path. Empty otherwise.
+	Reason  string
 	Details string
+}
+
+// PathError says why one path of a route cannot be used (13 §7.2:
+// which hop, and why): the route code, the hop at fault and, when a
+// transit node refused that hop, its code.
+type PathError struct {
+	Code   string `json:"code"`
+	Node   NodeID `json:"node_id,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 func (e *CompileError) Error() string {

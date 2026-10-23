@@ -193,15 +193,19 @@ func TestHandWrittenPathMixesMappingAndNesting(t *testing.T) {
 
 func TestAutomaticPathWithNoRealisationIsRefusedAtOnce(t *testing.T) {
 	f := newRouteFixture(t)
-	transit := &stubRealiser{realisations: map[route.NodeID]route.Realisation{route.NodeID(f.b): {Shape: route.ShapeNone}}}
+	transit := &stubRealiser{realisations: map[route.NodeID]route.Realisation{route.NodeID(f.b): {Shape: route.ShapeNone, Reason: "transit.target_unverified"}}}
 	outbounds, binding := f.compileWith(t, transit)
 	if binding.State != RouteStateUnavailable || binding.Error == nil || binding.Error.Code != route.CodeNoPath ||
-		binding.Error.NodeID != f.b.String() || len(outbounds) != 1 || len(binding.Lanes) != 0 {
+		binding.Error.NodeID != f.b.String() || binding.Error.Reason != "transit.target_unverified" || len(outbounds) != 1 || len(binding.Lanes) != 0 {
 		t.Fatalf("binding=%+v", binding)
 	}
-	// A refused route still explains the path as planned.
+	// A refused route still explains the path as planned, with the failure
+	// and the relays' reason on the path it concerns (13 §7.2).
 	if binding.Plan == nil || len(binding.Plan.Paths[0].Segments) != 1 || binding.Plan.Paths[0].Segments[0].Method != route.MethodDirect {
 		t.Fatalf("plan=%+v", binding.Plan)
+	}
+	if e := binding.Plan.Paths[0].Error; e == nil || e.Code != route.CodeNoPath || e.Node != route.NodeID(f.b) || e.Reason != "transit.target_unverified" {
+		t.Fatalf("path error=%+v", e)
 	}
 	message, err := outbounds[0].ProxySettings.GetInstance()
 	if err != nil {

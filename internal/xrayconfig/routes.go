@@ -56,6 +56,9 @@ type RouteError struct {
 	Code   string `json:"code"`
 	PathID string `json:"path_id,omitempty"`
 	NodeID string `json:"node_id,omitempty"`
+	// Reason is the code a transit node refused the hop with, when one did
+	// (route.CompileError.Reason).
+	Reason string `json:"reason,omitempty"`
 }
 
 // DirectRouteBinding describes the configured route and configuration
@@ -161,7 +164,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 		Strategy:       string(intent.Strategy),
 	}
 	refuse := func(state string, failure *RouteError, plan *route.Plan) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
-		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, explained(plan, realms), nil
+		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, explained(plan, realms, failure), nil
 		outbound := &core.OutboundHandlerConfig{Tag: binding.OutboundTag, ProxySettings: serial.ToTypedMessage(&blackhole.Config{})}
 		if err := sealRouteBinding(&binding, intent, plan, nil, nil); err != nil {
 			return nil, DirectRouteBinding{}, err
@@ -212,7 +215,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 			if !errors.As(err, &compile) {
 				return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeTopologyUnavailable}, &plan)
 			}
-			return refuse(RouteStateUnavailable, &RouteError{Code: compile.Code, PathID: compile.Path, NodeID: string(compile.Node)}, &plan)
+			return refuse(RouteStateUnavailable, &RouteError{Code: compile.Code, PathID: compile.Path, NodeID: string(compile.Node), Reason: compile.Reason}, &plan)
 		}
 	}
 	security := clonePlan(plan)
@@ -320,14 +323,22 @@ func clonePath(path route.PathPlan) route.PathPlan {
 
 // explained is a refused route's plan as route explain shows it: a copy
 // with every path's segments (13 §12.3), so a hand-off or a failed hop
-// still reads as D → C1 ⇒ P1. The plan the binding is sealed with stays
+// still reads as D → C1 ⇒ P1, and the failure on the path it concerns
+// (13 §7.2: which hop, and why). The plan the binding is sealed with stays
 // as it was.
-func explained(plan *route.Plan, realms *RouteRealms) *route.Plan {
+func explained(plan *route.Plan, realms *RouteRealms, failure *RouteError) *route.Plan {
 	if plan == nil || realms == nil {
 		return plan
 	}
 	out := clonePlan(*plan)
 	route.DescribeSegments(&out, route.NodeID(realms.Self))
+	if failure != nil && failure.PathID != "" {
+		for index := range out.Paths {
+			if out.Paths[index].ID == failure.PathID {
+				out.Paths[index].Error = &route.PathError{Code: failure.Code, Node: route.NodeID(failure.NodeID), Reason: failure.Reason}
+			}
+		}
+	}
 	return &out
 }
 

@@ -90,6 +90,9 @@ type PathPlan struct {
 	// terminal hands off (13 §12.3). They are derived from Hops and Exit
 	// for route explain (DescribeSegments) and never decide anything.
 	Segments []Segment `json:"segments,omitempty"`
+	// Error is set on an explained path that cannot be used, never on a
+	// path a route carries traffic on.
+	Error *PathError `json:"error,omitempty"`
 }
 
 // Transit reports a path whose intermediate hops need port mapping or

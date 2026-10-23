@@ -460,6 +460,29 @@ func TestPlannerReportsNoPathAndRetries(t *testing.T) {
 	}
 }
 
+// When nothing reaches the target the realisation says what refused it: the
+// code of a transit node that would not map the target (13 §5.2, 15
+// transit/target-guard), nothing when no transit node refused at all.
+func TestPlannerNoPathCarriesTheRelaysRefusal(t *testing.T) {
+	f := newPlanFixture(t)
+	f.refuse[f.relays[0]] = CodeTargetUnverified
+	f.allow("direct r")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNone || got.Reason != CodeTargetUnverified {
+		t.Fatalf("realisation %+v", got)
+	}
+	f = newPlanFixture(t)
+	f.refuse[f.relays[0]] = "transit.capacity"
+	f.allow("direct r")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNone || got.Reason != "transit.capacity" {
+		t.Fatalf("realisation %+v", got)
+	}
+	f = newPlanFixture(t)
+	f.allow("direct r")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNone || got.Reason != "" {
+		t.Fatalf("realisation %+v", got)
+	}
+}
+
 // A mapping no lane used for MappingIdle lapses: the target moves to
 // nesting through the same relay without asking it again, and is mapped
 // again once a session uses it (13 §5.5).

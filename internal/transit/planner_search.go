@@ -2,6 +2,7 @@ package transit
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -78,8 +79,11 @@ func (p *Planner) evaluate(ctx context.Context, key targetKey) {
 
 // search finds the target's best realisation (13 §4.2): its first direct
 // address that works; else, through each usable transit node in order, a
-// port mapping and then nesting; else none. False when the target cannot
-// be planned at all (no realm state, not usable from here).
+// port mapping and then nesting; else none, with the code a transit node
+// refused the target with when one did (13 §5.2: the route says the relays
+// would not vouch for the target rather than only that nothing worked).
+// False when the target cannot be planned at all (no realm state, not
+// usable from here).
 func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation, bool) {
 	realms := p.cfg.Realms()
 	if realms == nil {
@@ -121,9 +125,10 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 	if index, _, ok := p.firstWorking(ctx, planning, key.tree, tries); ok {
 		return route.Realisation{Shape: route.ShapeDirect, Inbound: direct[index].Inbound.ID, Address: direct[index].Address}, true
 	}
+	var refused refusals
 	for _, relay := range p.relays(ctx, planning, facts, key, m, lastRelay) {
 		if !parked && p.cfg.Mapper != nil && facts.offersMapping(relay.node) && !p.isUnmappable(key.tree, relay.node) {
-			if choice, ok := p.tryMapping(ctx, planning, key, relay, direct); ok {
+			if choice, ok := p.tryMapping(ctx, planning, key, relay, direct, &refused); ok {
 				return choice, true
 			}
 		}
@@ -131,7 +136,35 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 			return choice, true
 		}
 	}
-	return route.Realisation{Shape: route.ShapeNone}, true
+	return route.Realisation{Shape: route.ShapeNone, Reason: refused.reason()}, true
+}
+
+// refusals collects the codes transit nodes refused mappings with during
+// one search.
+type refusals struct{ target, other string }
+
+func (r *refusals) add(err error) {
+	var refusal *MapRefusal
+	if !errors.As(err, &refusal) || refusal.Code == "" {
+		return
+	}
+	switch {
+	case targetRefusal(err):
+		if r.target == "" {
+			r.target = refusal.Code
+		}
+	case r.other == "":
+		r.other = refusal.Code
+	}
+}
+
+// reason is the refusal that best says why: one of the target itself
+// before one of the transit node's own state (disabled, capacity).
+func (r refusals) reason() string {
+	if r.target != "" {
+		return r.target
+	}
+	return r.other
 }
 
 // relayChoice is a transit node this node reaches directly.
@@ -212,10 +245,11 @@ func (p *Planner) relays(ctx context.Context, planning *xrayconfig.RoutePlanning
 // one address moves to the next; any other refusal or error ends mapping
 // on this relay. A mapped port that does not answer marks the relay
 // unmappable for MappingUnreachableFor.
-func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate) (route.Realisation, bool) {
+func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate, refused *refusals) (route.Realisation, bool) {
 	for _, c := range direct {
 		listen, err := p.cfg.Mapper.Map(ctx, key.tree, identity.NodeID(relay.node), MapTarget{Node: identity.NodeID(key.node), Inbound: c.Inbound.ID, Address: c.Address, UDP: quic(c)})
 		if err != nil {
+			refused.add(err)
 			if targetRefusal(err) && ctx.Err() == nil {
 				continue
 			}

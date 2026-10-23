@@ -32,6 +32,9 @@ type Realisation struct {
 	// relay forwards to (mapped) or the one the relay dials (nested).
 	Inbound string `json:"inbound,omitempty"`
 	Address string `json:"address,omitempty"`
+	// Reason is, for ShapeNone, the code a transit node refused the
+	// terminal with (transit.target_unverified ...), empty when none did.
+	Reason string `json:"reason,omitempty"`
 }
 
 // MappingTarget is the hop a port mapping forwards to: one published
@@ -108,7 +111,8 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 			case !ok:
 				pending = true
 			case choice.Shape == ShapeNone:
-				return nil, errf(CodeNoPath, path.ID, target, "no direct address or transit node reaches the node")
+				return nil, &CompileError{Code: CodeNoPath, Path: path.ID, Node: target, Reason: choice.Reason,
+					Details: "no direct address or transit node reaches the node"}
 			default:
 				hops, fits := realiseAutomatic(t, path.Tree, path.Hops[0], choice, accept)
 				if !fits {
