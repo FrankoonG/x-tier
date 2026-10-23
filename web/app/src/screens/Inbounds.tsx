@@ -1,12 +1,15 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, FormActions, IconPlus, InlineMessage, PageHeader,
-  Screen, SearchInput, SelectionActions, Switch, Tag,
+  Badge, Button, Code, DataTable, Drawer, EmptyState, FacetMenu, Field, FormActions, IconPlus, InlineMessage, PageHeader,
+  Row, Screen, SearchInput, SelectionActions, Switch, Tag, Tooltip,
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
 import type { InboundConfig, InboundProtocolsResponse, InboundsResponse } from '../api/types';
 import { getInboundProtocols, getInbounds, mutations } from '../api/control';
 import { getCertificates, type CertificateInventory } from '../api/certificates';
+import { getRealmCredentials, getRealms, type AccountView } from '../api/realms';
+import { isActiveMember } from './realms/realmView';
+import { Absent } from '../components/Absent';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
 import { isVersionedReadCurrent } from '../state/versionedRead';
@@ -32,6 +35,10 @@ export function Inbounds() {
   const read = useDomainRead<InboundsResponse>('inbounds', getInbounds, [revision, epoch]);
   const catalog = useDomainRead<InboundProtocolsResponse>('inbound-protocols', getInboundProtocols);
   const certificates = useDomainRead<CertificateInventory>('certificates', getCertificates, [epoch]);
+  // Node accounts derived from each realm key, per inbound (16 §6.3, 14 WP2.9):
+  // the inbound shows which realms it serves; the realm's credentials tab has
+  // the detail. A node without a realm service simply has none.
+  const served = useDomainRead<Map<string, ServedRealm[]>>('inbound-realms', loadServedRealms, [revision, epoch]);
   const mutation = useMutationDialog();
   const [editing, setEditing] = useState<Editing | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -143,6 +150,13 @@ export function Inbounds() {
         {row.route_intent_id ? t('inbounds.exit.route', { id: row.route_intent_id }) : t('inbounds.exit.direct')}
       </span>}
     </div> },
+    { key: 'realms', header: t('inbounds.col.realms'), width: 190, cell: (row) => {
+      if (row.purpose !== 'node' && row.purpose !== 'both') return <Absent />;
+      const realms = served.data?.get(inboundID(row));
+      if (!served.data) return <Absent />;
+      if (!realms?.length) return <span style={{ color: 'var(--stratum-text-muted)' }}>{t('inbounds.realms.none')}</span>;
+      return <ServedRealmTags realms={realms} />;
+    } },
     { key: 'runtime', header: t('inbounds.col.runtime'), width: 135, cell: (row) => {
       if (!row.enabled) return <Badge size="sm" variant="neutral">{t('inbounds.disabled')}</Badge>;
       if (!daemon || daemonError) return <Badge size="sm" variant="unknown">{t('inbounds.notObserved')}</Badge>;
@@ -215,6 +229,9 @@ export function Inbounds() {
             }}>{t('inbounds.reload')}</Button>
           </InlineMessage>}
           {certificates.failure && <InlineMessage variant="warning">{t('inbounds.certsUnavailable')} <Button type="button" size="xs" variant="ghost" onClick={() => void certificates.reload()}>{t('inbounds.retry')}</Button></InlineMessage>}
+          {editing.existing && (editing.existing.purpose === 'node' || editing.existing.purpose === 'both') && (
+            <ServedRealmsField realms={served.data?.get(inboundID(editing.existing)) ?? null} />
+          )}
           <InboundEditor existing={editing.existing} draft={editing.draft} onChange={(draft) => { setEditing({ ...editing, draft }); setFormError(null); }}
             protocols={catalog.data?.protocols ?? []} certificates={certificates.data?.certificates ?? null} />
           {formError && <InlineMessage variant="danger">{formError}</InlineMessage>}
@@ -225,5 +242,53 @@ export function Inbounds() {
         if (outcome === 'applied' || outcome === 'unknown') closeEditor();
       }} onApplied={() => { closeEditor(); setChecked(new Set()); void refresh(); }} />
     </Screen>
+  );
+}
+
+interface ServedRealm {
+  name: string;
+  state: AccountView['state'];
+  restarts: boolean;
+}
+
+/** Realm accounts per inbound, from each realm this node is a current member of. */
+async function loadServedRealms(): Promise<Map<string, ServedRealm[]>> {
+  const out = new Map<string, ServedRealm[]>();
+  const { realms } = await getRealms();
+  for (const realm of realms.filter(isActiveMember)) {
+    const { accounts } = await getRealmCredentials(realm.realm_id);
+    for (const account of accounts) {
+      if (account.class !== 'realm') continue;
+      const list = out.get(account.inbound_id) ?? [];
+      if (!list.some((item) => item.name === realm.name)) list.push({ name: realm.name, state: account.state, restarts: account.restarts_on_rotation });
+      out.set(account.inbound_id, list);
+    }
+  }
+  return out;
+}
+
+function ServedRealmTags({ realms }: { realms: ServedRealm[] }) {
+  const { t } = useT();
+  return (
+    <Row gap="var(--stratum-space-3)">
+      {realms.map((realm) => realm.state === 'active'
+        ? <Tag key={realm.name} size="sm">{realm.name}</Tag>
+        : <Tooltip key={realm.name} trigger={<Tag size="sm" variant={realm.state === 'pending' ? 'warning' : 'danger'}>{realm.name}</Tag>}>
+          {t(realm.state === 'pending' ? 'inbounds.realms.pending' : 'inbounds.realms.failed', { name: realm.name })}
+        </Tooltip>)}
+    </Row>
+  );
+}
+
+/** Read-only in the editor: which realms the inbound serves (16 §6.3). */
+function ServedRealmsField({ realms }: { realms: ServedRealm[] | null }) {
+  const { t } = useT();
+  return (
+    <Field label={t('inbounds.realms.served')} description={t('inbounds.realms.servedHelp')}>
+      <div style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
+        {realms === null ? <Absent /> : realms.length ? <ServedRealmTags realms={realms} /> : <span style={{ color: 'var(--stratum-text-muted)' }}>{t('inbounds.realms.none')}</span>}
+        {realms?.some((realm) => realm.restarts) && <InlineMessage variant="info">{t('inbounds.realms.restarts')}</InlineMessage>}
+      </div>
+    </Field>
   );
 }

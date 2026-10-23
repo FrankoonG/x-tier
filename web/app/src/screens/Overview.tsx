@@ -42,12 +42,13 @@ interface Attention {
   key: string;
   severity: 'danger' | 'warning';
   text: ReactNode;
+  /** Where the button goes: a screen, or a hash naming one object. */
   screen: string;
   action: string;
 }
 
-function goTo(screen: string) {
-  window.location.hash = `#/${screen}`;
+function goTo(target: string) {
+  window.location.hash = target.startsWith('#') ? target : `#/${target}`;
 }
 
 export function Overview() {
@@ -85,6 +86,21 @@ export function Overview() {
   for (const route of routeList ?? []) {
     if (!route.enabled && route.bound_inbounds.length) {
       attention.push({ key: `route-${route.id}`, severity: 'warning', screen: 'routes', action: t('overview.open', { screen: t('nav.routes') }), text: tx('overview.att.routeDisabled', { name: <strong>{route.name}</strong>, inbounds: route.bound_inbounds.join(', ') }) });
+    }
+  }
+  // Realms that need the operator, each a deep link to its page (16 §6.1).
+  const realms = local?.realms;
+  for (const realm of realms?.items ?? []) {
+    const link = `#/realm?id=${encodeURIComponent(realm.realm_id)}`;
+    if (realm.status === 'kicked') {
+      attention.push({ key: `realm-kicked-${realm.realm_id}`, severity: 'danger', screen: link, action: t('overview.openRealm'),
+        text: tx('overview.att.realmKicked', { name: <strong>{realm.name}</strong> }) });
+    } else if (realm.status === 'behind') {
+      attention.push({ key: `realm-behind-${realm.realm_id}`, severity: 'warning', screen: link, action: t('overview.openRealm'),
+        text: tx('overview.att.realmBehind', { name: <strong>{realm.name}</strong> }) });
+    } else if (realm.status === 'current' && realm.members > 1 && realm.members_online !== null && realm.members_online <= 1) {
+      attention.push({ key: `realm-alone-${realm.realm_id}`, severity: 'warning', screen: link, action: t('overview.openRealm'),
+        text: tx('overview.att.realmAlone', { name: <strong>{realm.name}</strong> }) });
     }
   }
   const expired = (userList ?? []).filter((user) => user.enabled && isExpired(user));
@@ -146,6 +162,9 @@ export function Overview() {
               hint={inbounds ? t('overview.configured', { count: inbounds.length }) : t('overview.notRead')} />
             <Stat label={t('nav.routes')} value={routeList ? routeList.filter((route) => route.enabled).length : null}
               hint={routeList ? t('overview.configured', { count: routeList.length }) : t('overview.notRead')} />
+            <Stat label={t('overview.realmMembers')}
+              value={realms?.available && realms.members_online !== null ? `${realms.members_online} / ${realms.members}` : null}
+              hint={!realms?.available ? t('overview.realmsUnavailable') : t('overview.inRealms', { realms: realms.realms, trees: realms.trees })} />
           </StatGroup>
         </CardBody>
       </Card>
