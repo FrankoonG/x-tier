@@ -2,11 +2,15 @@ package daemon
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configops"
 	"github.com/FrankoonG/x-tier/internal/publicerr"
 	"github.com/FrankoonG/x-tier/internal/realm"
+	"github.com/FrankoonG/x-tier/internal/realmsync"
 )
 
 // Without a realm service the daemon still is a RealmRuntime, and every
@@ -76,5 +80,22 @@ func TestRealmRuntimeRunsOperationsOnTheService(t *testing.T) {
 	}
 	if _, ok := d.RealmDirectory(realm.TreeOf(created.RealmID)); ok {
 		t.Fatal("directory view kept after leaving")
+	}
+}
+
+// A seed refusing by its summary rate reaches the control surface as
+// realm.sync_busy: the wait stays in the diagnostic text, and the public
+// message names a wait that is always enough.
+func TestBusySeedMapsToSyncBusy(t *testing.T) {
+	err := realmServiceError(&realmsync.SyncBusyError{RetryAfter: 7 * time.Second}, configops.ErrSeedUnreachable)
+	if code := configops.RealmErrorCode(err); code != configops.CodeRealmSyncBusy {
+		t.Fatalf("busy seed code %q (%v)", code, err)
+	}
+	if !strings.Contains(err.Error(), "retry in 7s") {
+		t.Fatalf("busy seed error %q names no wait", err.Error())
+	}
+	bound := strconv.Itoa(int(realmsync.SummaryInterval/time.Second)) + " seconds"
+	if message := publicerr.MessageCode(configops.CodeRealmSyncBusy); !strings.Contains(message, bound) {
+		t.Fatalf("realm.sync_busy message %q does not name the %s bound", message, bound)
 	}
 }

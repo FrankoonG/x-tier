@@ -87,7 +87,10 @@ func seedLocator(seed realmkey.TokenSeed) realmdir.InboundLocator {
 // account the token's key derives and the server pin it carries, sync the
 // realm's directory, check the join against it, then take the key and
 // publish this node's card. dryRun stops after the check. The token value
-// never leaves this call.
+// never leaves this call. Each call syncs with one seed once, so a caller
+// must not dry-run first to apply: the apply checks the join itself. When
+// every seed reached refuses by its summary rate, the error is a
+// *SyncBusyError.
 func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun bool) (JoinResult, error) {
 	if token.Key.IsZero() || !token.RealmID.Valid() || len(token.Seeds) == 0 {
 		return JoinResult{}, realmstate.ErrInvalidArgument
@@ -108,6 +111,7 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 		sess    *session
 		dir     realmdir.Directory
 		theirs  map[addressbook.Digest]position
+		busy    *SyncBusyError
 		lastErr error = ErrUnreachable
 	)
 	for _, seed := range token.Seeds {
@@ -117,6 +121,7 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 		if err != nil {
 			continue
 		}
+	addresses:
 		for _, address := range orderedAddresses(locator) {
 			candidate, err := s.dial(ctx, Target{Node: seed.NodeID, Locator: locator, Address: address, Credential: credential})
 			if err != nil {
@@ -125,10 +130,19 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 			pulled, heads, err := s.pullForJoin(ctx, candidate, env, token)
 			if err != nil {
 				_ = candidate.Close()
-				lastErr = err
 				if errors.Is(err, ErrTokenSuperseded) {
 					return JoinResult{}, err
 				}
+				if wait, limited := IsRateLimited(err); limited {
+					// The seed counts this node's calls by account and
+					// source, so its other addresses refuse alike; another
+					// seed may still answer.
+					if busy == nil || wait < busy.RetryAfter {
+						busy = &SyncBusyError{RetryAfter: wait}
+					}
+					break addresses
+				}
+				lastErr = err
 				continue
 			}
 			sess, dir, theirs = candidate, pulled, heads
@@ -139,6 +153,10 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 		}
 	}
 	if sess == nil {
+		if busy != nil {
+			// Waiting clears a busy seed; prefer it over other failures.
+			return JoinResult{}, busy
+		}
 		return JoinResult{}, lastErr
 	}
 	defer sess.Close()

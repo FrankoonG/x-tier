@@ -138,6 +138,11 @@ var (
 	// describe (raw TCP with TLS or REALITY, or Hysteria2), so it cannot
 	// hand out a token.
 	ErrNoSeedInbound = errors.New("configops: no node inbound can seed a join token")
+	// ErrSyncBusy: the seed members reached refused the sync because this
+	// node asked them too often from its address (the summary rate, 12
+	// §6.2). Nothing changed; the same request succeeds after the wait the
+	// runtime names in the error text (at most realmsync.SummaryInterval).
+	ErrSyncBusy = errors.New("configops: the seed member is limiting sync requests from this node")
 )
 
 // Realm error codes (14 WP2.7: the realm. namespace, never domain.request_*).
@@ -164,6 +169,7 @@ const (
 	CodeRealmStateCorrupt        = "realm.state_corrupt"
 	CodeRealmOutcomeUnknown      = "realm.outcome_unknown"
 	CodeRealmNoSeedInbound       = "realm.no_seed_inbound"
+	CodeRealmSyncBusy            = "realm.sync_busy"
 	CodeRealmFailed              = "realm.failed"
 )
 
@@ -191,6 +197,8 @@ func RealmErrorCode(err error) string {
 		return CodeRealmOutcomeUnknown
 	case errors.Is(err, ErrNoSeedInbound):
 		return CodeRealmNoSeedInbound
+	case errors.Is(err, ErrSyncBusy):
+		return CodeRealmSyncBusy
 	case errors.Is(err, realmkey.ErrInvalidToken):
 		return CodeRealmTokenInvalid
 	case errors.Is(err, xraycredential.ErrCredentialCollision):

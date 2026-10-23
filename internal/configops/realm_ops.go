@@ -156,6 +156,13 @@ func ParseToken(text []byte) (realmkey.JoinToken, error) {
 }
 
 // JoinRealm joins the token's realm, or previews the join (16 §3.8).
+//
+// One call syncs with a seed member once. Both PreviewJoin and JoinRealm
+// sync, and the seed serves one principal's summaries from one address at a
+// limited rate (12 §6.2, realmsync.SummaryBurst), so the apply does not
+// preview first: the runtime's join runs the same check the preview does
+// (realmstate.Store.PrepareJoin) on the directory it has just synced, and
+// refuses what the preview would.
 func JoinRealm(ctx context.Context, runtime RealmRuntime, token realmkey.JoinToken, dryRun bool) (RealmChange, error) {
 	if err := requireRuntime(runtime); err != nil {
 		return RealmChange{}, err
@@ -163,23 +170,20 @@ func JoinRealm(ctx context.Context, runtime RealmRuntime, token realmkey.JoinTok
 	if info, ok := runtime.RealmState().Realm(token.RealmID); ok && info.Status != realmstate.StatusKicked && info.Status != realmstate.StatusLeft {
 		return RealmChange{}, realmError(CodeRealmAlreadyMember, realmstate.ErrAlreadyMember)
 	}
-	preview, err := runtime.PreviewJoin(ctx, token)
-	if err != nil {
-		return RealmChange{}, classify(err)
-	}
-	change := RealmChange{Action: "realm-join", DryRun: dryRun, RealmID: preview.Realm, Name: preview.Name, ToEpoch: preview.Epoch,
-		Join: &preview, Effects: []string{EffectTrustEveryMember}}
 	if dryRun {
-		return change, nil
+		preview, err := runtime.PreviewJoin(ctx, token)
+		if err != nil {
+			return RealmChange{}, classify(err)
+		}
+		return RealmChange{Action: "realm-join", DryRun: true, RealmID: preview.Realm, Name: preview.Name, ToEpoch: preview.Epoch,
+			Join: &preview, Effects: []string{EffectTrustEveryMember}}, nil
 	}
 	info, err := runtime.JoinRealm(ctx, token)
 	if err != nil {
 		return RealmChange{}, classify(err)
 	}
-	change.Join = nil
-	change.RealmID, change.Name, change.ToEpoch = info.ID, info.Name, info.Epoch
-	change.Realm = summaryAfter(runtime, info.ID)
-	return change, nil
+	return RealmChange{Action: "realm-join", RealmID: info.ID, Name: info.Name, ToEpoch: info.Epoch,
+		Effects: []string{EffectTrustEveryMember}, Realm: summaryAfter(runtime, info.ID)}, nil
 }
 
 // LeaveRealm leaves a realm or removes the record of one this node is no

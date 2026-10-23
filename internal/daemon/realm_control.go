@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/FrankoonG/x-tier/internal/configops"
@@ -53,6 +54,10 @@ func realmServiceError(err, unreachable error) error {
 		return realmstate.ErrUnknownRealm
 	case errors.Is(err, realmsync.ErrNoSeedInbound):
 		return configops.ErrNoSeedInbound
+	case errors.Is(err, realmsync.ErrSyncBusy):
+		// The wait is diagnostic text only; the public code's message
+		// names the bound (publicerr, realm.sync_busy).
+		return fmt.Errorf("%w: %w", configops.ErrSyncBusy, err)
 	case errors.Is(err, realmsync.ErrUnreachable) && unreachable != nil:
 		return unreachable
 	}

@@ -381,3 +381,72 @@ func TestLeaveWithoutAReachableMember(t *testing.T) {
 		t.Fatalf("forced=%+v err=%v", forced, err)
 	}
 }
+
+// A join apply syncs with the seed once: previewing first would take a
+// second summary from the seed, which limits them per account and source
+// (12 §6.2). The fake seed serves one sync here, so an apply that previews
+// first is refused.
+func TestJoinApplySyncsWithTheSeedOnce(t *testing.T) {
+	ctx := context.Background()
+	treeP := realmtest.New(t)
+	p := treeP.Realm("P", 2)
+	host := realmfake.New(t, treeP, "p1")
+	treeJ := realmtest.New(t, realmtest.Seed(7))
+	treeJ.Realm("J", 1)
+	joiner := realmfake.New(t, treeJ, "j1")
+	joiner.Sponsor(treeP, "p1")
+	joiner.SyncLimit = 1
+	text, _, err := configops.ExportToken(ctx, host, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := configops.ParseToken(slices.Clone(text.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := configops.JoinRealm(ctx, joiner, token, false)
+	if err != nil || joined.DryRun || joined.Join != nil || joined.RealmID != p.ID || joined.Realm == nil ||
+		joined.Realm.Status != realmstate.StatusCurrent || !slices.Contains(joined.Effects, configops.EffectTrustEveryMember) {
+		t.Fatalf("join=%+v err=%v", joined, err)
+	}
+	if got := joiner.Syncs(); got != 1 {
+		t.Fatalf("a join apply took %d seed syncs, want 1", got)
+	}
+}
+
+// A seed that refuses by its summary rate is reported as realm.sync_busy,
+// not realm.failed, with a message that says to wait and names no secret.
+func TestJoinRefusedByABusySeedIsSyncBusy(t *testing.T) {
+	ctx := context.Background()
+	treeP := realmtest.New(t)
+	p := treeP.Realm("P", 2)
+	host := realmfake.New(t, treeP, "p1")
+	treeJ := realmtest.New(t, realmtest.Seed(7))
+	treeJ.Realm("J", 1)
+	joiner := realmfake.New(t, treeJ, "j1")
+	joiner.Sponsor(treeP, "p1")
+	joiner.SyncLimit = 1
+	text, _, err := configops.ExportToken(ctx, host, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenText := slices.Clone(text.Bytes())
+	token, err := configops.ParseToken(tokenText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configops.JoinRealm(ctx, joiner, token, true); err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		_, err = configops.JoinRealm(ctx, joiner, token, dryRun)
+		expectCode(t, "join past the seed's rate", err, configops.CodeRealmSyncBusy)
+		message := publicerr.Message(err, configops.CodeRealmFailed)
+		if !strings.Contains(message, "retry in 10 seconds") || bytes.Contains([]byte(err.Error()+message), tokenText) {
+			t.Fatalf("busy message %q, error %q", message, err.Error())
+		}
+	}
+	if _, ok := joiner.Node.Store.Realm(p.ID); ok || len(joiner.Calls()) != 1 {
+		t.Fatalf("a busy seed left a join behind; calls %v", joiner.Calls())
+	}
+}

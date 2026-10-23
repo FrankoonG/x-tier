@@ -143,21 +143,30 @@ func (s *Service) leaveStream(key streamKey) {
 	s.streams[key]--
 }
 
-// allowSummary applies the summary rate (12 §6.2).
-func (s *Service) allowSummary(key streamKey) bool {
+// allowSummary applies the summary rate (12 §6.2) to one (principal,
+// source) as a bucket of SummaryBurst calls refilled at one per
+// SummaryInterval (see SummaryBurst for why it is not one call per
+// interval). s.summaries holds, per key, the time at which the bucket is
+// full again; a key whose bucket is full is dropped. A refusal returns how
+// long until the next call is served, never more than SummaryInterval.
+func (s *Service) allowSummary(key streamKey) (bool, time.Duration) {
 	s.limitMu.Lock()
 	defer s.limitMu.Unlock()
 	now := s.now()
-	for known, at := range s.summaries {
-		if now.Sub(at) >= SummaryInterval {
+	for known, full := range s.summaries {
+		if !full.After(now) {
 			delete(s.summaries, known)
 		}
 	}
-	if at, ok := s.summaries[key]; ok && now.Sub(at) < SummaryInterval {
-		return false
+	full, ok := s.summaries[key]
+	if !ok {
+		full = now
 	}
-	s.summaries[key] = now
-	return true
+	if next := full.Add(-(SummaryBurst - 1) * SummaryInterval); next.After(now) {
+		return false, next.Sub(now)
+	}
+	s.summaries[key] = full.Add(SummaryInterval)
+	return true, 0
 }
 
 func refuse(status int, code string) (int, any) { return status, errorBody{Error: code} }
@@ -223,8 +232,8 @@ func (s *Service) serveSummary(dir realmdir.Directory, p realm.Principal, source
 	// Every member uses the same realm account, so the rate is per
 	// (principal, source), as 12 §6.2 counts it.
 	handle, _ := p.Handle()
-	if !s.allowSummary(streamKey{handle: handle, source: source}) {
-		return refuse(http.StatusTooManyRequests, CodeRateLimited)
+	if ok, wait := s.allowSummary(streamKey{handle: handle, source: source}); !ok {
+		return http.StatusTooManyRequests, errorBody{Error: CodeRateLimited, RetryAfter: retrySeconds(wait)}
 	}
 	heads, err := dir.Summary(s.env(), p)
 	if err != nil {
