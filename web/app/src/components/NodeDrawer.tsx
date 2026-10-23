@@ -114,7 +114,7 @@ export function NodeDrawer({ node, realm, modal, nameOf, firstHopName, onManage,
           ]} />
 
           {!node.self && <section style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
-            <PageHeader level={2} size="sm" title={t('node.link')} description={t('node.linkHelp')} />
+            <PageHeader level={2} size="sm" title={t('node.link')} description={t(node.link.shape === 'handoff' ? 'node.linkHelpHandoff' : 'node.linkHelp')} />
             <Row gap="var(--stratum-space-6)">
               <LinkCell link={node.link} viaName={node.link.via ? nameOf(node.link.via) : undefined} />
               {hops.length > 0 && <PathChain hops={hops} size="sm" separator="→" />}
@@ -128,7 +128,7 @@ export function NodeDrawer({ node, realm, modal, nameOf, firstHopName, onManage,
 
           <section style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
             <PageHeader level={2} size="sm" title={t('realm.member.addresses')} description={t('realm.member.addressesHelp')} />
-            <Table<AddressView> data={node.addresses} rowKey={(row) => `${row.inbound_id}|${row.address}`} density="compact"
+            <Table<AddressView> data={node.addresses} rowKey={(row) => `${row.inbound_id}|${row.address}`} density="compact" edge="flush"
               aria-label={t('realm.member.addresses')}
               emptyState={node.public_address === null ? t('realm.notObserved') : t('realm.member.noAddresses')}
               columns={[
