@@ -25,6 +25,11 @@ type Applied struct {
 	// Publish lists records this node wrote while settling (a resolve, or a
 	// reset after impostor recipients) that must be pushed at once.
 	Publish []RotationRecord
+	// Suspects lists recipients the record sealed the key to as members of
+	// this node's own realm although its roster does not list them: a card
+	// forged into the rotated realm's view to plant a hidden key holder
+	// (11 §10.3). The caller resets the realm once they stay off the roster.
+	Suspects []identity.NodeID
 }
 
 // ApplyRotation verifies and applies one rotation record received from the
@@ -76,14 +81,39 @@ func (s *Store) ApplyRotation(record RotationRecord, view View) (Applied, error)
 		}
 		return Applied{Realm: value.ID, Epoch: value.Epoch, Status: value.Status, Duplicate: err == nil}, err
 	}
+	suspects := s.suspectsLocked(value, record.Sealed, record.Header.Initiator.NodeID)
 	result, err := s.settleLocked(value, from, view, false)
 	if err != nil {
 		return Applied{}, err
 	}
+	result.Suspects = suspects
 	if err := s.commitLocked(true, true, false); err != nil {
 		return Applied{}, err
 	}
 	return result, nil
+}
+
+// suspectsLocked checks, on a node holding a descendant's key as an
+// ancestor, the copies sealed to members of its own realm (11 §10.3): any
+// recipient its own roster does not list is recorded and returned.
+func (s *Store) suspectsLocked(value *entry, copies []SealedCopy, initiator identity.NodeID) []identity.NodeID {
+	if value.Role != RoleAncestor {
+		return nil
+	}
+	own := s.ownRealmLocked(value.Tree)
+	if own == nil {
+		return nil
+	}
+	var suspects []identity.NodeID
+	for _, c := range copies {
+		if c.As == own.ID && c.Recipient != s.self() && own.memberIndex(c.Recipient) < 0 {
+			suspects = append(suspects, c.Recipient)
+		}
+	}
+	if len(suspects) > 0 {
+		value.event(Event{At: s.now(), Kind: EventSecurity, Code: "impostor_recipients", Actor: initiator, Nodes: slices.Clone(suspects), FromEpoch: value.Epoch})
+	}
+	return suspects
 }
 
 var errSecurityEvent = errors.New("realmstate: security event recorded")
@@ -158,11 +188,8 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 	if !record.verifySignature() {
 		return reject("bad_signature")
 	}
-	holders, err := s.holdersLocked(value, s.membersAt(value, from), view)
-	if err != nil {
-		holders, _ = s.holdersLocked(value, s.membersAt(value, from), View{})
-	}
-	if !slices.ContainsFunc(holders, func(h holder) bool { return h.node == header.Initiator.NodeID }) {
+	holders := holderSet(value, s.membersAt(value, from), from == value.Epoch, view)
+	if _, holds := holders[header.Initiator.NodeID]; !holds {
 		return reject("not_a_holder")
 	}
 	if tip := value.tip(from); header.Prev != "" && tip != "" && header.Prev != tip {
@@ -172,23 +199,11 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 		if _, err := s.openCopyLocked(record); err != nil {
 			return reject("bad_copy")
 		}
-	} else if excluded := (outcome{removed: header.Removed, cut: header.Cut}); !excluded.excludes(s.self(), cutMembersOf(view)) &&
-		slices.ContainsFunc(holders, func(h holder) bool { return h.node == s.self() }) {
+	} else if _, holds := holders[s.self()]; holds && !(outcome{removed: header.Removed, cut: header.Cut}).excludes(s.self(), cutMembersOf(view)) {
 		// Recipients are every holder not removed or cut (11 §10.3). A
 		// record that keeps this node yet seals nothing to it would lock it
 		// out if adopted, e.g. a kicked node's key sealed only to itself.
 		return reject("missing_copy")
-	}
-	if value.Role == RoleAncestor {
-		var impostors []identity.NodeID
-		for _, sealed := range record.Sealed {
-			if sealed.As == value.ID && !slices.ContainsFunc(holders, func(h holder) bool { return h.node == sealed.Recipient && h.as == value.ID }) {
-				impostors = append(impostors, sealed.Recipient)
-			}
-		}
-		if len(impostors) > 0 {
-			value.event(Event{At: now, Kind: EventSecurity, Code: "impostor_recipients", Actor: header.Initiator.NodeID, Nodes: impostors, FromEpoch: from})
-		}
 	}
 	if existing != nil && len(existing.Records) > 0 && !catchup && header.Cause != CauseResolve &&
 		now.After(existing.AcceptedAt.Add(ForkWindow)) {
@@ -230,6 +245,11 @@ func (s *Store) settleLocked(value *entry, from realm.Epoch, view View, catchup 
 			changed, err := s.adoptLocked(value, current, decided, now)
 			if err != nil {
 				return Applied{}, err
+			}
+			if changed {
+				if record, ok := current.record(decided.chosen); ok {
+					s.addDebtsLocked(value, record.Header, view, now)
+				}
 			}
 			result.KeysChanged = result.KeysChanged || changed
 			break
@@ -301,6 +321,8 @@ func (s *Store) adoptLocked(value *entry, current *level, decided outcome, now t
 	value.Fingerprint = record.Header.Fingerprint
 	current.Chosen = decided.chosen
 	value.Leaving = false
+	value.Delivered = deliveredBy(record, value.ID)
+	value.Debts = slices.DeleteFunc(value.Debts, func(d debt) bool { return settles(record.Header, d) })
 	value.event(rotationEvent(record, decided, now))
 	return true, nil
 }
@@ -339,7 +361,17 @@ func (s *Store) removeSelfLocked(value *entry, current *level, decided outcome, 
 		}
 	}
 	if len(by) == 0 {
-		by = decided.removed // disputed initiator: removed by the rule itself
+		by = slices.Clone(decided.removed) // disputed initiator: removed by the rule itself
+	}
+	if len(by) == 0 || !slices.Contains(decided.removed, s.self()) && len(decided.cut) > 0 {
+		// Cut with this node's realm (a release, a detach, a last layer):
+		// the writers of the records that cut it.
+		by = by[:0]
+		for _, record := range current.Records {
+			if len(record.Header.Cut) > 0 {
+				by = append(by, record.Header.Initiator.NodeID)
+			}
+		}
 	}
 	slices.Sort(by)
 	by = slices.Compact(by)
@@ -494,6 +526,17 @@ func (s *Store) Tick() error {
 			s.keys.forget(value.ID)
 			value.KeysDropped = true
 			changed = true
+		}
+		if value.Role == RoleAncestor && (value.KeysDropped || s.ownRealmLocked(value.Tree) == nil) {
+			// A realm this node held as an ancestor and was cut from, or
+			// one whose tree this node is no longer a member of: nothing of
+			// it stays once the keys are gone.
+			s.keys.forget(value.ID)
+			// A realm this node held as an ancestor and was cut from:
+			// nothing of it stays once the keys are gone.
+			delete(s.realms, value.ID)
+			changed = true
+			continue
 		}
 		kept := value.Levels[:0:0]
 		for _, l := range value.Levels {

@@ -17,8 +17,11 @@ type RotationSummary struct {
 	Cause     Cause             `json:"cause"`
 	Initiator identity.NodeID   `json:"initiator"`
 	Removed   []identity.NodeID `json:"removed"`
-	FromEpoch realm.Epoch       `json:"from_epoch"`
-	ToEpoch   realm.Epoch       `json:"to_epoch"`
+	// Cut lists the ancestor realms the rotation stopped handing the key
+	// to (release, detach, dissolution, last layer).
+	Cut       []realm.RealmID `json:"cut,omitempty"`
+	FromEpoch realm.Epoch     `json:"from_epoch"`
+	ToEpoch   realm.Epoch     `json:"to_epoch"`
 }
 
 // RealmInfo is the non-secret summary of one realm on this node. Its JSON
@@ -66,7 +69,8 @@ func (s *Store) infoLocked(value *entry) RealmInfo {
 		l := value.Levels[index]
 		if record, ok := l.record(l.Chosen); ok {
 			header := record.Header
-			info.LastRotation = &RotationSummary{Cause: header.Cause, Initiator: header.Initiator.NodeID, Removed: slices.Clone(header.Removed), FromEpoch: header.FromEpoch, ToEpoch: header.ToEpoch}
+			info.LastRotation = &RotationSummary{Cause: header.Cause, Initiator: header.Initiator.NodeID, Removed: slices.Clone(header.Removed),
+				Cut: slices.Clone(header.Cut), FromEpoch: header.FromEpoch, ToEpoch: header.ToEpoch}
 			break
 		}
 	}

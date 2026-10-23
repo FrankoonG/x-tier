@@ -95,6 +95,9 @@ type Store struct {
 	keyringRev, directoryRev uint64
 	loading                  bool
 	broken                   error
+	// staleSince is when TreeTasks first found a realm's key held by a realm
+	// that no longer recognises it; it is kept in memory only.
+	staleSince map[realm.RealmID]time.Time
 }
 
 // Open loads the realm state, reconciles keyring and ledger after a crash and
@@ -495,6 +498,9 @@ func (s *Store) joinLocked(id realm.RealmID, name string, epoch realm.Epoch, key
 	if previous := s.realms[id]; previous != nil {
 		value.Events = previous.Events
 	}
+	// The members of recognising ancestors held the key before this node
+	// took it from the token; assume they hold it (11 §11.1).
+	value.Delivered = ancestorHolders(id, view)
 	value.event(Event{At: now, Kind: EventJoined, Actor: s.self(), ToEpoch: epoch})
 	s.realms[id] = value
 	if err := s.commitLocked(true, true, true); err != nil {
@@ -530,6 +536,16 @@ func (s *Store) Leave(id realm.RealmID, force bool) (LeaveResult, error) {
 	if !value.active() || force || (len(value.Members) == 1 && value.Members[0].Node == s.self()) {
 		delete(s.realms, id)
 		s.keys.forget(id)
+		if value.Role == RoleMember {
+			// The keys of the descendants held through this realm go with
+			// it: this node is no longer in their tree.
+			for _, other := range s.realms {
+				if other.Tree == value.Tree && other.Role == RoleAncestor {
+					delete(s.realms, other.ID)
+					s.keys.forget(other.ID)
+				}
+			}
+		}
 		if err := s.commitLocked(true, true, false); err != nil {
 			return LeaveResult{}, err
 		}
@@ -575,7 +591,7 @@ func (s *Store) Kick(id realm.RealmID, nodes []identity.NodeID, view View) (Rota
 			return RotationRecord{}, ErrUnknownMember
 		}
 	}
-	return s.rotateLocked(value, CauseKick, removed, nil, view)
+	return s.rotateLocked(value, CauseKick, removed, nil, nil, view)
 }
 
 // Rotate resets the realm key without removing anyone (10 T1).
@@ -586,7 +602,7 @@ func (s *Store) Rotate(id realm.RealmID, view View) (RotationRecord, error) {
 	if err != nil {
 		return RotationRecord{}, err
 	}
-	return s.rotateLocked(value, CauseReset, nil, nil, view)
+	return s.rotateLocked(value, CauseReset, nil, nil, nil, view)
 }
 
 // RotateForLeave executes another member's signed leave request.
@@ -607,14 +623,14 @@ func (s *Store) RotateForLeave(request LeaveRequest, view View) (RotationRecord,
 	if value.memberIndex(node) < 0 {
 		return RotationRecord{}, ErrUnknownMember
 	}
-	return s.rotateLocked(value, CauseLeave, []identity.NodeID{node}, &request, view)
+	return s.rotateLocked(value, CauseLeave, []identity.NodeID{node}, nil, &request, view)
 }
 
-func (s *Store) rotateLocked(value *entry, cause Cause, removed []identity.NodeID, leave *LeaveRequest, view View) (RotationRecord, error) {
+func (s *Store) rotateLocked(value *entry, cause Cause, removed []identity.NodeID, cut []realm.RealmID, leave *LeaveRequest, view View) (RotationRecord, error) {
 	if pending := value.level(value.Epoch); pending != nil && len(pending.Records) > 0 {
 		return RotationRecord{}, ErrRotationPending
 	}
-	record, err := s.writeRecordLocked(value, value.Epoch, cause, removed, nil, leave, value.tip(value.Epoch), view)
+	record, err := s.writeRecordLocked(value, value.Epoch, cause, removed, cut, leave, value.tip(value.Epoch), view)
 	if err != nil {
 		return RotationRecord{}, err
 	}
@@ -638,7 +654,9 @@ type holder struct {
 
 // holdersLocked lists the key holders of value at the epoch whose roster is
 // members: the roster plus the members of every ancestor in view that
-// recognises the realm (11 §10.3), sorted by node.
+// recognises the realm (11 §10.3), sorted by node. Every roster member must
+// have a known recipient key; an ancestor member whose card has not arrived
+// yet is left out and is handed the key later (11 §11.2).
 func (s *Store) holdersLocked(value *entry, members []member, view View) ([]holder, error) {
 	holders := []holder{}
 	for _, m := range members {
@@ -648,27 +666,68 @@ func (s *Store) holdersLocked(value *entry, members []member, view View) ([]hold
 		}
 		holders = append(holders, holder{node: m.Node, recipient: public, as: value.ID})
 	}
-	if _, inView := view.Tree.Realm(value.ID); inView {
-		ancestors, err := realm.KeyHolders(value.ID, view.Tree)
-		if err != nil {
-			return nil, err
+	for _, h := range ancestorHolders(value.ID, view) {
+		if slices.ContainsFunc(holders, func(known holder) bool { return known.node == h.Node }) {
+			continue
 		}
-		for _, ancestor := range ancestors[1:] {
-			listed, _ := view.Tree.Realm(ancestor)
-			for _, node := range listed.Members {
-				if slices.ContainsFunc(holders, func(h holder) bool { return h.node == node }) {
-					continue
-				}
-				public, known := view.Recipients[node]
-				if !known {
-					return nil, ErrRecipientUnknown
-				}
-				holders = append(holders, holder{node: node, recipient: public, as: ancestor})
-			}
+		public, known := view.Recipients[h.Node]
+		if !known {
+			continue
 		}
+		holders = append(holders, holder{node: h.Node, recipient: public, as: h.As})
 	}
 	slices.SortFunc(holders, func(a, b holder) int { return cmp.Compare(a.node, b.node) })
 	return holders, nil
+}
+
+// ancestorHolders lists the members of the ancestors that recognise id in
+// view (10 §3.1): they hold id's key too. The nearest ancestor wins for a
+// node listed twice, which a valid tree never does.
+func ancestorHolders(id realm.RealmID, view View) []delivery {
+	if _, inView := view.Tree.Realm(id); !inView {
+		return nil
+	}
+	ancestors, err := realm.KeyHolders(id, view.Tree)
+	if err != nil {
+		return nil
+	}
+	var out []delivery
+	for _, ancestor := range ancestors[1:] {
+		listed, _ := view.Tree.Realm(ancestor)
+		for _, node := range listed.Members {
+			if !slices.ContainsFunc(out, func(d delivery) bool { return d.Node == node }) {
+				out = append(out, delivery{Node: node, As: ancestor})
+			}
+		}
+	}
+	return out
+}
+
+// holderSet maps every key holder of value at the epoch whose roster is
+// members to the realm it holds the key as, without needing recipient keys:
+// the roster, the members of the ancestors recognising the realm in view,
+// and, at the current epoch, the ancestor members known to have taken the
+// key (Delivered). The last keeps a holder recognised while the view of the
+// tree around the realm is in flux (a parent's roster changing under a
+// cascade it brings).
+func holderSet(value *entry, members []member, current bool, view View) map[identity.NodeID]realm.RealmID {
+	out := map[identity.NodeID]realm.RealmID{}
+	for _, m := range members {
+		out[m.Node] = value.ID
+	}
+	if current {
+		for _, d := range value.Delivered {
+			if _, known := out[d.Node]; !known {
+				out[d.Node] = d.As
+			}
+		}
+	}
+	for _, h := range ancestorHolders(value.ID, view) {
+		if _, known := out[h.Node]; !known {
+			out[h.Node] = h.As
+		}
+	}
+	return out
 }
 
 func (s *Store) membersAt(value *entry, from realm.Epoch) []member {
@@ -697,6 +756,18 @@ func (s *Store) writeRecordLocked(value *entry, from realm.Epoch, cause Cause, r
 		return RotationRecord{}, err
 	}
 	excluded := outcome{removed: append([]identity.NodeID{}, removed...), cut: append([]realm.RealmID{}, cut...)}
+	if value.Role == RoleAncestor {
+		// An ancestor learns the realm's roster from its cards; a member it
+		// has not observed yet would get no copy and be locked out. Refuse
+		// until the roster this node keeps covers the one in view.
+		if listed, ok := view.Tree.Realm(value.ID); ok {
+			for _, node := range listed.Members {
+				if !slices.ContainsFunc(members, func(m member) bool { return m.Node == node }) && !excluded.excludes(node, cutMembersOf(view)) {
+					return RotationRecord{}, ErrRecipientUnknown
+				}
+			}
+		}
+	}
 	var recipients []holder
 	for _, h := range holders {
 		if !excluded.excludes(h.node, cutMembersOf(view)) {

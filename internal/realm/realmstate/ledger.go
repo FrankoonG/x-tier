@@ -69,6 +69,18 @@ const (
 	// another chain and that record arrived after the fork window (11
 	// §10.5, a long partition). Nothing is merged; the realm shows both.
 	EventSplit EventKind = "split"
+	// EventAdopted: this realm adopted Realm as a child (10 §3.2).
+	EventAdopted EventKind = "adopted"
+	// EventAdoptedBy: this node holds the realm's key since Realm adopted it.
+	EventAdoptedBy EventKind = "adopted_by"
+	// EventReleased: this realm released its child Realm (11 §11.3).
+	EventReleased EventKind = "released"
+	// EventHandedOver: this node took the realm's key from a hand-over by
+	// Actor (11 §11.2).
+	EventHandedOver EventKind = "handed_over"
+	// EventPositionChanged: the realm's parent or last-layer mark changed;
+	// Realm is the new parent (empty: top-level).
+	EventPositionChanged EventKind = "position_changed"
 )
 
 // MaxEvents is the number of events kept per realm (12 §6.2).
@@ -85,6 +97,11 @@ type Event struct {
 	FromEpoch realm.Epoch       `json:"from_epoch,omitempty"`
 	ToEpoch   realm.Epoch       `json:"to_epoch,omitempty"`
 	Code      string            `json:"code,omitempty"`
+	// Realm names the other realm of a tree event (adopted, released,
+	// position_changed).
+	Realm realm.RealmID `json:"realm,omitempty"`
+	// LastLayer is the mark a position_changed event reports.
+	LastLayer bool `json:"last_layer,omitempty"`
 }
 
 // member is one roster entry: the node, the recipient key it published in its
@@ -137,6 +154,33 @@ type entry struct {
 	// Split is set once a split was found (11 §10.5); it is never merged
 	// automatically (K4).
 	Split *SplitInfo `json:"split,omitempty"`
+	// Delivered lists the members of ancestor realms known to hold the
+	// current key: the copies of the record that moved the realm to its
+	// epoch and of every hand-over since (11 §10.3, §11.2). A realm among
+	// them that no longer recognises this one must be cut (10 §6), and a
+	// recognising member missing from it is handed the key.
+	Delivered []delivery `json:"delivered,omitempty"`
+	// Debts lists rotations of ancestor realms that removed nodes or cut
+	// realms: this realm must rotate likewise (10 §3.5, 11 §10.4).
+	Debts []debt `json:"debts,omitempty"`
+}
+
+// delivery is one node holding a realm's current key as a member of As, an
+// ancestor realm.
+type delivery struct {
+	Node identity.NodeID `json:"node"`
+	As   realm.RealmID   `json:"as"`
+}
+
+// debt is a cascade this realm owes: the rotation of Trigger, an ancestor,
+// by Initiator removed Removed and cut Cut (11 §10.4). A rotation of this
+// realm that removes and cuts at least as much settles it.
+type debt struct {
+	Trigger   realm.RealmID     `json:"trigger"`
+	Initiator identity.NodeID   `json:"initiator"`
+	Removed   []identity.NodeID `json:"removed"`
+	Cut       []realm.RealmID   `json:"cut"`
+	At        time.Time         `json:"at"`
 }
 
 // SplitInfo describes a split realm: the chains that left one epoch on
@@ -287,6 +331,19 @@ func validateEntry(e *entry) error {
 		return ErrCorruptState
 	case len(e.Members) > realm.MaxRealmMembers, len(e.PrevMembers) > realm.MaxRealmMembers, len(e.Events) > MaxEvents:
 		return ErrCorruptState
+	case len(e.Delivered) > MaxSealedCopies, len(e.Debts) > realm.MaxTreeRealms:
+		return ErrCorruptState
+	}
+	for _, d := range e.Delivered {
+		if _, err := identity.ParseNodeID(string(d.Node)); err != nil || !d.As.Valid() || d.As == e.ID {
+			return ErrCorruptState
+		}
+	}
+	for _, d := range e.Debts {
+		if !d.Trigger.Valid() || d.Trigger == e.ID || !sortedNodes(d.Removed) || !sortedRealms(d.Cut) || len(d.Removed)+len(d.Cut) == 0 ||
+			len(d.Removed) > MaxSealedCopies || len(d.Cut) > realm.MaxTreeRealms {
+			return ErrCorruptState
+		}
 	}
 	if e.Members == nil || e.PrevMembers == nil || e.Levels == nil || e.Events == nil {
 		return ErrCorruptState
@@ -332,5 +389,7 @@ func cloneEntry(e *entry) *entry {
 	}
 	copied.RemovedBy = slices.Clone(e.RemovedBy)
 	copied.Events = slices.Clone(e.Events)
+	copied.Delivered = slices.Clone(e.Delivered)
+	copied.Debts = slices.Clone(e.Debts)
 	return &copied
 }
