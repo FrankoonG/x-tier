@@ -450,6 +450,10 @@ export const Combobox = forwardRef<HTMLInputElement, ComboboxProps>(function Com
 
   return (
     <div
+      // The list hangs from the whole field, not from the input inside it: a
+      // field with a `prefix` starts its input part-way in, and the list was
+      // drawn from there, offset from the field and narrower than it.
+      ref={refs.setPositionReference}
       data-stratum="combobox"
       data-size={sizeProp}
       data-open={isOpen || undefined}
