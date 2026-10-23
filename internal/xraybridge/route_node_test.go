@@ -22,6 +22,8 @@ const (
 	userHandle                  = "xu.user"
 	staleHandle                 = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:0"
 	unknownHandle               = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:m:9"
+	grantee       realm.RealmID = "realm-bbbbbbbbbbbbbbbbbbbbbbbbbb"
+	grantHandle                 = "r:aaaaaaaaaaaaaaaaaaaaaaaaaa:f:1:bbbbbbbbbbbbbbbbbbbbbbbbbb:1"
 )
 
 type realmFunc func(context.Context, RealmRequest, net.Conn) error
@@ -34,6 +36,8 @@ func testPrincipals(_ string, handle string) (realm.Principal, bool) {
 	switch handle {
 	case nodeHandle:
 		return realm.Principal{Class: realm.ClassRealm, Tree: realm.TreeOf(nodeRealm), Realm: nodeRealm, Epoch: 1, Tier: realm.TierFullControl}, true
+	case grantHandle:
+		return realm.Principal{Class: realm.ClassGrant, Tree: realm.TreeOf(nodeRealm), Realm: nodeRealm, Epoch: 1, Grantee: grantee, GranteeEpoch: 1, Tier: realm.TierDirectForward}, true
 	case staleHandle:
 		return realm.Principal{Class: realm.ClassStale, Tree: realm.TreeOf(nodeRealm), Realm: nodeRealm, Epoch: 1}, true
 	case userHandle:
