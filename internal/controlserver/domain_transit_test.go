@@ -7,10 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/FrankoonG/x-tier/internal/cli"
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/controlapi"
 	"github.com/FrankoonG/x-tier/internal/realm"
@@ -131,5 +133,37 @@ func TestRemoteTransitReadSeesOnlyTheCallersTree(t *testing.T) {
 	if len(view.Provided.Leases) != 1 || view.Provided.Leases[0].ID != "lease-local" || !view.Provided.Serve || view.Provided.MappingCapacity != 62 ||
 		view.Provided.Nesting == nil || view.Used.Targets == nil || view.Used.Mappings == nil || view.Provided.LeaseFailures == nil {
 		t.Fatalf("remote view=%+v", view)
+	}
+}
+
+// `xtierctl transit` prints the same answer the panel reads, and the
+// daemon's refusal as its code.
+func TestTransitCLIAnswersLikeTheAPI(t *testing.T) {
+	provider := &transitRuntimeProvider{view: twoTreeTransitView("tree-a", "tree-b")}
+	server, path := startTrafficTestServer(t, configstore.DefaultConfig(), provider)
+	token, err := controlapi.ReadToken(controlapi.TokenPath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, api := requestDomain(t, server, http.MethodGet, controlapi.DomainTransitPath, nil)
+	conn := cli.TransitConnection{Control: server.Addr(), Token: token, JSON: true}
+	var stdout, stderr bytes.Buffer
+	if code := cli.RunTransit(context.Background(), conn, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("transit = %d %s %s", code, stdout.Bytes(), stderr.Bytes())
+	}
+	if want, got := decodeJSONObject(t, "api", api), decodeJSONObject(t, "cli", stdout.Bytes()); !reflect.DeepEqual(want, got) {
+		t.Fatalf("cli %v\napi %v", got, want)
+	}
+	// Without --json the same answer, indented.
+	stdout.Reset()
+	conn.JSON = false
+	if code := cli.RunTransit(context.Background(), conn, nil, &stdout, &stderr); code != 0 || !bytes.Contains(stdout.Bytes(), []byte("\n  \"provided\": {")) {
+		t.Fatalf("indented transit = %d %s", code, stdout.Bytes())
+	}
+	provider.err = errors.New("daemon: transit view is unavailable")
+	stdout.Reset()
+	conn.JSON = true
+	if code := cli.RunTransit(context.Background(), conn, nil, &stdout, &stderr); code != 1 || !bytes.Contains(stdout.Bytes(), []byte(`"error_code":"transit.runtime_unavailable"`)) {
+		t.Fatalf("failed transit = %d %s", code, stdout.Bytes())
 	}
 }

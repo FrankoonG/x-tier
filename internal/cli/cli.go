@@ -204,6 +204,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 	if rest[0] == "realm" && !daemon {
 		return ExecutionResult{ExitCode: runRealmClient(g, rest[1:], os.Stdin, stdout, stderr)}
 	}
+	if rest[0] == "transit" {
+		if daemon {
+			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, transitInDaemon())}
+		}
+		return ExecutionResult{ExitCode: runTransitClient(g, rest[1:], stdout, stderr)}
+	}
 	if isWebCredentialShow(rest) {
 		if daemon {
 			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{

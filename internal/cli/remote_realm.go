@@ -26,7 +26,7 @@ import (
 // Commands that are local-only by nature (realm membership, identity, SSH
 // remote, Web account, backup) are refused before anything is sent.
 
-const targetUsage = "with --target use: local status | local inbound list | local inbound add|update|remove|enable|disable <id> [flags] | local settings show | api <METHOD> <path> [--file <file>]"
+const targetUsage = "with --target use: local status | local inbound list | local inbound add|update|remove|enable|disable <id> [flags] | local settings show | transit | api <METHOD> <path> [--file <file>]"
 
 // maxTargetBodyBytes bounds a request body read for `api`; it equals the
 // control server's request limit.
@@ -54,6 +54,8 @@ func parseTargetCall(args []string, stdin io.Reader, revision int64) (targetCall
 		return targetCall{method: http.MethodGet, path: controlapi.DomainInboundsPath}, nil
 	case "local settings show":
 		return targetCall{method: http.MethodGet, path: controlapi.DomainSettingsPath}, nil
+	case "transit":
+		return targetCall{method: http.MethodGet, path: controlapi.DomainTransitPath}, nil
 	}
 	if len(args) == 0 {
 		return targetCall{}, targetCommandError("remote.target_unsupported", targetUsage)
