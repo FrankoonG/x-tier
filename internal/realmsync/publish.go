@@ -22,6 +22,9 @@ type LocalInfo struct {
 	DisplayName string
 	Software    realmdir.Software
 	Transit     realmdir.TransitOffer
+	// MappingCapacity is how many more mappings this node accepts as a
+	// transit node, published in its presence (13 §3).
+	MappingCapacity uint64
 	// Inbounds are the public descriptions of this node's enabled node and
 	// both inbounds, at most realmdir.MaxLocatorsPerNode.
 	Inbounds []realmdir.InboundLocator
@@ -87,7 +90,7 @@ func (s *Service) publishLocked(tree realm.TreeID) bool {
 	if s.due(dir, env, home, profile, realmdir.ProfileRefresh, info.Epoch) {
 		payloads = append(payloads, profile)
 	}
-	presence := realmdir.MemberPresence{NodeID: self}
+	presence := realmdir.MemberPresence{NodeID: self, MappingCapacity: s.local.MappingCapacity}
 	if s.due(dir, env, home, presence, realmdir.PresenceRefresh, info.Epoch) {
 		payloads = append(payloads, presence)
 	}
