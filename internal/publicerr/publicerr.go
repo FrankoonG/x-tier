@@ -16,7 +16,7 @@ var allowedNamespaces = map[string]struct{}{
 	"xrayconfig": {}, "xrayrt": {},
 	"node_security": {}, "vpn": {}, "forwarding": {}, "flow": {}, "traversal": {},
 	"user": {}, "rule": {}, "dns": {}, "geodata": {}, "connectivity": {},
-	"realm": {},
+	"realm": {}, "transit": {},
 }
 
 type coder interface {
