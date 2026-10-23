@@ -402,18 +402,29 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
     if (!fitted || !s) return fitted;
     const l = layoutRef.current;
     if (!interactive) {
-      // A miniature cannot be panned. When even its smallest zoom cannot hold
-      // the whole tree, it shows the viewer's group and what is around it,
-      // not whatever happens to sit in the middle of the tree.
-      const fits = l.content.width * fitted.zoom <= s.width - FIT_MARGIN * 2 + 1
-        && l.content.height * fitted.zoom <= s.height - FIT_MARGIN * 2 + 1;
-      if (fits) return fitted;
-    } else if (fitted.zoom >= hiddenBelow) {
-      return fitted;
+      // A miniature cannot be panned. On an axis where even its smallest
+      // zoom cannot hold the tree, it centres the viewer's group instead of
+      // the middle of the tree, but never pulls an edge of the tree in past
+      // the margin: no empty band where more of the tree could show.
+      const c = l.content;
+      const zoom = fitted.zoom;
+      const anchor = (emphasisId && l.byId.get(emphasisId)) || l.groups[0];
+      if (!anchor) return fitted;
+      const axis = (size: number, start: number, length: number, centre: number, centred: number) => {
+        if (length * zoom <= size - FIT_MARGIN * 2 + 1) return centred;
+        const at = size / 2 - centre * zoom;
+        return Math.round(Math.min(FIT_MARGIN - start * zoom, Math.max(size - FIT_MARGIN - (start + length) * zoom, at)));
+      };
+      return {
+        zoom,
+        x: axis(s.width, c.x, c.width, anchor.x + anchor.width / 2, fitted.x),
+        y: axis(s.height, c.y, c.height, anchor.y + anchor.height / 2, fitted.y),
+      };
     }
+    if (fitted.zoom >= hiddenBelow) return fitted;
     const anchor = (emphasisId && l.byId.get(emphasisId)) || l.groups[0];
     if (!anchor) return fitted;
-    const zoom = interactive ? clamp(hiddenBelow, minZoom, maxZoom) : fitted.zoom;
+    const zoom = clamp(hiddenBelow, minZoom, maxZoom);
     const cx = anchor.x + anchor.width / 2;
     // Keep the top of the tree in view when the anchor is near it.
     const top = Math.max(l.content.y, anchor.y + anchor.height / 2 - (s.height / 2 - FIT_MARGIN) / zoom);
