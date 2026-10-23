@@ -180,7 +180,7 @@ func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Pr
 	if request.URL.Path == PathCatchup {
 		return s.serveCatchup(p, body)
 	}
-	if p.Class == realm.ClassStale {
+	if p.Class == realm.ClassStale || !s.currentEpoch(p) {
 		return refuse(http.StatusForbidden, CodeForbidden)
 	}
 	dir, ok := s.directory(p.Tree)
@@ -198,6 +198,18 @@ func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Pr
 		return s.serveLeave(ctx, p, body)
 	}
 	return refuse(http.StatusNotFound, CodeNotFound)
+}
+
+// currentEpoch reports whether a realm or grant principal was derived at the
+// epoch of its realm this node holds now. The data plane demotes a replaced
+// epoch's accounts to stale only when it applies the new realm generation;
+// until then, and for as long as that apply keeps failing, the old account
+// still resolves as realm or grant. A kicked node must not use that window:
+// there is no grace period and an old epoch reaches catchup only (11 §10.7,
+// 12 §12.2), so the service checks the epoch itself.
+func (s *Service) currentEpoch(p realm.Principal) bool {
+	info, ok := s.store.Realm(p.Realm)
+	return ok && info.Epoch == p.Epoch
 }
 
 func (s *Service) serveSummary(dir realmdir.Directory, p realm.Principal, source netip.Prefix, body []byte) (int, any) {

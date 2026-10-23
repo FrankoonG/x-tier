@@ -103,6 +103,51 @@ func TestServiceRulesByPrincipalClass(t *testing.T) {
 	}
 }
 
+// Between a rotation and the data plane applying it, the replaced epoch's
+// account still resolves as a realm account; the service itself holds it to
+// catchup (11 §10.7), so a kicked node cannot use that window.
+func TestAReplacedEpochReachesOnlyCatchupBeforeThePlaneDemotesIt(t *testing.T) {
+	n, id, a, _, _ := threeMembers(t)
+	ctx := context.Background()
+	if _, err := a.store.Rotate(id, realmstate.View{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.info(t, id); got.Epoch != 2 {
+		t.Fatalf("rotation did not move the epoch: %+v", got)
+	}
+	old := realmPrincipal(id, 1)
+	leave, err := realmstate.SignLeaveRequest(a.ident, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		path string
+		body any
+	}{
+		{"summary", PathSummary, SummaryRequest{View: id}},
+		{"fetch", PathFetch, FetchRequest{}},
+		{"push", PathPush, PushRequest{}},
+		{"leave", PathLeave, LeaveDelivery{Request: leave}},
+	}
+	for _, tc := range cases {
+		n.clock.Advance(SummaryInterval * 2)
+		var out map[string]any
+		if err := rawSession(t, a, "sync", fixed(old)).call(ctx, tc.path, tc.body, &out); !IsForbidden(err) {
+			t.Errorf("old epoch %s: %v, want forbidden", tc.name, err)
+		}
+	}
+	var chain CatchupResponse
+	if err := rawSession(t, a, "sync", fixed(old)).call(ctx, PathCatchup, struct{}{}, &chain); err != nil || chain.Realm != id || chain.Epoch != 2 {
+		t.Fatalf("old epoch catchup: %+v, %v", chain, err)
+	}
+	n.clock.Advance(SummaryInterval * 2)
+	var summary SummaryResponse
+	if err := rawSession(t, a, "sync", fixed(realmPrincipal(id, 2))).call(ctx, PathSummary, SummaryRequest{View: id}, &summary); err != nil {
+		t.Fatalf("current epoch summary: %v", err)
+	}
+}
+
 func TestOnlyTheSyncServiceIsServed(t *testing.T) {
 	_, id, a, _, _ := threeMembers(t)
 	for _, service := range []string{"control", "transit", "carrier", "other"} {
