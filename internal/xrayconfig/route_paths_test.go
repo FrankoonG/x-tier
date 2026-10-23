@@ -370,12 +370,12 @@ func TestRealmRouteKeepsItsSessionsWhenNoLaneChanges(t *testing.T) {
 }
 
 func TestRealmRouteRefusesWhatItCannotUse(t *testing.T) {
-	t.Run("multi-hop waits for transit", func(t *testing.T) {
+	t.Run("multi-hop nests through the relay", func(t *testing.T) {
 		f := newRouteFixture(t)
 		f.setPaths([]identity.NodeID{f.c, f.b})
 		outbounds, binding := f.compile(t)
-		if binding.State != RouteStateUnavailable || binding.Error.Code != RouteCodeTransitUnavailable || binding.Error.PathID != "a" ||
-			binding.Plan == nil || len(binding.Plan.Paths[0].Hops) != 2 || binding.Plan.Paths[0].Hops[1].InboundID != "node-main" || len(outbounds) != 1 {
+		if binding.State != RouteStateReady || binding.Plan == nil || len(binding.Plan.Paths[0].Hops) != 2 ||
+			binding.Plan.Paths[0].Hops[1].InboundID != "node-main" || binding.Plan.Paths[0].Hops[1].Shape != ShapeNested || len(outbounds) != 2 {
 			t.Fatalf("binding=%+v", binding)
 		}
 	})

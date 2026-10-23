@@ -37,9 +37,6 @@ const (
 	// RouteCodeTopologyUnavailable: the realm directories do not describe
 	// this node.
 	RouteCodeTopologyUnavailable = "route.topology_unavailable"
-	// RouteCodeTransitUnavailable: a path needs port mapping or protocol
-	// nesting at an intermediate hop, which arrives with transit (M4).
-	RouteCodeTransitUnavailable = "route.transit_unavailable"
 	// RouteCodeHandoffUnavailable: a path is handed off by a last-layer
 	// member, which arrives with via-forward routing (M5).
 	RouteCodeHandoffUnavailable = "route.handoff_unavailable"
@@ -123,12 +120,12 @@ func planIntent(intent configstore.RouteIntent) route.Intent {
 
 // compileRouteIntentWith binds one enabled route intent against realm
 // state (13 §7). Each path is planned over the realm directories; a ready
-// route gets one outbound per path, dialling the path's first hop with the
-// credential derived for it. Until transit (M4) and hand-off (M5) exist, a
-// path through intermediate hops or handed off leaves the whole route
-// unavailable rather than quietly dropping that path. Errors are returned
-// only for an invalid configuration; realm-side failures become the
-// binding's state.
+// route gets one outbound per path that reaches the path's terminal: its
+// only hop dialled directly, or every hop nested inside the one before it
+// (13 §6.1), each with the credential derived for that hop. Until hand-off
+// (M5) exists, a handed-off path leaves the whole route unavailable rather
+// than quietly dropping that path. Errors are returned only for an invalid
+// configuration; realm-side failures become the binding's state.
 func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteRealms) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
 	intent, err := configstore.ResolveRouteIntent(cfg, id)
 	if err != nil {
@@ -170,32 +167,31 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 		return refuse(RouteStateUnavailable, &RouteError{Code: compile.Code, PathID: compile.Path, NodeID: string(compile.Node)}, nil)
 	}
 	for _, path := range plan.Paths {
-		switch {
-		case path.Handoff():
+		if path.Handoff() {
 			return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeHandoffUnavailable, PathID: path.ID, NodeID: string(path.RendrTerminal)}, &plan)
-		case path.Transit():
-			return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeTransitUnavailable, PathID: path.ID, NodeID: string(path.Hops[0].Node)}, &plan)
 		}
 	}
 	outbounds := make([]*core.OutboundHandlerConfig, 0, len(plan.Paths))
 	credentials := make([]routeCredential, 0, len(plan.Paths))
 	locators := make([]realmdir.InboundLocator, 0, len(plan.Paths))
 	lanes := make([]RouteLane, 0, len(plan.Paths))
-	for index, path := range plan.Paths {
+	for index := range plan.Paths {
+		path := &plan.Paths[index]
 		tag := binding.OutboundTag
 		if index > 0 {
 			tag = routeLaneTag(intent.ID, path.ID)
 		}
-		hop := path.Hops[0]
-		outbound, credential, locator, err := directory.hopOutbound(tag, path.Tree, hop)
-		if err != nil {
-			return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeOutboundInvalid, PathID: path.ID, NodeID: string(hop.Node)}, &plan)
+		// A path through intermediate hops is a chain of nested outbounds
+		// (13 §6.1); a direct path is its one hop.
+		chain, hopCredentials, hopLocators, failure := directory.chainOutbounds(tag, path)
+		if failure != nil {
+			return refuse(RouteStateUnavailable, failure, &plan)
 		}
-		outbounds = append(outbounds, outbound)
-		credentials = append(credentials, credential)
-		locators = append(locators, locator)
+		outbounds = append(outbounds, chain...)
+		credentials = append(credentials, hopCredentials...)
+		locators = append(locators, hopLocators...)
 		configured := configstore.RoutePath{ID: path.ID, Hops: slices.Clone(intent.Paths[index].Hops)}
-		lanes = append(lanes, RouteLane{ID: path.ID, OutboundTag: tag, EntryNodeID: string(hop.Node), Path: configured})
+		lanes = append(lanes, RouteLane{ID: path.ID, OutboundTag: tag, EntryNodeID: string(path.Hops[0].Node), Path: configured})
 	}
 	binding.State, binding.Plan, binding.Lanes = RouteStateReady, &plan, lanes
 	if err := sealRouteBinding(&binding, intent, credentials, locators); err != nil {
