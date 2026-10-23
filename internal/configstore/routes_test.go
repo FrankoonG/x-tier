@@ -3,6 +3,7 @@ package configstore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -125,6 +126,43 @@ func TestRouteIntentSchemaIsANodeSequence(t *testing.T) {
 			}
 			if _, err := ResolveRouteIntent(cfg, "primary"); err == nil {
 				t.Fatal("invalid route resolved", variant)
+			}
+		})
+	}
+}
+
+// A path the planner would refuse for its length or a cycle is refused on
+// save with the planner's own code, so the CLI and the panel read the same
+// reason whether the configuration or the compile finds it (13 §7.3).
+func TestRouteIntentRefusalsUseRouteCodes(t *testing.T) {
+	for variant, want := range map[string]string{
+		"hop-repeat":       route.CodePathCycle,
+		"hop-local":        route.CodePathCycle,
+		"hops-over-limit":  route.CodePathTooLong,
+		"paths-over-limit": route.CodeTooManyPaths,
+	} {
+		t.Run(variant, func(t *testing.T) {
+			cfg := routeTestConfig(t)
+			intent := cfg.RouteIntents["primary"]
+			intent.Paths = cloneRoutePaths(intent.Paths)
+			switch variant {
+			case "hop-repeat":
+				intent.Paths[1].Hops[0] = intent.Paths[1].Hops[1]
+			case "hop-local":
+				intent.Paths[1].Hops[0].NodeID = cfg.Node.NodeID
+			case "hops-over-limit":
+				cfg.System.MaxPathHops = 1
+			case "paths-over-limit":
+				for i := len(intent.Paths); i <= MaxRoutePaths; i++ {
+					path := intent.Paths[0]
+					path.ID = "extra" + strings.Repeat("x", i)
+					intent.Paths = append(intent.Paths, path)
+				}
+			}
+			cfg.RouteIntents["primary"] = intent
+			var coded interface{ PublicErrorCode() string }
+			if err := Validate(cfg); !errors.As(err, &coded) || coded.PublicErrorCode() != want {
+				t.Fatalf("err = %v, want %s", err, want)
 			}
 		})
 	}

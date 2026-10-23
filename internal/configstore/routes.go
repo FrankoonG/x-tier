@@ -2,6 +2,7 @@ package configstore
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -94,20 +95,29 @@ func validateRouteIntent(cfg Config, intent RouteIntent) error {
 	if _, err := identity.ParseNodeID(intent.TerminalNodeID); err != nil || intent.TerminalNodeID == cfg.Node.NodeID {
 		return configErrorf("config.route_terminal_invalid")
 	}
-	if len(intent.Paths) < 1 || len(intent.Paths) > MaxRoutePaths {
+	if len(intent.Paths) < 1 {
 		return configErrorf("config.route_paths_invalid")
+	}
+	if len(intent.Paths) > MaxRoutePaths {
+		return routeErrorf(route.CodeTooManyPaths, "a route holds at most %d paths", MaxRoutePaths)
 	}
 	maxHops := settingsMaxPathHops(cfg)
 	ids := map[string]bool{}
 	for _, path := range intent.Paths {
-		if !ValidInboundID(path.ID) || ids[path.ID] || len(path.Hops) < 1 || len(path.Hops) > maxHops {
+		if !ValidInboundID(path.ID) || ids[path.ID] || len(path.Hops) < 1 {
 			return configErrorf("config.route_paths_invalid")
+		}
+		if len(path.Hops) > maxHops {
+			return routeErrorf(route.CodePathTooLong, "path %s has %d hops, at most %d", path.ID, len(path.Hops), maxHops)
 		}
 		ids[path.ID] = true
 		seen := map[string]bool{cfg.Node.NodeID: true}
 		for _, hop := range path.Hops {
-			if _, err := identity.ParseNodeID(hop.NodeID); err != nil || seen[hop.NodeID] {
+			if _, err := identity.ParseNodeID(hop.NodeID); err != nil {
 				return configErrorf("config.route_paths_invalid")
+			}
+			if seen[hop.NodeID] {
+				return routeErrorf(route.CodePathCycle, "path %s passes a node twice or this node", path.ID)
 			}
 			seen[hop.NodeID] = true
 		}
@@ -116,6 +126,13 @@ func validateRouteIntent(cfg Config, intent RouteIntent) error {
 		}
 	}
 	return nil
+}
+
+// routeErrorf is a refusal of a route intent with one of the route
+// planner's own public codes (13 §7.3): a path too long, a cycle or too many
+// paths read the same whether the configuration or the compile finds them.
+func routeErrorf(code, format string, args ...any) error {
+	return codedConfigError{code: code, err: fmt.Errorf("configstore: "+format, args...)}
 }
 
 func settingsMaxPathHops(cfg Config) int {
