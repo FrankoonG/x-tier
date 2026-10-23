@@ -127,7 +127,7 @@ type AddressView struct {
 }
 
 // LinkView is how this node currently reaches another (16 §3.3, §4.7):
-// direct, mapped, nested, handoff or none.
+// direct, mapped, nested, handoff, none or unobserved.
 type LinkView struct {
 	Shape     string          `json:"shape"`
 	Via       identity.NodeID `json:"via,omitempty"`
@@ -137,8 +137,15 @@ type LinkView struct {
 	SampledAt *time.Time      `json:"sampled_at,omitempty"`
 }
 
-// LinkNone is the shape of a node this node has no current link to.
-const LinkNone = "none"
+// Link shapes that are not a way of reaching the node. LinkNone is an
+// observer's word that there is no current link; LinkUnobserved is the
+// shape of a node no observer has measured yet (none, or not yet sampled),
+// which says nothing about whether it can be reached (16 §4.4: unobserved
+// is never shown as idle).
+const (
+	LinkNone       = "none"
+	LinkUnobserved = "unobserved"
+)
 
 // EventList is /v1/domain/realms/events, newest first (16 §3.5).
 type EventList struct {
@@ -272,7 +279,7 @@ func (r *realmReader) link(node identity.NodeID) LinkView {
 	if link, ok := r.links[node]; ok && link.Shape != "" {
 		return link
 	}
-	return LinkView{Shape: LinkNone}
+	return LinkView{Shape: LinkUnobserved}
 }
 
 // summary combines what the store holds and the directory shows of id.

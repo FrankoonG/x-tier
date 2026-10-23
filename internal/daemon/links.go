@@ -22,8 +22,15 @@ import (
 // changes never recompile routes (12 §6.1), so a stopped exit would look
 // usable for minutes. A sample carries no credential and never authenticates;
 // it only says whether the inbound answers and how fast.
+//
+// A member that comes into view is sampled at once rather than at the next
+// round: until its first sample its link is unobserved, and a realm that
+// has just formed would otherwise read unobserved for up to a whole round.
+// The check is the realm service's route generation, which changes when a
+// member or its inbounds do, so the view is listed again only then.
 const (
 	linkSampleInterval = 20 * time.Second
+	linkNewTargetPoll  = 2 * time.Second
 	linkSampleTimeout  = 5 * time.Second
 	// linkSampleLimit bounds the members sampled per round, and
 	// linkSampleParallel the connections open at once.
@@ -53,6 +60,31 @@ func (l *linkSamples) set(samples map[identity.NodeID]linkSample) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.samples = samples
+}
+
+// merge adds samples to the current round's, keeping the others.
+func (l *linkSamples) merge(samples map[identity.NodeID]linkSample) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.samples == nil {
+		l.samples = make(map[identity.NodeID]linkSample, len(samples))
+	}
+	for node, sample := range samples {
+		l.samples[node] = sample
+	}
+}
+
+// unsampled is the targets without a sample.
+func (l *linkSamples) unsampled(targets []linkTarget) []linkTarget {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []linkTarget
+	for _, target := range targets {
+		if _, ok := l.samples[target.node]; !ok {
+			out = append(out, target)
+		}
+	}
+	return out
 }
 
 func (l *linkSamples) get(node identity.NodeID) (linkSample, bool) {
@@ -162,23 +194,47 @@ func dialLink(ctx context.Context, address string) (net.Conn, error) {
 	return dialer.DialContext(ctx, "tcp", address)
 }
 
-// linkSampleLoop samples the links while the daemon runs. Without a realm
-// service there is nothing to sample and the samples are cleared.
+// linkSampleLoop samples the links while the daemon runs: every member in
+// view each round, and a member new to the view as soon as it appears.
+// Without a realm service there is nothing to sample and the samples are
+// cleared.
 func (d *Daemon) linkSampleLoop(ctx context.Context) {
-	ticker := time.NewTicker(linkSampleInterval)
-	defer ticker.Stop()
-	for {
-		service := d.Realms()
-		if service == nil {
+	round := time.NewTicker(linkSampleInterval)
+	defer round.Stop()
+	poll := time.NewTicker(linkNewTargetPoll)
+	defer poll.Stop()
+	var service *realmsync.Service
+	var generation uint64
+	sample := func(all bool) {
+		current := d.Realms()
+		if current == nil {
+			service = nil
 			d.links.set(nil)
-		} else {
-			routes := service.RouteRealms()
-			d.links.set(sampleLinks(ctx, linkTargets(routes.Self, routes.Trees), dialLink, time.Now))
+			return
 		}
+		if !all && current == service && current.RouteGeneration() == generation {
+			return
+		}
+		service, generation = current, current.RouteGeneration()
+		routes := current.RouteRealms()
+		targets := linkTargets(routes.Self, routes.Trees)
+		if all {
+			d.links.set(sampleLinks(ctx, targets, dialLink, time.Now))
+			return
+		}
+		if fresh := d.links.unsampled(targets); len(fresh) > 0 {
+			d.links.merge(sampleLinks(ctx, fresh, dialLink, time.Now))
+		}
+	}
+	sample(true)
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-round.C:
+			sample(true)
+		case <-poll.C:
+			sample(false)
 		}
 	}
 }
