@@ -233,3 +233,34 @@ func TestDialRules(t *testing.T) {
 		t.Fatal(ServiceTarget("sync"))
 	}
 }
+
+// A dial to an address that takes no TCP connection fails at once instead of
+// handing back a stream that fails at its first request, so a caller moves
+// on to the peer's next address (15 fault/relay-kicked).
+func TestXrayDialerRefusesAnAddressThatTakesNoConnection(t *testing.T) {
+	node := testIdentity(t, "nobody")
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+	dialer, err := NewXrayDialer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dialer.Close() })
+	locator := realmdir.InboundLocator{NodeID: node, InboundID: testInbound, Purpose: "node", Protocol: "vless",
+		Network: realmdir.LocatorNetwork{Stream: true}, Transport: realmdir.LocatorTransport{Type: "tcp"},
+		Locators: []realmdir.Locator{{Address: address}}, Security: realmdir.LocatorSecurity{Kind: "none"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := dialer.DialService(ctx, Target{Node: node, Locator: locator, Address: address, Credential: testCredential(t, node)}, "sync")
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("a dial to a closed port handed back a stream")
+	}
+	if !errors.Is(err, ErrDial) {
+		t.Fatalf("err = %v, want ErrDial", err)
+	}
+}

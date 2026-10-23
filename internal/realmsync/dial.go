@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
 	"github.com/FrankoonG/x-tier/internal/identity"
@@ -106,12 +107,40 @@ func (d *XrayDialer) DialAddress(ctx context.Context, target Target, address str
 	return d.dial(ctx, target, address)
 }
 
+// reachTimeout bounds the TCP check a dial starts with.
+const reachTimeout = 3 * time.Second
+
+// reachAddress opens and closes a TCP connection to address. Xray dials an
+// outbound's server only once a stream's first bytes flow, so the stream it
+// hands back says nothing about the address: without this check a caller
+// trying a peer's addresses in turn (public before private) would settle on
+// the first, fail at its first request and never try the next (15
+// fault/relay-kicked: a relay reached only on its site card got no push).
+// It carries no credential and sends nothing.
+func reachAddress(ctx context.Context, address string) error {
+	ctx, cancel := context.WithTimeout(ctx, reachTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
 func (d *XrayDialer) dial(ctx context.Context, target Target, destination string) (net.Conn, error) {
 	if d == nil || d.runtime == nil {
 		return nil, ErrDial
 	}
 	if err := dialableAddress(target.Locator, target.Address); err != nil {
 		return nil, err
+	}
+	// A QUIC inbound answers no TCP connection; only its own handshake
+	// tests it.
+	if target.Locator.Transport.Type != "quic" {
+		if err := reachAddress(ctx, target.Address); err != nil {
+			return nil, ErrDial
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
