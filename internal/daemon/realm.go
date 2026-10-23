@@ -29,12 +29,22 @@ import (
 // realmAwarePlane is a runtime plane that derives node accounts and routes
 // from realm state. ApplyRealms compiles cfg with the realm inputs and must
 // recompile when generation differs from the one it last applied, even if
-// the config revision did not change. The data plane provides it; until it
-// does, the realm service runs (directories sync, rotations are delivered)
-// but node inbounds keep waiting for a realm.
+// the config revision did not change.
 type realmAwarePlane interface {
 	ApplyRealms(ctx context.Context, cfg configstore.Config, node *xrayconfig.NodeRealms, routes *xrayconfig.RouteRealms, generation uint64) error
 }
+
+// The data plane the daemon starts must take realm inputs; without them
+// every node inbound would wait for a realm forever.
+var (
+	_ realmAwarePlane   = (*dataplane.Plane)(nil)
+	_ realmChannelPlane = (*dataplane.Plane)(nil)
+)
+
+// errRealmPlane reports a runtime plane that cannot apply realm state while
+// the realm service runs. It is an error, never a silent skip: the node's
+// inbounds would otherwise stay waiting for a realm that exists.
+var errRealmPlane = errors.New("daemon: runtime plane cannot apply realm state")
 
 // realmChannelPlane installs the realm-channel handler (dataplane.Plane).
 type realmChannelPlane interface {
@@ -191,27 +201,33 @@ func (d *Daemon) stopRealmRuntime() error {
 }
 
 // realmPending reports whether the plane has not yet applied the current
-// realm generation. A plane without realm support never is.
+// realm generation. While the realm service runs, a plane without realm
+// support always is, so the reconcile loop keeps reporting errRealmPlane.
 func (d *Daemon) realmPending() bool {
-	if _, ok := d.plane.(realmAwarePlane); !ok {
-		return false
-	}
 	service := d.Realms()
 	if service == nil {
 		return false
+	}
+	if _, ok := d.plane.(realmAwarePlane); !ok {
+		return true
 	}
 	d.realm.mu.Lock()
 	defer d.realm.mu.Unlock()
 	return d.realm.applied != service.KeyGeneration()+1
 }
 
-// applyPlane applies cfg, with the current realm inputs when the plane
-// takes them, and then republishes this node's directory records from the
+// applyPlane applies cfg, with the current realm inputs while the realm
+// service runs (a plane that cannot take them fails with errRealmPlane),
+// and then republishes this node's directory records from the
 // applied configuration.
 func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 	d.ensureRealmRuntime(cfg)
 	service := d.Realms()
-	if plane, ok := d.plane.(realmAwarePlane); ok && service != nil {
+	if service != nil {
+		plane, ok := d.plane.(realmAwarePlane)
+		if !ok {
+			return errRealmPlane
+		}
 		generation := service.KeyGeneration()
 		if err := plane.ApplyRealms(ctx, cfg, service.NodeRealms(), service.RouteRealms(), generation); err != nil {
 			return err

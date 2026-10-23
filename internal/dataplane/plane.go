@@ -178,6 +178,9 @@ type Plane struct {
 	listeners         map[string]string
 	requiredListeners map[string]bool
 	current           *xrayconfig.Compiled
+	// realms is the realm input current was compiled with, nil before the
+	// first ApplyRealms. Guarded by reconcileMu.
+	realms            *realmInputs
 	certificates      xrayconfig.CertificateSource
 	failStopped       bool
 	carriers          admissionTable
@@ -579,10 +582,14 @@ func (p *Plane) Apply(ctx context.Context, cfg configstore.Config) error {
 		return err
 	}
 	defer p.unlockApplyGate()
-	return p.applyGated(ctx, cfg)
+	return p.applyGated(ctx, cfg, nil)
 }
 
-func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config) error {
+// applyGated reconciles cfg. candidateRealms is the realm input of an
+// ApplyRealms call; nil (Apply) keeps the realm input last applied. A
+// candidate of another realm generation requires a new compile even when
+// the configuration revision is unchanged (12 §12.2).
+func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, candidateRealms *realmInputs) error {
 	p.reconcileMu.Lock()
 	defer p.reconcileMu.Unlock()
 	if p.ctx == nil || p.ctx.Err() != nil {
@@ -611,14 +618,19 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config) error {
 		))
 	}
 	wasFailStopped := p.failStopped
-	candidateRequired := cfg.Revision != appliedRevision || wasFailStopped
-	if !candidateRequired && digest != appliedDigest {
+	configRequired := cfg.Revision != appliedRevision || wasFailStopped
+	if !configRequired && digest != appliedDigest {
 		return p.setFailed(cfg.Revision, publicerr.Errorf(
 			"dataplane.revision_content_mismatch",
 			"configured revision %d differs from the applied content",
 			cfg.Revision,
 		))
 	}
+	realms := p.realms
+	if candidateRealms != nil {
+		realms = candidateRealms
+	}
+	candidateRequired := configRequired || p.realms.generationDiffers(candidateRealms)
 	previousAuthorizationRevision := int64(-1)
 	if previousRoutes := p.routes.Load(); previousRoutes != nil {
 		previousAuthorizationRevision = previousRoutes.authorizationRevision
@@ -634,7 +646,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config) error {
 	}()
 	authorizationRevocation := false
 	if candidateRequired {
-		compiled, err = xrayconfig.CompileWithCertificates(cfg, p.certificates)
+		compiled, err = xrayconfig.CompileWith(cfg, realms.compileOptions(p.certificates))
 		if err != nil {
 			return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: compile: %w", err))
 		}
@@ -682,7 +694,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config) error {
 			}
 			return p.setFailed(cfg.Revision, fmt.Errorf("dataplane: apply Xray generation: %w", err))
 		}
-		return p.commitApplied(&compiled, cfg.Revision, digest)
+		return p.commitApplied(&compiled, realms, cfg.Revision, digest)
 	}
 
 	// Quiesce only listeners whose definition changes. Existing unchanged
@@ -765,7 +777,7 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config) error {
 		}
 		return p.setFailed(cfg.Revision, inboundErr)
 	}
-	return p.commitApplied(&compiled, cfg.Revision, digest)
+	return p.commitApplied(&compiled, realms, cfg.Revision, digest)
 }
 
 func (p *Plane) Dial(ctx context.Context, request xraybridge.UserRequest) (net.Conn, error) {
@@ -1485,7 +1497,10 @@ func (p *Plane) setApplied(
 // commitApplied runs after the candidate routes and listeners are published.
 // Caller cancellation can no longer roll that mutation back, so lifecycle
 // closure is the only condition that may reject the bookkeeping commit.
-func (p *Plane) commitApplied(compiled *xrayconfig.Compiled, revision int64, digest [32]byte) error {
+//
+// realms is the realm input compiled was built with; it becomes current
+// together with compiled.
+func (p *Plane) commitApplied(compiled *xrayconfig.Compiled, realms *realmInputs, revision int64, digest [32]byte) error {
 	if compiled == nil {
 		return errors.New("dataplane: no compiled configuration to commit")
 	}
@@ -1496,6 +1511,7 @@ func (p *Plane) commitApplied(compiled *xrayconfig.Compiled, revision int64, dig
 	}
 	previous := p.current
 	p.current = compiled
+	p.realms = realms
 	p.failStopped = false
 	p.setApplied(revision, digest, compiled.Listeners, compiled.RequiredListeners)
 	p.lifecycleMu.RUnlock()

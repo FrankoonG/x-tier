@@ -100,6 +100,9 @@ type CompileOptions struct {
 	// this node is in no realm: those inbounds carry user accounts only, or
 	// wait for a realm.
 	Realms *NodeRealms
+	// Routes is the realm state routes plan their paths over (13 §3). Nil
+	// means this node is in no realm tree: every route waits for a realm.
+	Routes *RouteRealms
 	// Now is the compile clock for user eligibility and the catch-up window;
 	// zero means time.Now().
 	Now time.Time
@@ -169,7 +172,7 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 		if intent, ok := cfg.RouteIntents[id]; !ok || !intent.Enabled {
 			continue
 		}
-		outbound, binding, err := compileRouteIntent(cfg, id, certificates)
+		outbound, binding, err := compileRouteIntentWith(cfg, id, options.Routes)
 		if err != nil {
 			return Compiled{}, err
 		}
@@ -219,7 +222,7 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 			if inbound.RouteIntentID != "" {
 				binding, exists := result.RouteIntents[inbound.RouteIntentID]
 				if !exists {
-					outbound, resolved, err := compileRouteIntent(cfg, inbound.RouteIntentID, certificates)
+					outbound, resolved, err := compileRouteIntentWith(cfg, inbound.RouteIntentID, options.Routes)
 					if err != nil {
 						return Compiled{}, err
 					}
@@ -254,7 +257,7 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 			if inbound.Purpose == "both" && inbound.RouteIntentID != "" {
 				binding, exists := result.RouteIntents[inbound.RouteIntentID]
 				if !exists {
-					outbound, resolved, err := compileRouteIntent(cfg, inbound.RouteIntentID, certificates)
+					outbound, resolved, err := compileRouteIntentWith(cfg, inbound.RouteIntentID, options.Routes)
 					if err != nil {
 						return Compiled{}, err
 					}
