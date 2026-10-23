@@ -22,8 +22,8 @@ export interface ConsoleEntry {
   view: string | null;
   /** Query the entry navigates with (`id=realm-…`). */
   query?: string;
-  /** For an entry that names one object: whether the current query is it. */
-  matches?: (query: string) => boolean;
+  /** For an entry that names one object: whether the screen and query on show are it. */
+  matches?: (query: string, screen: string) => boolean;
   /** Trailing indicator in the panel (a tier, an attention dot). */
   badge?: ReactNode;
   tone?: EntryTone;
@@ -54,12 +54,17 @@ export function useRailPages(): RailPage[] {
   // One entry per tree this node is in (16 §2.2); a realm opened from the
   // overview highlights the tree it belongs to.
   const held = local?.realms?.items ?? [];
+  // A tree's entry opens its map; the map and any realm page of that tree
+  // highlight it.
   const trees = treeEntries(held).map((entry): ConsoleEntry => {
     const ids = new Set(held.filter((realm) => realm.tree === entry.tree).map((realm) => realm.realm_id));
     return {
-      key: `tree:${entry.tree}`, label: entry.name, screen: 'realm', view: null, icon: <IconTopology />,
-      query: `id=${encodeURIComponent(entry.realm.realm_id)}`,
-      matches: (query) => ids.has(new URLSearchParams(query).get('id') ?? ''),
+      key: `tree:${entry.tree}`, label: entry.name, screen: 'map', view: null, icon: <IconTopology />,
+      query: `tree=${encodeURIComponent(entry.tree)}`,
+      matches: (query, screen) => {
+        const params = new URLSearchParams(query);
+        return screen === 'map' ? params.get('tree') === entry.tree : screen === 'realm' && ids.has(params.get('id') ?? '');
+      },
       badge: entry.attention
         ? <StatusDot status="degraded" size="sm" label={t(entry.attention === 'behind' ? 'realm.nav.behind' : 'realm.nav.membersBehind')} />
         : <TierBadge fields={entry.realm} compact size="xs" />,
@@ -69,7 +74,7 @@ export function useRailPages(): RailPage[] {
   return [
     { key: 'dashboard', title: t('console.domain.dashboard'), icon: <IconOverview />, screens: ['overview'] },
     {
-      key: 'realms', title: t('nav.realms'), icon: <IconTopology />, screens: ['realms', 'realm'],
+      key: 'realms', title: t('nav.realms'), icon: <IconTopology />, screens: ['realms', 'realm', 'map'],
       nav: [{ key: 'realms', entries: [e('realms', t('realm.nav.overview'), 'realms', <IconOverview />), ...trees] }],
     },
     {

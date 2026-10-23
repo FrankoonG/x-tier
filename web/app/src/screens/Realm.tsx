@@ -41,7 +41,8 @@ import {
   eventKindKey, isActiveMember, realmBanner, removedBy, shortNodeId, shortRealmId, sortEvents,
 } from './realms/realmView';
 import { EpochCell, LinkCell, OnlineCell, ReachCell } from './realms/memberCells';
-import { MemberDrawer } from './realms/MemberDrawer';
+import { NodeDrawer } from '../components/NodeDrawer';
+import { useTarget } from '../state/target';
 import { InviteDialog } from './realms/InviteDialog';
 import { RenameRealmDialog } from './realms/RenameRealmDialog';
 import { RealmChangeSummary } from './realms/RealmChangeSummary';
@@ -51,6 +52,7 @@ const TABS: readonly TabKey[] = ['members', 'events', 'credentials'];
 
 export function Realm() {
   const { revision, epoch, refresh, local } = useControl();
+  const { manage, target } = useTarget();
   const query = useScreenQuery();
   const navigate = useNavigate();
   const { t } = useT();
@@ -75,7 +77,9 @@ export function Realm() {
   const showCredentials = memberHere;
   const events = useDomainRead<EventList | null>(`realm-events:${id}`, () => showEvents ? getRealmEvents(id) : Promise.resolve(null), [...deps, showEvents]);
   const credentials = useDomainRead<CredentialList | null>(`realm-credentials:${id}`, () => showCredentials ? getRealmCredentials(id) : Promise.resolve(null), [...deps, showCredentials]);
-  const inbounds = useDomainRead<InboundsResponse | null>('realm-inbounds', () => showCredentials ? getInbounds() : Promise.resolve(null), [revision, epoch, showCredentials]);
+  // Inbound names come from the inbounds route, which goes to a managed
+  // node; the realm pages are this node's, so they are named only here.
+  const inbounds = useDomainRead<InboundsResponse | null>('realm-inbounds', () => showCredentials && !target ? getInbounds() : Promise.resolve(null), [revision, epoch, showCredentials, target?.node_id]);
   const mutation = useMutationDialog();
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
   const [drawer, setDrawer] = useState<string | null>(null);
@@ -378,8 +382,13 @@ export function Realm() {
         </Tabs>
       )}
 
-      {realm && <MemberDrawer member={(memberRows ?? []).find((member) => member.node_id === drawer) ?? null} realm={realm}
-        nameOf={nameOf} onClose={() => setDrawer(null)} />}
+      {realm && <NodeDrawer node={(memberRows ?? []).find((member) => member.node_id === drawer) ?? null} realm={realm} modal
+        nameOf={nameOf} firstHopName={realm.first_hop_realm ? realmName(realm.first_hop_realm) : undefined}
+        onManage={(node) => {
+          navigate('overview');
+          manage({ node_id: node.node_id, name: node.display_name || shortNodeId(node.node_id), realm_name: realm.name });
+        }}
+        onClose={() => setDrawer(null)} />}
       {realm && <InviteDialog open={inviting} realmId={realm.realm_id} realmName={realm.name} onClose={() => setInviting(false)} />}
       {realm && <RenameRealmDialog open={renaming} realm={realm} onClose={() => setRenaming(false)} onRenamed={() => setReloads((n) => n + 1)} />}
       <MutationDialog spec={mutation.spec} onClose={() => mutation.close()} onApplied={(result) => {

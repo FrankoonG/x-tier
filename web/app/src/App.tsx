@@ -54,6 +54,7 @@ import { VPN } from './screens/VPN';
 import { Connectivity } from './screens/Connectivity';
 import { Realms } from './screens/Realms';
 import { Realm } from './screens/Realm';
+import { RealmMapScreen } from './screens/Map';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { Shell } from './shell/Shell';
 import { NavigateContext, ScreenQueryContext, ScreenViewContext } from './shell/view';
@@ -66,6 +67,7 @@ const SCREENS = {
   overview: { title: 'Overview', icon: <IconOverview />, render: () => <Overview /> },
   realms: { title: 'Realms', icon: <IconTopology />, render: () => <Realms /> },
   realm: { title: 'Realm', icon: <IconTopology />, render: () => <Realm /> },
+  map: { title: 'Map', icon: <IconTopology />, render: () => <RealmMapScreen /> },
   users: { title: 'Users', icon: <IconUsers />, render: () => <Users /> },
   routes: { title: 'Routes', icon: <IconRelay />, render: () => <Routes /> },
   identity: { title: 'Identity', icon: <IconIdentity />, render: () => <Identity /> },
@@ -87,7 +89,7 @@ type ScreenKey = keyof typeof SCREENS;
 
 /* Translation keys for screen titles. A screen missing here shows its English title. */
 const SCREEN_TITLE_KEYS: Partial<Record<string, MessageKey>> = {
-  overview: 'nav.overview', realms: 'nav.realms', realm: 'nav.realm', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity',
+  overview: 'nav.overview', realms: 'nav.realms', realm: 'nav.realm', map: 'nav.map', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity',
   certificates: 'nav.certificates', inbounds: 'nav.inbounds', settings: 'nav.settings',
   runtime: 'nav.daemon', diagnostics: 'nav.diagnostics', rules: 'nav.rules', dns: 'nav.dns', flows: 'nav.flows', vpn: 'nav.vpn',
   connectivity: 'nav.connectivity', retired: 'retired.title',

@@ -96,7 +96,7 @@ export function Shell({ screen, view, query, screenTitle, onNavigate, onSignOut,
   })).filter((section) => section.items.length);
   const navEntries = (page.nav ?? []).flatMap((section) => section.entries);
   // An entry that names one object (a realm's tree) matches on the query.
-  const activeEntry = navEntries.find((entry) => entry.screen === screen && entry.view === view && (!entry.matches || entry.matches(query)))
+  const activeEntry = navEntries.find((entry) => entry.matches ? entry.matches(query, screen) : entry.screen === screen && entry.view === view)
     ?? navEntries.find((entry) => entry.screen === screen && entry.view === null && !entry.matches);
 
   // A narrow bar holds the managed-node switch and only the last crumb.
