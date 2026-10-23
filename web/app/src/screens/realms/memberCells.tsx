@@ -1,12 +1,53 @@
 /* How one member's state reads, shared by the members table and the member
  * drawer: online, epoch, reachability and the current link. Unobserved is
  * never shown as offline or idle (A-004). */
-import { Badge, Latency, Row, StatusDot, Tooltip } from '@stratum/ui';
+import { Badge, HealthBar, Latency, Row, StatusDot, Tooltip } from '@stratum/ui';
 import type { BadgeVariant } from '@stratum/ui';
-import type { LinkView, MemberView } from '../../api/realms';
+import type { LinkView, MemberView, RealmSummary } from '../../api/realms';
 import type { MessageKey } from '../../i18n';
 import { useT } from '../../i18n';
 import { Absent } from '../../components/Absent';
+import { epochState } from './realmView';
+
+/** A realm's members online out of all, with a small bar; "—" when not observed or removed. */
+export function RealmMembersCell({ realm }: { realm: RealmSummary }) {
+  const { t } = useT();
+  if (realm.status === 'kicked' || realm.status === 'left') return <Absent />;
+  const online = realm.members_online;
+  return (
+    <Row gap="var(--stratum-space-5)" wrap={false}>
+      <span style={{ fontVariantNumeric: 'tabular-nums', minInlineSize: '3.2em' }}>
+        {online === null ? <Absent /> : online}<span style={{ color: 'var(--stratum-text-muted)' }}> / {realm.members}</span>
+      </span>
+      {online !== null && realm.members > 0 && (
+        <div style={{ inlineSize: 72 }}>
+          <HealthBar size="sm" showLegend={false} total={realm.members} label={t('realm.membersOnline', { online, total: realm.members })}
+            segments={[{ id: 'online', label: t('realm.online'), count: online, status: 'ok' },
+              { id: 'offline', label: t('realm.offline'), count: realm.members - online, status: 'inactive' }]} />
+        </div>
+      )}
+    </Row>
+  );
+}
+
+/** A realm's epoch and whether its members agree on it; the step for a realm this node was removed from. */
+export function RealmEpochCell({ realm }: { realm: RealmSummary }) {
+  const { t } = useT();
+  if (realm.status === 'kicked' || realm.status === 'left') {
+    const rotation = realm.last_rotation;
+    return rotation ? <span style={{ fontVariantNumeric: 'tabular-nums' }}>{rotation.from_epoch} → {rotation.to_epoch}</span> : <Absent />;
+  }
+  const state = epochState(realm);
+  if (!state) return <Absent />;
+  return (
+    <Row gap="var(--stratum-space-3)" wrap={false}>
+      <span style={{ fontVariantNumeric: 'tabular-nums' }}>{realm.epoch}</span>
+      {realm.members_behind > 0
+        ? <Badge size="xs" variant="warning">{t(state.key, state.vars)}</Badge>
+        : <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>{t(state.key, state.vars)}</span>}
+    </Row>
+  );
+}
 
 export function OnlineCell({ member }: { member: MemberView }) {
   const { t } = useT();

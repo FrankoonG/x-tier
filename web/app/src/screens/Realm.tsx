@@ -1,5 +1,5 @@
 /* ===========================================================================
- * A REALM (#/realm?id=…&tab=members|events|credentials)
+ * A REALM (#/realm?id=…&tab=members|children|events|credentials)
  *
  * Layout (16 §3.2), top to bottom: the header with the tier, the selection's
  * actions, Invite and the ⋯ menu; one row of figures; at most one banner,
@@ -7,13 +7,16 @@
  *
  *   Invite                 header, primary
  *   Kick                   members tab selection
+ *   Mark / unmark last     children tab selection: tree operations are a
+ *   layer, Release         member's of the parent, so only its page has them
  *   Rename, Reset key,     ⋯ menu
+ *   Detach from parent,
  *   Leave / Remove record
  *
  * With a tier other than member or full control the page is read-only: no
- * selection, no Invite, no menu, and only the members tab (16 §3.2). Events
- * exist only where this node holds the key; credentials only for a realm
- * this node is a member of.
+ * selection, no Invite, no menu, and only the members and children tabs
+ * (16 §3.2). Events exist only where this node holds the key; credentials
+ * only for a realm this node is a member of.
  * ======================================================================== */
 import { useMemo, useRef, useState } from 'react';
 import {
@@ -24,6 +27,7 @@ import type { DataTableColumn } from '@stratum/ui';
 import {
   getRealm, getRealmCredentials, getRealmEvents, getRealmMembers, getRealmTrees, getRealms, realmMutations, type TreeList,
   type AccountView, type CredentialList, type EventList, type MemberList, type MemberView, type RealmDetail, type RealmEvent, type RealmList,
+  type RealmSummary,
 } from '../api/realms';
 import { getInbounds } from '../api/control';
 import type { InboundsResponse } from '../api/types';
@@ -40,7 +44,7 @@ import { useT, type MessageKey } from '../i18n';
 import {
   eventKindKey, isActiveMember, realmBanner, removedBy, shortNodeId, shortRealmId, sortEvents,
 } from './realms/realmView';
-import { EpochCell, LinkCell, OnlineCell, ReachCell } from './realms/memberCells';
+import { EpochCell, LinkCell, OnlineCell, ReachCell, RealmEpochCell, RealmMembersCell } from './realms/memberCells';
 import { NodeDrawer } from '../components/NodeDrawer';
 import { RealmMap } from '../components/RealmMap';
 import { useTarget } from '../state/target';
@@ -48,13 +52,13 @@ import { InviteDialog } from './realms/InviteDialog';
 import { RenameRealmDialog } from './realms/RenameRealmDialog';
 import { RealmChangeSummary } from './realms/RealmChangeSummary';
 
-type TabKey = 'members' | 'events' | 'credentials';
+type TabKey = 'members' | 'children' | 'events' | 'credentials';
 
 /** A key fingerprint in groups of four, to be read aloud (11 §3.4). */
 function groupFingerprint(value: string): string {
   return value.match(/.{1,4}/g)?.join(' ') ?? value;
 }
-const TABS: readonly TabKey[] = ['members', 'events', 'credentials'];
+const TABS: readonly TabKey[] = ['members', 'children', 'events', 'credentials'];
 
 export function Realm() {
   const { revision, epoch, refresh, local } = useControl();
@@ -91,6 +95,9 @@ export function Realm() {
   // waits (11 §10.6); the daemon would refuse them anyway.
   const operate = realm ? canOperate(realm) && realm.status === 'current' && !realm.leaving : false;
   const kicked = realm?.status === 'kicked' || realm?.status === 'left';
+  // Tree operations act as a member of the parent (10 §6, D6); an ancestor
+  // that holds the key acts from its own realm's page instead.
+  const treeOps = operate && realm?.role === 'member';
   const showEvents = held;
   const showCredentials = memberHere;
   const events = useDomainRead<EventList | null>(`realm-events:${id}`, () => showEvents ? getRealmEvents(id) : Promise.resolve(null), [...deps, showEvents]);
@@ -100,6 +107,7 @@ export function Realm() {
   const inbounds = useDomainRead<InboundsResponse | null>('realm-inbounds', () => showCredentials && !target ? getInbounds() : Promise.resolve(null), [revision, epoch, showCredentials, target?.node_id]);
   const mutation = useMutationDialog();
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const [checkedChildren, setCheckedChildren] = useState<Set<string>>(() => new Set());
   const [drawer, setDrawer] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -108,6 +116,7 @@ export function Realm() {
   const [eventFacets, setEventFacets] = useState<Set<string>>(new Set());
   const memberPrefs = useTablePrefs('realm-members');
   const eventPrefs = useTablePrefs('realm-events');
+  const childPrefs = useTablePrefs('realm-children');
 
   const memberRows = members.data?.realm_id === id ? members.data.members : null;
   // Names seen on this page stay known after a member is kicked, so the
@@ -123,7 +132,8 @@ export function Realm() {
   const nodeLabel = (node: string) => nameOf(node) || (node === selfId ? t('realm.member.thisNode') : shortNodeId(node));
   // A realm this node was removed from keeps only its history: the roster it
   // last saw is stale and nothing on it can be acted on (16 §3.11).
-  const visibleTabs = TABS.filter((key) => (key === 'members' && !kicked) || (key === 'events' && showEvents) || (key === 'credentials' && showCredentials));
+  const visibleTabs = TABS.filter((key) => ((key === 'members' || key === 'children') && !kicked)
+    || (key === 'events' && showEvents) || (key === 'credentials' && showCredentials));
   const activeTab = visibleTabs.includes(tab) ? tab : visibleTabs[0] ?? 'members';
   const changeTab = (next: string) => {
     setTab(next as TabKey);
@@ -156,12 +166,56 @@ export function Realm() {
     summarise: (payload) => <RealmChangeSummary payload={payload} nameOf={nameOf} />,
   });
 
+  /* -- tree operations: the children tab's selection, ⋯ detach ---------- */
+  const childRows = read.data?.realm_id === id ? read.data.children : null;
+  const checkedChildRows = (childRows ?? []).filter((child) => checkedChildren.has(child.realm_id));
+  const childName = (child: RealmSummary) => child.name || shortRealmId(child.realm_id);
+  const treeSummary = (payload: unknown) => <RealmChangeSummary payload={payload} nameOf={nameOf} realmNameOf={realmName} />;
+  const reviewLastLayer = (mark: boolean) => {
+    if (!realm || !treeOps) return;
+    // Only the rows whose mark changes are sent; the daemon would report the rest as unchanged.
+    const targets = checkedChildRows.filter((child) => child.last_layer !== mark);
+    if (!targets.length) return;
+    const one = targets.length === 1 ? childName(targets[0]!) : '';
+    mutation.open({ revisionScope: 'realm',
+      operation: realmMutations.lastLayer(realm.realm_id, targets.map((child) => child.realm_id), mark),
+      destructive: mark,
+      title: mark ? (one ? t('realm.markNamed', { name: one }) : t('realm.markCount', { count: targets.length }))
+        : (one ? t('realm.unmarkNamed', { name: one }) : t('realm.unmarkCount', { count: targets.length })),
+      description: t(mark ? 'realm.markHelp' : 'realm.unmarkHelp', { parent: realm.name }),
+      confirmLabel: t(mark ? 'realm.mark' : 'realm.unmark'),
+      summarise: treeSummary,
+    });
+  };
+  const reviewRelease = () => {
+    const child = checkedChildRows.length === 1 ? checkedChildRows[0]! : null;
+    if (!realm || !treeOps || !child) return;
+    mutation.open({ revisionScope: 'realm',
+      operation: realmMutations.release(realm.realm_id, child.realm_id), destructive: true,
+      title: t('realm.releaseNamed', { name: childName(child) }),
+      description: t('realm.releaseHelp', { parent: realm.name, child: childName(child) }),
+      confirmLabel: t('realm.release'),
+      summarise: treeSummary,
+    });
+  };
+  const reviewDetach = () => realm?.parent && mutation.open({ revisionScope: 'realm',
+    operation: realmMutations.detach(realm.realm_id), destructive: true,
+    title: t('realm.detachNamed', { name: realm.name, parent: realmName(realm.parent) }),
+    description: t('realm.detachHelp', { parent: realmName(realm.parent) }),
+    confirmLabel: t('realm.detach'),
+    summarise: treeSummary,
+  });
+
   // The ⋯ menu: every item exists only here.
   const othersOnline = realm?.members_online === null ? null : Math.max(0, (realm?.members_online ?? 0) - 1);
   const menuItems = !realm ? [] : [
     ...(operate ? [
       <MenuItem key="rename" onSelect={() => setRenaming(true)}>{t('realm.rename')}</MenuItem>,
       <MenuItem key="rotate" onSelect={reviewRotate}>{t('realm.rotate')}</MenuItem>,
+    ] : []),
+    // Detaching is this realm's own act (10 §3.4), done by one of its members.
+    ...(treeOps && realm.parent ? [
+      <MenuItem key="detach" danger onSelect={reviewDetach}>{t('realm.detach')}</MenuItem>,
     ] : []),
     ...(held && realm.role === 'member' && (memberHere || kicked) ? [
       ...(operate ? [<MenuSeparator key="sep" />] : []),
@@ -234,6 +288,24 @@ export function Realm() {
       { value: 'unobserved', label: t('realm.notObserved'), count: memberRows ? memberCount('unobserved') : null },
     ]} />
   </>;
+
+  /* -- children --------------------------------------------------------- */
+  const childColumns: DataTableColumn<RealmSummary>[] = [
+    { key: 'realm', header: t('realm.col.childRealm'), hideable: false, value: (child) => child.name || child.realm_id, cell: (child) => (
+      <div style={{ display: 'grid', gap: 2, minInlineSize: 0 }}>
+        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{childName(child)}</strong>
+        <Code variant="plain" style={{ color: 'var(--stratum-text-muted)' }}>{shortRealmId(child.realm_id)}</Code>
+      </div>
+    ) },
+    { key: 'members', header: t('realm.col.members'), width: 190, value: (child) => child.members_online ?? -1, cell: (child) => <RealmMembersCell realm={child} /> },
+    { key: 'lastLayer', header: t('realm.col.lastLayer'), width: 120, value: (child) => child.last_layer ? 1 : 0,
+      cell: (child) => child.last_layer ? <Tag size="sm" variant="warning">{t('realm.lastLayer')}</Tag> : <Absent /> },
+    { key: 'tier', header: t('realm.col.tier'), width: 170, cell: (child) => child.tier
+      ? <TierBadge fields={child} compact firstHopName={child.first_hop_realm ? realmName(child.first_hop_realm) : undefined} /> : <Absent /> },
+    { key: 'epoch', header: t('realm.col.epochState'), width: 170, cell: (child) => <RealmEpochCell realm={child} /> },
+  ];
+  const marked = checkedChildRows.filter((child) => child.last_layer).length;
+  const unmarked = checkedChildRows.length - marked;
 
   /* -- events ----------------------------------------------------------- */
   const eventRows = events.data?.realm_id === id ? sortEvents(events.data.events) : null;
@@ -314,6 +386,16 @@ export function Realm() {
             <Button size="sm" variant="danger-subtle" onClick={reviewKick}>{t('realm.kick')}</Button>
           </SelectionActions>
         )}
+        {treeOps && activeTab === 'children' && (
+          <SelectionActions count={checkedChildren.size} onClear={() => setCheckedChildren(new Set())}>
+            <Button size="sm" variant="default" disabled={unmarked === 0} onClick={() => reviewLastLayer(true)}>{t('realm.mark')}</Button>
+            <Button size="sm" variant="default" disabled={marked === 0} onClick={() => reviewLastLayer(false)}>{t('realm.unmark')}</Button>
+            {/* The daemon releases one child per request. */}
+            {checkedChildRows.length === 1
+              ? <Button size="sm" variant="danger-subtle" onClick={reviewRelease}>{t('realm.release')}</Button>
+              : <Tooltip trigger={<Button size="sm" variant="danger-subtle" disabled>{t('realm.release')}</Button>}>{t('realm.releaseOne')}</Tooltip>}
+          </SelectionActions>
+        )}
         {operate && realm.role === 'member' && <Button size="sm" variant="primary" onClick={() => setInviting(true)}>{t('realm.invite')}</Button>}
         {menuItems.length > 0 && (
           <Menu label={t('realm.more')} placement="bottom-end"
@@ -355,6 +437,7 @@ export function Realm() {
         <Tabs value={activeTab} onValueChange={changeTab}>
           <TabList aria-label={t('realm.tabs')}>
             {!kicked && <Tab value="members" badge={memberRows ? <Badge size="xs">{memberRows.length}</Badge> : undefined}>{t('realm.tab.members')}</Tab>}
+            {!kicked && <Tab value="children" badge={childRows?.length ? <Badge size="xs">{childRows.length}</Badge> : undefined}>{t('realm.tab.children')}</Tab>}
             {showEvents && <Tab value="events">{t('realm.tab.events')}</Tab>}
             {showCredentials && <Tab value="credentials">{t('realm.tab.credentials')}</Tab>}
           </TabList>
@@ -373,6 +456,19 @@ export function Realm() {
               emptyState={<EmptyState headingLevel={2} size="sm"
                 title={memberRows === null ? t('realm.notRead') : memberRows.length ? t('realm.members.noMatch') : t('realm.members.none')}
                 description={memberRows !== null && memberRows.length === 0 && operate ? t('realm.members.onlySelf') : undefined} />} />
+          </TabPanel>}
+          {!kicked && <TabPanel value="children">
+            <DataTable data={childRows ?? []} columns={childColumns} rowKey={(child) => child.realm_id} {...childPrefs} stackBelow={720}
+              {...(treeOps ? {
+                selected: checkedChildren, onSelectedChange: setCheckedChildren,
+                rowSelectable: (child: RealmSummary) => child.held,
+                labelRowNotSelectable: () => t('realm.children.notHeld'),
+                labelSelectRow: (child: RealmSummary) => t('realm.children.select', { name: childName(child) }),
+              } : {})}
+              onRowClick={(child) => navigate('realm', null, `id=${encodeURIComponent(child.realm_id)}`)}
+              loading={read.pristine && read.loading} aria-label={t('realm.children.caption')}
+              emptyState={<EmptyState headingLevel={2} size="sm" title={childRows === null ? t('realm.notRead') : t('realm.children.none')}
+                description={childRows === null ? undefined : t(treeOps ? 'realm.children.adoptHelp' : 'realm.children.noneHelp')} />} />
           </TabPanel>}
           {showEvents && (
             <TabPanel value="events">
@@ -425,6 +521,7 @@ export function Realm() {
       {realm && <RenameRealmDialog open={renaming} realm={realm} onClose={() => setRenaming(false)} onRenamed={() => setReloads((n) => n + 1)} />}
       <MutationDialog spec={mutation.spec} onClose={() => mutation.close()} onApplied={(result) => {
         setChecked(new Set());
+        setCheckedChildren(new Set());
         const gone = (result as { result?: { action?: string; realm?: unknown } } | null)?.result;
         if (gone?.action === 'realm-leave' && !gone.realm) {
           mutation.close();

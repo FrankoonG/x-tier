@@ -35,13 +35,18 @@ export const REALM_ROUTES = {
   leave: '/v1/domain/realms/leave',
   kick: '/v1/domain/realms/kick',
   rotate: '/v1/domain/realms/rotate',
+  adopt: '/v1/domain/realms/adopt',
+  release: '/v1/domain/realms/release',
+  detach: '/v1/domain/realms/detach',
+  lastLayer: '/v1/domain/realms/last-layer',
 } as const;
 
 export const REAUTH_ROUTE = '/v1/web/session/reauth';
 
 // Realm operations change realm state, not the configuration: their answers
 // carry the unchanged configuration revision on both sides.
-for (const path of [REALM_ROUTES.create, REALM_ROUTES.rename, REALM_ROUTES.join, REALM_ROUTES.leave, REALM_ROUTES.kick, REALM_ROUTES.rotate]) {
+for (const path of [REALM_ROUTES.create, REALM_ROUTES.rename, REALM_ROUTES.join, REALM_ROUTES.leave, REALM_ROUTES.kick, REALM_ROUTES.rotate,
+  REALM_ROUTES.adopt, REALM_ROUTES.release, REALM_ROUTES.detach, REALM_ROUTES.lastLayer]) {
   registerRuntimeActionPath(path);
 }
 
@@ -223,6 +228,8 @@ export interface TreeNodeView extends TierFields {
 
 export interface TreeView {
   tree: string;
+  /** The top-level realm of the view, which names the tree (16 §2.2). */
+  top?: string;
   self_realm: string;
   realms: RealmSummary[];
   nodes: TreeNodeView[];
@@ -244,6 +251,27 @@ export interface LocalRealmSummary {
   items: RealmSummary[];
 }
 
+/** One condition of an adoption (configops.RealmCheck, 16 §3.8). */
+export type AdoptCheckName = 'not_held' | 'token_current' | 'top_level' | 'no_cycle' | 'one_realm_per_node' | 'tree_limit';
+export interface RealmCheck {
+  check: AdoptCheckName | string;
+  /** `unchecked`: the daemon stopped at an earlier failure and did not run it. */
+  state: 'pass' | 'blocked' | 'unchecked' | string;
+  error_code?: string;
+  /** For one_realm_per_node: the nodes that would be in two realms of the tree. */
+  nodes?: string[];
+}
+
+/** The preview of an adoption: the realm the token names, under `parent`. */
+export interface AdoptPreview {
+  parent: string;
+  realm_id: string;
+  name: string;
+  epoch: number;
+  members: number;
+  descendants: number;
+}
+
 /** Preview (dry run) or result of a realm operation (configops.RealmChange). */
 export interface RealmChange {
   action: string;
@@ -256,6 +284,21 @@ export interface RealmChange {
   from_epoch?: number;
   to_epoch?: number;
   rotates?: string[];
+  /** The parent of an adoption or a detach. */
+  parent?: string;
+  /** The children a release or a last-layer change acts on; `realm_id` is then their parent. */
+  children?: string[];
+  /** Children of a last-layer change already marked as asked. */
+  unchanged?: string[];
+  last_layer?: boolean;
+  /** The ancestors that stop holding the realm's next key: the parent and above. */
+  cut?: string[];
+  /** Realms whose keys, records and grants this node deletes. */
+  deletes?: string[];
+  adopt?: AdoptPreview;
+  checks?: RealmCheck[];
+  /** A check failed: the preview answers instead of an error, and the apply would fail. */
+  blocked?: boolean;
   leave?: 'remove_local_record' | 'dissolve' | 'local_only' | 'request_rotation' | string;
   delivered?: number;
   pending?: number;
@@ -346,7 +389,8 @@ export async function getRealmTrees(tree?: string): Promise<TreeList> {
     trees: list<TreeView>(read.trees).map((view) => ({
       ...view,
       realms: list(view.realms).map(summary),
-      nodes: list<TreeNodeView>(view.nodes).map((node) => ({ ...node, addresses: list<AddressView>(node.addresses), link: link(node.link) })),
+      nodes: list<TreeNodeView>(view.nodes).map((node) => ({ ...node, addresses: list<AddressView>(node.addresses), link: link(node.link),
+        transit: { serve: node.transit?.serve === true, port_mapping: node.transit?.port_mapping === true } })),
       dropped: list<string>(view.dropped),
     })),
   };
@@ -384,6 +428,20 @@ export const realmMutations = {
   /** The token is a secret value: every failure is redacted against it. */
   join(token: string): DomainMutation {
     return domainMutation(REALM_ROUTES.join, 'POST', { token }, [token]);
+  },
+  /** Adopts the token's top realm under `parent`; the token is redacted like join's. */
+  adopt(parent: string, token: string): DomainMutation {
+    return domainMutation(REALM_ROUTES.adopt, 'POST', { parent, token }, [token]);
+  },
+  release(parent: string, child: string): DomainMutation {
+    return domainMutation(REALM_ROUTES.release, 'POST', { parent, child });
+  },
+  detach(realm: string): DomainMutation {
+    return domainMutation(REALM_ROUTES.detach, 'POST', { realm });
+  },
+  /** Marks (true) or unmarks children of `parent`; the mark is always sent, never implied. */
+  lastLayer(parent: string, children: readonly string[], lastLayer: boolean): DomainMutation {
+    return domainMutation(REALM_ROUTES.lastLayer, 'POST', { parent, children: [...children], last_layer: lastLayer });
   },
 };
 

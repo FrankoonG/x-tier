@@ -197,6 +197,35 @@ const CATALOGUE: Record<string, Rule> = {
   // the same request succeeds once the interval has passed.
   'realm.sync_busy': { severity: 'warning', blocked: false },
   'realm.failed': { severity: 'danger', blocked: true },
+  // Tree operations (configops/realm_tree.go).
+  'realm.not_top_level': { severity: 'warning', blocked: true },
+  'realm.tree_cycle': { severity: 'warning', blocked: true },
+  'realm.not_child': { severity: 'warning', blocked: true, needsRefresh: true },
+  'realm.no_parent': { severity: 'info', blocked: true, needsRefresh: true },
+  'realm.tree_invalid': { severity: 'danger', blocked: true },
+
+  /* -- route derivation, from internal/route/errors.go ---------------------
+   * These arrive in a route's derived status (routes/explain), naming the
+   * path and the hop at fault; a change of tier or directory can clear them. */
+  'route.path_invalid': { severity: 'warning', blocked: true },
+  'route.path_too_long': { severity: 'warning', blocked: true },
+  'route.path_cycle': { severity: 'warning', blocked: true },
+  'route.hop_unknown': { severity: 'warning', blocked: true },
+  'route.path_crosses_trees': { severity: 'warning', blocked: true },
+  'route.hop_tier_denied': { severity: 'warning', blocked: true },
+  'route.hop_relay_disabled': { severity: 'warning', blocked: true },
+  'route.terminal_tier_denied': { severity: 'warning', blocked: true },
+  'route.handoff_invalid': { severity: 'warning', blocked: true },
+  'route.paths_terminal_mismatch': { severity: 'warning', blocked: true },
+  'route.strategy_invalid': { severity: 'warning', blocked: true },
+  'route.too_many_paths': { severity: 'warning', blocked: true },
+  'route.hop_no_usable_inbound': { severity: 'warning', blocked: true },
+  'route.no_path': { severity: 'warning', blocked: true },
+  'route.terminal_not_rendr': { severity: 'warning', blocked: true },
+
+  /* -- transit view, from internal/controlserver/domain_transit.go -------- */
+  'transit.runtime_required': { severity: 'info', blocked: true },
+  'transit.runtime_unavailable': { severity: 'warning', blocked: false },
 
   /* -- remote full control, from internal/controlserver/remote.go and the
    * bridge (internal/webbridge). Reaching the node again can clear only an

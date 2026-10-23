@@ -54,6 +54,16 @@ export function isActiveMember(realm: RealmSummary): boolean {
   return realm.held && realm.role === 'member' && (realm.status === 'current' || realm.status === 'behind');
 }
 
+/**
+ * The realms this node may adopt a top realm into (10 §3.2): ones it is a
+ * current member of and is not leaving. The daemon checks again; this only
+ * decides what the import dialog offers.
+ */
+export function adoptParents(realms: readonly RealmSummary[]): RealmSummary[] {
+  return realms.filter((realm) => realm.held && realm.role === 'member' && realm.status === 'current' && !realm.leaving)
+    .sort((a, b) => (a.name || a.realm_id).localeCompare(b.name || b.realm_id));
+}
+
 /** Removed from the realm: kicked, or left through another member's rotation. */
 export function isRemoved(realm: RealmSummary): boolean {
   return realm.held && (realm.status === 'kicked' || realm.status === 'left');

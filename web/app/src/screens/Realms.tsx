@@ -9,7 +9,7 @@
  * ======================================================================== */
 import { useMemo, useState } from 'react';
 import {
-  Badge, Button, Code, EmptyState, HealthBar, IconPlus, PageHeader, Row, Screen, Tag, Timestamp, TreeTable,
+  Badge, Button, Code, EmptyState, IconPlus, PageHeader, Row, Screen, Tag, Timestamp, TreeTable,
 } from '@stratum/ui';
 import type { TableColumn } from '@stratum/ui';
 import { getRealms, getRealmTrees, type RealmList, type TreeList } from '../api/realms';
@@ -21,7 +21,8 @@ import { Absent } from '../components/Absent';
 import { TierBadge } from '../components/TierBadge';
 import { useNavigate } from '../shell/view';
 import { useT } from '../i18n';
-import { counted, epochState, eventKindKey, realmTrees, shortRealmId, type RealmTreeRow } from './realms/realmView';
+import { counted, eventKindKey, realmTrees, shortRealmId, type RealmTreeRow } from './realms/realmView';
+import { RealmEpochCell, RealmMembersCell } from './realms/memberCells';
 import { CreateRealmDialog } from './realms/CreateRealmDialog';
 import { ImportTokenDialog } from './realms/ImportTokenDialog';
 
@@ -39,7 +40,7 @@ export function Realms() {
   const [expanded, setExpanded] = useState<Set<string> | null>(null);
   const allIds = useMemo(() => new Set((realms ?? []).map((realm) => realm.realm_id)), [realms]);
   const names = useMemo(() => new Map((realms ?? []).map((realm) => [realm.realm_id, realm.name])), [realms]);
-  const open = (id: string) => navigate('realm', null, `id=${encodeURIComponent(id)}`);
+  const open = (id: string, tab?: string) => navigate('realm', null, `id=${encodeURIComponent(id)}${tab ? `&tab=${tab}` : ''}`);
 
   const columns: TableColumn<RealmTreeRow>[] = [
     { key: 'realm', header: t('realm.col.realm'), cell: ({ realm }) => (
@@ -55,40 +56,8 @@ export function Realms() {
         : realm.tier
           ? <TierBadge fields={realm} firstHopName={realm.first_hop_realm ? names.get(realm.first_hop_realm) : undefined} compact />
           : <Absent /> },
-    { key: 'members', header: t('realm.col.members'), width: 200, cell: ({ realm }) => {
-      if (realm.status === 'kicked' || realm.status === 'left') return <Absent />;
-      const online = realm.members_online;
-      return (
-        <Row gap="var(--stratum-space-5)" wrap={false}>
-          <span style={{ fontVariantNumeric: 'tabular-nums', minInlineSize: '3.2em' }}>
-            {online === null ? <Absent /> : online}<span style={{ color: 'var(--stratum-text-muted)' }}> / {realm.members}</span>
-          </span>
-          {online !== null && realm.members > 0 && (
-            <div style={{ inlineSize: 72 }}>
-              <HealthBar size="sm" showLegend={false} total={realm.members} label={t('realm.membersOnline', { online, total: realm.members })}
-                segments={[{ id: 'online', label: t('realm.online'), count: online, status: 'ok' },
-                  { id: 'offline', label: t('realm.offline'), count: realm.members - online, status: 'inactive' }]} />
-            </div>
-          )}
-        </Row>
-      );
-    } },
-    { key: 'epoch', header: t('realm.col.epoch'), width: 190, cell: ({ realm }) => {
-      if (realm.status === 'kicked' || realm.status === 'left') {
-        const rotation = realm.last_rotation;
-        return rotation ? <span style={{ fontVariantNumeric: 'tabular-nums' }}>{rotation.from_epoch} → {rotation.to_epoch}</span> : <Absent />;
-      }
-      const state = epochState(realm);
-      if (!state) return <Absent />;
-      return (
-        <Row gap="var(--stratum-space-3)" wrap={false}>
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{realm.epoch}</span>
-          {realm.members_behind > 0
-            ? <Badge size="xs" variant="warning">{t(state.key, state.vars)}</Badge>
-            : <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>{t(state.key, state.vars)}</span>}
-        </Row>
-      );
-    } },
+    { key: 'members', header: t('realm.col.members'), width: 200, cell: ({ realm }) => <RealmMembersCell realm={realm} /> },
+    { key: 'epoch', header: t('realm.col.epoch'), width: 190, cell: ({ realm }) => <RealmEpochCell realm={realm} /> },
     { key: 'lastLayer', header: t('realm.col.lastLayer'), width: 110, cell: ({ realm }) => realm.last_layer
       ? <Tag size="sm" variant="warning">{t('realm.lastLayer')}</Tag> : <Absent /> },
     { key: 'event', header: t('realm.col.latestEvent'), width: 220, cell: ({ realm }) => {
@@ -130,7 +99,7 @@ export function Realms() {
           title={realms === null ? t('realm.notRead') : t('realm.overview.emptyTitle')}
           description={realms === null ? t('realm.overview.notReadHelp') : t('realm.overview.empty')} />} />
       <CreateRealmDialog open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); open(id); }} />
-      <ImportTokenDialog open={importing} onClose={() => setImporting(false)} onJoined={(id) => { setImporting(false); if (id) open(id); }} />
+      <ImportTokenDialog open={importing} onClose={() => setImporting(false)} onJoined={(id, tab) => { setImporting(false); if (id) open(id, tab); }} />
     </Screen>
   );
 }
