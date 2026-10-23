@@ -197,10 +197,21 @@
       "Segoe UI Variable Text", "Segoe UI", Inter, Roboto,
       "Helvetica Neue", Arial, "Noto Sans", sans-serif,
       "Apple Color Emoji", "Segoe UI Emoji";
+    /* No monospace face carries CJK. Without a CJK face named before the
+     * generic family, a Chinese word in a mono value (a status, a relative
+     * time) falls through to `monospace`, which Chinese Windows maps to
+     * NSimSun: a thin serif bitmap face that reads as letter-spaced. The CJK
+     * sans faces come first by script: Chinese, then Korean; a Korean
+     * document puts Korean first (below), since a Chinese face would draw its
+     * Hanja and some Hangul fonts carry Hanja in a Korean hand. */
+    --stratum-font-cjk:
+      "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB",
+      "Noto Sans CJK SC", "Source Han Sans SC", "Malgun Gothic", "Apple SD Gothic Neo",
+      "Noto Sans CJK KR";
     --stratum-font-mono:
       ui-monospace, SFMono-Regular, "SF Mono", "Cascadia Mono", "Segoe UI Mono",
       "JetBrains Mono", "Roboto Mono", Menlo, Consolas, "Liberation Mono",
-      monospace;
+      var(--stratum-font-cjk), monospace;
 
     /* Size ramp. 13px body: one step under the 14px web default because a
      * 6-field-per-row table has to stay readable, and the ramp is tight
@@ -259,5 +270,11 @@
     --stratum-topbar-height: 48px;
     --stratum-focus-ring-width: 2px;
     --stratum-focus-ring-offset: 2px;
+  }
+
+  :root:lang(ko) {
+    --stratum-font-cjk:
+      "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Source Han Sans K",
+      "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC";
   }
 }
