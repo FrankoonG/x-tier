@@ -15,7 +15,7 @@
  * exist only where this node holds the key; credentials only for a realm
  * this node is a member of.
  * ======================================================================== */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Badge, Banner, Button, Code, DataTable, EmptyState, FacetMenu, IconMore, Menu, MenuItem, MenuSeparator, PageHeader,
   Screen, SearchInput, SelectionActions, Stat, StatGroup, Tab, TabList, TabPanel, Tabs, Tag, Timestamp, Tooltip,
@@ -88,7 +88,13 @@ export function Realm() {
   const eventPrefs = useTablePrefs('realm-events');
 
   const memberRows = members.data?.realm_id === id ? members.data.members : null;
-  const names = useMemo(() => new Map((memberRows ?? []).map((member) => [member.node_id, member.display_name || ''])), [memberRows]);
+  // Names seen on this page stay known after a member is kicked, so the
+  // events still say who was removed rather than a bare NodeID.
+  const seenNames = useRef(new Map<string, string>());
+  const names = useMemo(() => {
+    for (const member of memberRows ?? []) if (member.display_name) seenNames.current.set(member.node_id, member.display_name);
+    return new Map(seenNames.current);
+  }, [memberRows]);
   const nameOf = (node: string) => names.get(node) || undefined;
   const nodeLabel = (node: string) => nameOf(node) || shortNodeId(node);
   // A realm this node was removed from keeps only its history: the roster it
@@ -106,19 +112,19 @@ export function Realm() {
     if (!realm || !operate) return;
     const targets = (memberRows ?? []).filter((member) => checked.has(member.node_id) && !member.self).map((member) => member.node_id);
     if (!targets.length) return;
-    mutation.open({
+    mutation.open({ revisionScope: 'realm',
       operation: realmMutations.kick(realm.realm_id, targets), destructive: true,
       title: targets.length === 1 ? t('realm.kickNamed', { name: nodeLabel(targets[0]!) }) : t('realm.kickCount', { count: targets.length }),
       description: t('realm.kickHelp'), confirmLabel: t('realm.kick'),
       summarise: (payload) => <RealmChangeSummary payload={payload} nameOf={nameOf} />,
     });
   };
-  const reviewRotate = () => realm && mutation.open({
+  const reviewRotate = () => realm && mutation.open({ revisionScope: 'realm',
     operation: realmMutations.rotate(realm.realm_id), destructive: true,
     title: t('realm.rotateNamed', { name: realm.name }), description: t('realm.rotateHelp'), confirmLabel: t('realm.rotate'),
     summarise: (payload) => <RealmChangeSummary payload={payload} nameOf={nameOf} />,
   });
-  const reviewLeave = (force: boolean) => realm && mutation.open({
+  const reviewLeave = (force: boolean) => realm && mutation.open({ revisionScope: 'realm',
     operation: realmMutations.leave(realm.realm_id, force), destructive: true,
     title: t(kicked ? 'realm.removeRecordNamed' : force ? 'realm.leaveLocalNamed' : 'realm.leaveNamed', { name: realm.name }),
     description: t(kicked ? 'realm.removeRecordHelp' : force ? 'realm.leaveLocalHelp' : 'realm.leaveHelp'),

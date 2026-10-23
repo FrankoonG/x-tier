@@ -71,7 +71,7 @@ import { useT } from '../i18n';
 import { FailureNotice } from './FailureNotice';
 import { ChangeSummary } from './ChangeSummary';
 import { safeMutationPayload } from './mutationPreview';
-import { checkIsStale, requestRevision, revisionLabel, type PreviewMode, type RevisionScope } from './mutationScope';
+import { checkIsStale, namesRevision, requestRevision, revisionLabel, type PreviewMode, type RevisionScope } from './mutationScope';
 
 export interface MutationSpec {
   /** Typed backend operation used unchanged for the dry run and apply. */
@@ -92,13 +92,11 @@ export interface MutationSpec {
    */
   summarise?: (payload: unknown) => React.ReactNode;
   /**
-   * The revision counter this change is checked against. Default `'config'`.
-   * `'books'` uses `expectedRevision` (the address-book revision the screen
-   * read) and never the configuration revision.
+   * What the change is checked against. Default `'config'`, the configuration
+   * revision. `'realm'` is a realm operation: not bound to the configuration
+   * revision, and its success says what happened rather than a revision.
    */
   revisionScope?: RevisionScope;
-  /** Books scope: re-reads the address-book revision before "Check again". */
-  rereadRevision?: () => Promise<number>;
   /**
    * `'none'` is for an action the daemon refuses to dry-run. The dialog then
    * shows `unpreviewedNotice` instead of a check and applies directly; it never
@@ -296,7 +294,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
        */
       const after = (applied as MutationResponse | null)?.after_revision;
       toast.success(
-        after != null ? t('mut.toast.appliedAt', { label, revision: after }) : t('mut.toast.applied'),
+        after != null && namesRevision(scope) ? t('mut.toast.appliedAt', { label, revision: after }) : t('mut.toast.applied'),
         { title: spec.title },
       );
       onApplied?.(applied);
@@ -353,22 +351,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
   };
 
   const recheck = async () => {
-    if (scope === 'books') {
-      // The store does not hold the books revision; the screen re-reads it.
-      if (spec?.rereadRevision) {
-        try {
-          const next = await spec.rereadRevision();
-          scopeRevisionRef.current = next;
-          setScopeRevision(next);
-        } catch (err) {
-          setFailure(describeMutationFailure(err, spec));
-          setPhase('refused');
-          return;
-        }
-      }
-    } else {
-      await refresh();
-    }
+    await refresh();
     await dryRun();
   };
 
@@ -489,7 +472,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
             ) : spec ? <ChangeSummary operation={spec.operation} preview={safePreview} /> : null}
 
             <InlineMessage variant="success" role="none" icon={<IconCheck />}>
-              {t('mut.checkPassed', { label, revision: checkedAt })}
+              {namesRevision(scope) ? t('mut.checkPassed', { label, revision: checkedAt }) : t('mut.checkPassedRealm')}
             </InlineMessage>
 
             {/* Subordinate, not the subject. The panel and the CLI are two ways
@@ -506,9 +489,7 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
 
         {stale && (
           <InlineMessage variant="warning">
-            {scope === 'books'
-              ? t('mut.staleBooks', { revision: scopeRevision ?? t('mut.unknownRevision') })
-              : t('mut.staleConfig', { revision })}
+            {t('mut.staleConfig', { revision })}
           </InlineMessage>
         )}
 
@@ -524,10 +505,9 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
                   {t('mut.unknown.noAnswer')}
                 </p>
                 <p style={{ margin: 0 }}>
-                  {scope === 'books'
-                    ? tx('mut.unknown.sentBooks', { label, sent: <Code>{applyRevision.current}</Code> })
-                    : tx('mut.unknown.sentConfig', { label, sent: <Code>{applyRevision.current}</Code>, current: <Code>{revision}</Code> })}
-                  {' '}{t('mut.unknown.revisionAlone')}
+                  {namesRevision(scope)
+                    ? <>{tx('mut.unknown.sentConfig', { label, sent: <Code>{applyRevision.current}</Code>, current: <Code>{revision}</Code> })}{' '}{t('mut.unknown.revisionAlone')}</>
+                    : t('mut.unknown.realm')}
                 </p>
                 <p style={{ margin: 0 }}>
                   {t('mut.unknown.askAgain')}
@@ -544,12 +524,12 @@ export function MutationDialog({ spec, onClose, onApplied }: MutationDialogProps
               * with a non-nil error the operator should still see. */}
             {failure ? (
               <FailureNotice failure={failure} />
-            ) : scope === 'books' ? (
-              <InlineMessage variant="success" icon={<IconCheck />}>
-                {(result as MutationResponse | null)?.changed === false
-                  ? tx('mut.books.unchanged', { revision: <Code>{(result as MutationResponse).after_revision}</Code> })
-                  : tx('mut.books.applied', { revision: <Code>{(result as MutationResponse | null)?.after_revision ?? t('mut.unknownRevision')}</Code> })}
-              </InlineMessage>
+            ) : !namesRevision(scope) ? (
+              <div style={{ display: 'grid', gap: 'var(--stratum-space-6)' }}>
+                <InlineMessage variant="success" icon={<IconCheck />}>{t('mut.realm.applied')}</InlineMessage>
+                {/* What the daemon did: the epoch step, how many members it reached. */}
+                {spec?.summarise && result ? spec.summarise(safeResult) : null}
+              </div>
             ) : (
               <InlineMessage variant="success" icon={<IconCheck />}>
                 {tx('mut.config.applied', { revision: <Code>{revision}</Code> })}

@@ -20,7 +20,7 @@ export function RenameRealmDialog({ open, realm, onClose, onRenamed }: { open: b
     event.preventDefault();
     setTouched(true);
     if (problem) return;
-    mutation.open({
+    mutation.open({ revisionScope: 'realm',
       operation: realmMutations.rename(realm.realm_id, name.trim()),
       title: t('realm.renameNamed', { name: realm.name }),
       description: t('realm.renameHelp'),

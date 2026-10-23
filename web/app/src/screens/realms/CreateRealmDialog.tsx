@@ -31,7 +31,7 @@ export function CreateRealmDialog({ open, onClose, onCreated }: { open: boolean;
     event.preventDefault();
     setTouched(true);
     if (problem) return;
-    mutation.open({
+    mutation.open({ revisionScope: 'realm',
       operation: realmMutations.create(name.trim()),
       title: t('realm.createNamed', { name: name.trim() }),
       description: t('realm.createHelp'),

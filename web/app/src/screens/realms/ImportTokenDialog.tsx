@@ -91,7 +91,7 @@ export function ImportTokenDialog({ open, onClose, onJoined }: Props) {
       // a member answers one preview per joiner every few seconds, so a
       // second one at once would be refused.
       const checked = { result: preview };
-      mutation.open({
+      mutation.open({ revisionScope: 'realm',
         operation: realmMutations.join(token),
         title: t('realm.joinNamed', { name: preview?.join?.name ?? preview?.name ?? '' }),
         description: t('realm.joinReview'),
