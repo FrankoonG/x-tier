@@ -69,14 +69,27 @@ func TestTransitServicePublishesTheOfferAndCapacity(t *testing.T) {
 	}
 }
 
-// Without the verifier wired in, mapping is not offered.
-func TestTransitWithoutAVerifierAdvertisesNoCapacity(t *testing.T) {
+// The realm runtime's target verifier is the one mapping uses: mapping is
+// offered while the realm runtime runs, and not once it stops.
+func TestTransitMapsWithTheRealmRuntimesVerifier(t *testing.T) {
 	d, _, _ := realmTestDaemon(t, true)
 	cfg := configstore.DefaultConfig()
 	if err := d.startTransit(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.stopTransit(context.Background()) })
+	runtime := d.currentRealmRuntime()
+	if runtime == nil || runtime.targets == nil {
+		t.Fatal("the realm runtime has no target verifier")
+	}
+	verifier, ok := transitVerifier(runtime, d.transitService()).(mappingTargets)
+	if !ok || verifier.verifier != runtime.targets {
+		t.Fatal("mapping does not use the nesting verifier")
+	}
+	waitCapacity(t, d.transitService(), forwarding.MaxLeases)
+	if err := d.stopRealmRuntime(); err != nil {
+		t.Fatal(err)
+	}
 	waitCapacity(t, d.transitService(), 0)
 	if local := d.localInfo(cfg); local.MappingCapacity != 0 {
 		t.Fatalf("capacity = %d", local.MappingCapacity)

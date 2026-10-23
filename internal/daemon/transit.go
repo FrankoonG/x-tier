@@ -64,6 +64,10 @@ func transitSettings(cfg configstore.Config) realmsync.TransitSettings {
 func (d *Daemon) startTransit(_ context.Context, cfg configstore.Config) error {
 	runtime := d.currentRealmRuntime()
 	d.transit.mu.Lock()
+	// The setting is known before the service opens: protocol nesting
+	// follows transit.serve even while the lease journal is unavailable.
+	copied := cfg
+	d.transit.cfg = &copied
 	if d.transit.service == nil {
 		kernel, _ := forwarding.NewNFTDriver(forwarding.NFTOptions{})
 		service, err := realmsync.NewTransit(d.ctx, realmsync.TransitOptions{Store: forwardstate.Store{State: d.stateStore},
@@ -75,8 +79,6 @@ func (d *Daemon) startTransit(_ context.Context, cfg configstore.Config) error {
 		}
 		d.transit.service, d.transit.failure = service, ""
 	}
-	copied := cfg
-	d.transit.cfg = &copied
 	service := d.transit.service
 	d.transit.mu.Unlock()
 	service.SetSettings(transitSettings(cfg))
@@ -118,13 +120,18 @@ func (d *Daemon) currentRealmRuntime() *realmRuntime {
 	return d.realm.runtime
 }
 
-// transitVerifier is the target verifier mapping uses: the verifier of the
-// transit target rule (13 §5.4) that protocol nesting checks inner dials
-// with (internal/transit, 14 WP4.2), built over the realm runtime's
-// directories and dialer, with the transit service's lease ports reserved.
-// Until it is wired here the service has none: it grants no mapping and
-// advertises no capacity, and requesters fall back to nesting.
-var transitVerifier = func(*realmRuntime, *realmsync.Transit) forwarding.TargetVerifier { return nil }
+// transitVerifier is the target verifier mapping uses: the realm runtime's
+// verifier of the transit target rule (13 §5.4), the one protocol nesting
+// checks inner dials with (internal/transit, 14 WP4.2), built over the
+// realm runtime's directories and dialer, with the transit service's lease
+// ports reserved. Without one the service grants no mapping and advertises
+// no capacity, and requesters fall back to nesting. Tests replace it.
+var transitVerifier = func(runtime *realmRuntime, _ *realmsync.Transit) forwarding.TargetVerifier {
+	if runtime == nil || runtime.targets == nil {
+		return nil
+	}
+	return mappingTargets{verifier: runtime.targets}
+}
 
 // attachTransit connects the transit service to runtime, or detaches it
 // when runtime is nil, which revokes every lease at the next check. The

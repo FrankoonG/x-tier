@@ -14,6 +14,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/realmsync"
 	"github.com/FrankoonG/x-tier/internal/statestore"
+	"github.com/FrankoonG/x-tier/internal/transit"
 	"github.com/FrankoonG/x-tier/internal/xraybridge"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
@@ -61,6 +62,9 @@ type realmRuntime struct {
 	node    identity.NodeID
 	cancel  context.CancelFunc
 	done    chan struct{}
+	// targets is the transit target verifier protocol nesting and port
+	// mapping share (13 §5.4); nil when it could not be built.
+	targets *transit.Verifier
 }
 
 // errRealmIdentity reports a configured node identity that is not the one
@@ -223,6 +227,7 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 			return service.ServeConn(ctx, conn)
 		})
 	}
+	runtime.targets = d.newRuntimeTargets(runtime)
 	d.installTransitTargets(runtime)
 	d.attachTransit(runtime)
 }
