@@ -125,4 +125,8 @@ var expectedDomainRoutes = []string{
 	"POST /v1/domain/realms/leave",
 	"POST /v1/domain/realms/kick",
 	"POST /v1/domain/realms/rotate",
+	"POST /v1/domain/realms/adopt",
+	"POST /v1/domain/realms/release",
+	"POST /v1/domain/realms/detach",
+	"POST /v1/domain/realms/last-layer",
 }

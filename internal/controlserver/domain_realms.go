@@ -31,6 +31,10 @@ func init() {
 	registerDomainAction(http.MethodPost, controlapi.DomainRealmLeavePath, (*Server).handleRealmLeave)
 	registerDomainAction(http.MethodPost, controlapi.DomainRealmKickPath, (*Server).handleRealmKick)
 	registerDomainAction(http.MethodPost, controlapi.DomainRealmRotatePath, (*Server).handleRealmRotate)
+	registerDomainAction(http.MethodPost, controlapi.DomainRealmAdoptPath, (*Server).handleRealmAdopt)
+	registerDomainAction(http.MethodPost, controlapi.DomainRealmReleasePath, (*Server).handleRealmRelease)
+	registerDomainAction(http.MethodPost, controlapi.DomainRealmDetachPath, (*Server).handleRealmDetach)
+	registerDomainAction(http.MethodPost, controlapi.DomainRealmLastLayerPath, (*Server).handleRealmLastLayer)
 }
 
 // realmRuntime is the daemon's realm service, or nil; configops answers
@@ -250,6 +254,58 @@ func (s *Server) handleRealmRotate(w http.ResponseWriter, r *http.Request) {
 		})
 }
 
+func (s *Server) handleRealmRelease(w http.ResponseWriter, r *http.Request) {
+	realmMutation(s, w, r, func(r *controlapi.RealmReleaseRequest) controlapi.DomainMutationRequest {
+		return r.DomainMutationRequest
+	},
+		func(request controlapi.RealmReleaseRequest, dryRun bool) (configops.RealmChange, error) {
+			parent, err := configops.ParseRealmID(request.Parent)
+			if err != nil {
+				return configops.RealmChange{}, err
+			}
+			child, err := configops.ParseRealmID(request.Child)
+			if err != nil {
+				return configops.RealmChange{}, err
+			}
+			ctx, cancel := s.mutationContext()
+			defer cancel()
+			return configops.ReleaseRealm(ctx, s.realmRuntime(), parent, child, dryRun)
+		})
+}
+
+func (s *Server) handleRealmDetach(w http.ResponseWriter, r *http.Request) {
+	realmMutation(s, w, r, func(r *controlapi.RealmDetachRequest) controlapi.DomainMutationRequest {
+		return r.DomainMutationRequest
+	},
+		func(request controlapi.RealmDetachRequest, dryRun bool) (configops.RealmChange, error) {
+			id, err := configops.ParseRealmID(request.Realm)
+			if err != nil {
+				return configops.RealmChange{}, err
+			}
+			ctx, cancel := s.mutationContext()
+			defer cancel()
+			return configops.DetachRealm(ctx, s.realmRuntime(), id, dryRun)
+		})
+}
+
+func (s *Server) handleRealmLastLayer(w http.ResponseWriter, r *http.Request) {
+	realmMutation(s, w, r, func(r *controlapi.RealmLastLayerRequest) controlapi.DomainMutationRequest {
+		return r.DomainMutationRequest
+	},
+		func(request controlapi.RealmLastLayerRequest, dryRun bool) (configops.RealmChange, error) {
+			parent, err := configops.ParseRealmID(request.Parent)
+			if err != nil {
+				return configops.RealmChange{}, err
+			}
+			if request.LastLayer == nil {
+				return configops.RealmChange{}, domainFailure{code: configops.CodeRealmRequestInvalid, err: errors.New("last_layer is required")}
+			}
+			ctx, cancel := s.mutationContext()
+			defer cancel()
+			return configops.SetLastLayer(ctx, s.realmRuntime(), parent, request.Children, *request.LastLayer, dryRun)
+		})
+}
+
 // decodeSecretBody decodes a request carrying a secret strictly, without the
 // canonical copy decodeDomainBody keeps, and wipes the raw body.
 func decodeSecretBody(body io.ReadCloser, target any) error {
@@ -291,6 +347,35 @@ func (s *Server) handleRealmJoin(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := s.mutationContext()
 		defer cancel()
 		return configops.JoinRealm(ctx, s.realmRuntime(), token, dryRun)
+	})
+}
+
+// handleRealmAdopt adopts by token (Secret: request), like the join: the
+// token is wiped when the request is done and is never cached, logged or
+// echoed.
+func (s *Server) handleRealmAdopt(w http.ResponseWriter, r *http.Request) {
+	var request controlapi.RealmAdoptRequest
+	err := decodeSecretBody(r.Body, &request)
+	defer request.Token.Clear()
+	if err == nil {
+		err = validateDomainMutationRequest(request.DomainMutationRequest)
+	}
+	if err != nil {
+		writeDomainResult(w, domainMutationErrorResult(err, http.StatusBadRequest, request.DryRun, nil))
+		return
+	}
+	s.runRealmMutation(w, r, request.DomainMutationRequest, nil, func(dryRun bool) (configops.RealmChange, error) {
+		parent, err := configops.ParseRealmID(request.Parent)
+		if err != nil {
+			return configops.RealmChange{}, err
+		}
+		token, err := configops.ParseToken(request.Token)
+		if err != nil {
+			return configops.RealmChange{}, err
+		}
+		ctx, cancel := s.mutationContext()
+		defer cancel()
+		return configops.AdoptRealm(ctx, s.realmRuntime(), parent, token, dryRun)
 	})
 }
 
