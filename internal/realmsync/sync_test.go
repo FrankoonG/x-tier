@@ -349,3 +349,26 @@ func TestPublishedInboundsReadsTheRawRecords(t *testing.T) {
 		t.Fatalf("an unknown node has inbounds: %+v, %v", none, err)
 	}
 }
+
+// A member that applies a rotation pushes its card republished at the new
+// epoch at once (12 §3.3): until it arrives the others compile no route
+// towards it.
+func TestRepublishedCardIsPushedAtOnce(t *testing.T) {
+	_, id, a, b, c := threeMembers(t)
+	if _, err := a.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	b.wait()
+	a.wait()
+	view, err := a.svc.View(realm.TreeOf(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, _ := view.Realm(id)
+	for _, m := range listed.Members {
+		if m.Node == b.id() && (m.Behind || len(m.Inbounds) == 0) {
+			t.Fatalf("a still sees b behind after the rotation: %+v", m)
+		}
+	}
+}

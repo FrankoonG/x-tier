@@ -562,6 +562,9 @@ func (s *Service) followRotation(id realm.RealmID, before realm.Epoch) {
 	s.mu.Unlock()
 	s.refreshRoutes()
 	if changed {
-		s.schedulePush(tree)
+		// Until the card republished at the new epoch arrives, every other
+		// member sees this node as behind and compiles no route towards it
+		// (12 §3.3), so it goes out at once rather than after PushDebounce.
+		s.goWork(func(ctx context.Context) { s.pushTree(ctx, tree) })
 	}
 }
