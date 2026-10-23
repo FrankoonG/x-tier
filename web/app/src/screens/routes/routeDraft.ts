@@ -1,8 +1,9 @@
-/* Pure draft logic for route intents: local validation that names the exact problem. */
-// The framework's pure address parsers (no React, no CSS), imported from source so
-// this module also runs under the Node test runner. They are re-exported by @stratum/ui.
-import { parseIPv4, parseIPv6 } from '../../../../ui-framework/src/network/AddressInput/address.ts';
-import type { RouteIntent, RouteIntentView, RouteNetwork, RouteNodeSecurity, RoutePeer, RouteStrategy, RoutesResponse } from '../../api/routes.ts';
+/* Pure draft logic for route intents (13 §7.1): a route names its exit node
+ * and, only when the operator wants, the nodes to pass on the way. Which
+ * inbound and address each hop uses is derived by the daemon, never typed
+ * in. Local validation names the exact problem; the daemon still decides. */
+import type { RouteIntent, RouteIntentView, RouteNetwork, RouteStrategy, RoutesResponse } from '../../api/routes.ts';
+import type { Tier, TreeView } from '../../api/realms.ts';
 import { translate } from '../../i18n/core.ts';
 import type { MessageKey } from '../../i18n/en.ts';
 
@@ -12,84 +13,77 @@ const english: Translate = (key, vars) => translate('en', key, vars);
 
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const NODE_ID_PATTERN = /^xtier-v2-ed25519-[a-z2-7]{52}$/;
-const RUNTIME_PATTERN = /^[0-9a-f]{32}$/;
 
-export interface HopDraft { nodeId: string; inboundId: string; locator: string; sourceIp: string }
-export interface PathDraft { id: string; expectedRuntime: string; hops: HopDraft[] }
+/** One path: the nodes passed before the exit. None is the automatic path. */
+export interface PathDraft { id: string; via: string[] }
 export interface RouteDraft {
   id: string;
   name: string;
-  enabled: boolean;
-  mode: 'direct' | 'paths';
   tcp: boolean;
   udp: boolean;
-  /** Direct mode. */
   terminalNodeId: string;
-  locator: string;
-  sourceIp: string;
-  /** Paths mode. */
   strategy: RouteStrategy;
   paths: PathDraft[];
 }
 
-export const blankHop = (): HopDraft => ({ nodeId: '', inboundId: '', locator: '', sourceIp: '' });
+export const AUTO_PATH_ID = 'auto';
 
 export function newRouteDraft(existing: RouteIntent | null): RouteDraft {
   return {
     id: existing?.id ?? '',
     name: existing?.name ?? '',
-    enabled: existing?.enabled ?? true,
-    mode: existing?.version === 2 ? 'paths' : 'direct',
     tcp: existing ? existing.networks.includes('tcp') : true,
     udp: existing ? existing.networks.includes('udp') : false,
-    terminalNodeId: existing?.version === 1 ? existing.terminal_node_id : '',
-    locator: existing?.version === 1 ? existing.locator : '',
-    sourceIp: existing?.version === 1 ? existing.source_ip ?? '' : '',
-    strategy: existing?.version === 2 ? existing.strategy : 'selector',
-    paths: existing?.version === 2
-      ? (existing.paths ?? []).map((path) => ({
-          id: path.id, expectedRuntime: path.expected_runtime_instance_id,
-          hops: path.hops.map((hop) => ({ nodeId: hop.node_id, inboundId: hop.inbound_id, locator: hop.locator, sourceIp: hop.source_ip ?? '' })),
-        }))
-      : [{ id: 'primary', expectedRuntime: '', hops: [blankHop()] }],
+    terminalNodeId: existing?.terminal_node_id ?? '',
+    strategy: existing?.strategy ?? 'selector',
+    paths: existing?.paths.length
+      ? existing.paths.map((path) => ({ id: path.id, via: path.hops.slice(0, -1).map((hop) => hop.node_id) }))
+      : [{ id: AUTO_PATH_ID, via: [] }],
   };
 }
 
-type Family = 4 | 6;
-
-/** Canonical IP text and its family, or null. Matches Go netip's canonical form. */
-export function canonicalIP(value: string): { text: string; family: Family } | null {
-  const v4 = parseIPv4(value);
-  if (v4.ok) return { text: v4.normalized, family: 4 };
-  const v6 = parseIPv6(value, { allowZone: false });
-  if (v6.ok && !v6.normalized.startsWith('::ffff:')) return { text: v6.normalized, family: 6 };
-  return null;
-}
-
-/** Canonical `IP:port` / `[IPv6]:port`, or null. Hostnames are not locators. */
-export function canonicalLocator(value: string): { text: string; family: Family } | null {
-  const input = value.trim();
-  let host: string;
-  let port: string;
-  if (input.startsWith('[')) {
-    const close = input.indexOf(']');
-    if (close < 0 || input[close + 1] !== ':') return null;
-    host = input.slice(1, close);
-    port = input.slice(close + 2);
-  } else {
-    const at = input.lastIndexOf(':');
-    if (at < 0 || input.indexOf(':') !== at) return null;
-    host = input.slice(0, at);
-    port = input.slice(at + 1);
+/** A path id not yet used by the draft. */
+export function nextPathId(draft: RouteDraft): string {
+  for (let n = draft.paths.length + 1; ; n++) {
+    const id = `path-${n}`;
+    if (!draft.paths.some((path) => path.id === id)) return id;
   }
-  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return null;
-  const ip = canonicalIP(host);
-  if (!ip || ip.text === '0.0.0.0' || ip.text === '::') return null;
-  return { text: ip.family === 6 ? `[${ip.text}]:${Number(port)}` : `${ip.text}:${Number(port)}`, family: ip.family };
 }
 
-export function bindingForPeer(peer: RoutePeer | undefined, catalog: Pick<RoutesResponse, 'node_security'>): RouteNodeSecurity | undefined {
-  return peer ? catalog.node_security.find((binding) => binding.peer_name === peer.name) : undefined;
+/** A node a route may pass or end at: one the daemon reports a usable tier for. */
+export interface RouteNode {
+  nodeId: string;
+  name: string;
+  realmId: string;
+  realmName: string;
+  tier: Tier;
+  firstHopRealm?: string;
+  online: boolean;
+}
+
+const USABLE: ReadonlySet<string> = new Set(['member', 'full_control', 'direct_forward', 'via_forward']);
+
+/**
+ * The nodes of every tree this node is in, from the directory (16 §6.2):
+ * members, full control, direct and via forward. Visible-only nodes and this
+ * node are left out. A node in two trees is listed once, first tree wins.
+ */
+export function routeNodes(trees: readonly TreeView[]): RouteNode[] {
+  const seen = new Set<string>();
+  const out: RouteNode[] = [];
+  for (const tree of trees) {
+    const realmNames = new Map(tree.realms.map((realm) => [realm.realm_id, realm.name]));
+    for (const node of tree.nodes) {
+      if (node.self || seen.has(node.node_id) || !node.tier || !USABLE.has(node.tier)) continue;
+      seen.add(node.node_id);
+      out.push({
+        nodeId: node.node_id, name: node.display_name || '', realmId: node.realm_id,
+        realmName: realmNames.get(node.realm_id) || node.realm_id, tier: node.tier,
+        ...(node.first_hop_realm ? { firstHopRealm: node.first_hop_realm } : {}), online: node.online,
+      });
+    }
+  }
+  return out.sort((a, b) => a.realmName.localeCompare(b.realmName) || (a.name || a.nodeId).localeCompare(b.name || b.nodeId));
 }
 
 function checkName(name: string, t: Translate) {
@@ -98,92 +92,48 @@ function checkName(name: string, t: Translate) {
   }
 }
 
-function checkSource(sourceIp: string, family: Family, where: string, t: Translate): string | undefined {
-  if (!sourceIp.trim()) return undefined;
-  const source = canonicalIP(sourceIp.trim());
-  if (!source) throw new Error(t('routes.err.sourceIp', { where }));
-  if (source.family !== family) throw new Error(t('routes.err.sourceFamily', { where }));
-  return source.text;
-}
-
 /** Builds the write request, or throws an operator-facing message. */
-export function buildRouteIntent(draft: RouteDraft, existing: RouteIntentView | null, catalog: RoutesResponse, t: Translate = english): RouteIntent {
+export function buildRouteIntent(
+  draft: RouteDraft,
+  existing: RouteIntentView | null,
+  catalog: Pick<RoutesResponse, 'local_node_id' | 'limits'>,
+  t: Translate = english,
+): RouteIntent {
   const id = existing ? existing.id : draft.id.trim();
   if (!ID_PATTERN.test(id)) throw new Error(t('routes.err.id'));
-  const name = draft.name;
-  checkName(name, t);
+  checkName(draft.name, t);
   const networks: RouteNetwork[] = [...(draft.tcp ? ['tcp' as const] : []), ...(draft.udp ? ['udp' as const] : [])];
   if (!networks.length) throw new Error(t('routes.err.networks'));
-
-  if (draft.mode === 'direct') {
-    const peer = catalog.peers.find((item) => item.node_id === draft.terminalNodeId);
-    if (!peer) throw new Error(t('routes.err.choosePeer'));
-    if (!peer.can_dial_outbound) throw new Error(t('routes.err.cannotDial', { peer: peer.display_name || peer.name }));
-    if (catalog.peers.filter((item) => item.node_id === peer.node_id).length !== 1) throw new Error(t('routes.err.duplicateNode'));
-    const locator = canonicalLocator(draft.locator);
-    if (!locator) throw new Error(t('routes.err.locator'));
-    const source = checkSource(draft.sourceIp, locator.family, t('routes.err.whereRoute'), t);
-    return {
-      version: 1, id, name, enabled: draft.enabled, terminal_node_id: peer.node_id, locator: locator.text,
-      ...(source ? { source_ip: source } : {}), networks, strategy: 'selector',
-    };
-  }
-
+  const terminal = draft.terminalNodeId.trim();
+  if (!NODE_ID_PATTERN.test(terminal)) throw new Error(t('routes.err.chooseExit'));
+  if (terminal === catalog.local_node_id) throw new Error(t('routes.err.endsHere'));
   if (!draft.paths.length) throw new Error(t('routes.err.noPaths'));
   if (draft.paths.length > catalog.limits.max_paths) throw new Error(t('routes.err.tooManyPaths', { max: catalog.limits.max_paths }));
-  if (!catalog.limits.v2_strategies.includes(draft.strategy)) throw new Error(t('routes.err.strategy'));
+  const strategy: RouteStrategy = draft.paths.length > 1 ? draft.strategy : 'selector';
+  if (!catalog.limits.strategies.includes(strategy)) throw new Error(t('routes.err.strategy'));
+
   const pathIds = new Set<string>();
-  let terminal = '';
-  let runtime = '';
-  let book = '';
+  const shapes = new Set<string>();
   const paths = draft.paths.map((path, index) => {
-    const label = t('routes.err.wherePath', { path: path.id || index + 1 });
-    if (!ID_PATTERN.test(path.id)) throw new Error(t('routes.err.pathId', { where: label }));
-    if (pathIds.has(path.id)) throw new Error(t('routes.err.pathIdUnique', { where: label }));
+    const where = t('routes.err.wherePath', { path: index + 1 });
+    if (!ID_PATTERN.test(path.id)) throw new Error(t('routes.err.pathId', { where }));
+    if (pathIds.has(path.id)) throw new Error(t('routes.err.pathIdUnique', { where }));
     pathIds.add(path.id);
-    if (!path.hops.length || path.hops.length > catalog.limits.max_hops) throw new Error(t('routes.err.hopCount', { where: label, max: catalog.limits.max_hops }));
+    const nodes = [...path.via.map((node) => node.trim()), terminal];
+    if (nodes.length > catalog.limits.max_hops) throw new Error(t('routes.err.hopCount', { where, max: catalog.limits.max_hops }));
     const seen = new Set([catalog.local_node_id]);
-    const hops = path.hops.map((hop, at) => {
-      const where = t('routes.err.whereHop', { path: path.id || index + 1, hop: at + 1 });
-      const nodeId = hop.nodeId.trim();
-      if (!NODE_ID_PATTERN.test(nodeId)) throw new Error(t('routes.err.nodeId', { where }));
-      if (seen.has(nodeId)) throw new Error(t('routes.err.loop', { where }));
-      seen.add(nodeId);
-      if (!ID_PATTERN.test(hop.inboundId.trim())) throw new Error(t('routes.err.hopInbound', { where }));
-      const locator = canonicalLocator(hop.locator);
-      if (!locator) throw new Error(t('routes.err.hopLocator', { where }));
-      const source = checkSource(hop.sourceIp, locator.family, where, t);
-      if (source && at > 0) throw new Error(t('routes.err.sourceFirstHop', { where }));
-      return { node_id: nodeId, inbound_id: hop.inboundId.trim(), locator: locator.text, ...(source ? { source_ip: source } : {}) };
+    nodes.forEach((node, at) => {
+      if (!node) throw new Error(t('routes.err.hopEmpty', { where, hop: at + 1 }));
+      if (!NODE_ID_PATTERN.test(node)) throw new Error(t('routes.err.nodeId', { where }));
+      if (seen.has(node)) throw new Error(t('routes.err.loop', { where }));
+      seen.add(node);
     });
-    const last = hops[hops.length - 1]!.node_id;
-    terminal ||= last;
-    if (last !== terminal) throw new Error(t('routes.err.sameTerminal', { where: label }));
-    const expected = path.expectedRuntime.trim().toLowerCase();
-    if (!RUNTIME_PATTERN.test(expected) || /^0+$/.test(expected)) throw new Error(t('routes.err.runtime', { where: label }));
-    runtime ||= expected;
-    if (expected !== runtime) throw new Error(t('routes.err.sameRuntime', { where: label }));
-    const first = catalog.peers.find((peer) => peer.node_id === hops[0]!.node_id);
-    if (!first || !first.can_dial_outbound) throw new Error(t('routes.err.firstHopDial', { where: label }));
-    const binding = bindingForPeer(first, catalog);
-    if (!binding) throw new Error(t('routes.err.noBinding', { where: label, peer: first.display_name || first.name }));
-    if (binding.remote_inbound_id !== hops[0]!.inbound_id) {
-      throw new Error(binding.remote_inbound_id
-        ? t('routes.err.firstHopInbound', { where: label, inbound: binding.remote_inbound_id })
-        : t('routes.err.firstHopBoundInbound', { where: label }));
-    }
-    book ||= binding.book_id;
-    if (binding.book_id !== book) throw new Error(t('routes.err.sameBook', { where: label }));
-    if (hops.length === 1 && binding.expected_runtime_instance_id && binding.expected_runtime_instance_id !== expected) {
-      throw new Error(t('routes.err.pinnedRuntime', { where: label }));
-    }
-    return { id: path.id, hops, expected_runtime_instance_id: expected };
+    const shape = nodes.join('>');
+    if (shapes.has(shape)) throw new Error(t('routes.err.samePath', { where }));
+    shapes.add(shape);
+    return { id: path.id, hops: nodes.map((node_id) => ({ node_id })) };
   });
-  if (terminal === catalog.local_node_id) throw new Error(t('routes.err.endsHere'));
-  return {
-    version: 2, id, name, enabled: draft.enabled, terminal_node_id: terminal, locator: '', networks,
-    strategy: draft.strategy, paths,
-  };
+  return { id, name: draft.name, enabled: existing?.enabled ?? true, terminal_node_id: terminal, networks, strategy, paths };
 }
 
 /* Dictionary keys; screens call `t()` at render time. */

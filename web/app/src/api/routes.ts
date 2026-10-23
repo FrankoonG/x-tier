@@ -5,53 +5,34 @@ const ROUTES = {
   routes: '/v1/domain/routes',
   state: '/v1/domain/routes/state',
   explain: '/v1/domain/routes/explain',
-  binding: '/v1/domain/routes/binding',
 } as const;
 
 export type RouteStrategy = 'selector' | 'race' | 'bond';
 export type RouteNetwork = 'tcp' | 'udp';
 
+/** One node of a path. The inbound and address used to reach it are derived. */
 export interface RouteHop {
   node_id: string;
-  inbound_id: string;
-  locator: string;
-  source_ip?: string;
 }
 
+/** An ordered node sequence ending at the route's terminal. One hop is automatic. */
 export interface RoutePath {
   id: string;
   hops: RouteHop[];
-  expected_runtime_instance_id: string;
 }
 
 export interface RouteIntent {
-  /** 1: one direct peer. 2: explicit paths through relays. */
-  version: 1 | 2;
   id: string;
   name: string;
   enabled: boolean;
   terminal_node_id: string;
-  /** IP:port of the terminal peer (version 1 only). */
-  locator: string;
-  source_ip?: string;
   networks: RouteNetwork[];
   strategy: RouteStrategy;
-  paths?: RoutePath[];
+  paths: RoutePath[];
 }
 
 export interface RouteIntentView extends RouteIntent {
   bound_inbounds: string[];
-}
-
-export interface RoutePeer {
-  name: string;
-  display_name?: string;
-  node_id: string;
-  direction: string;
-  can_dial_outbound: boolean;
-  enabled: boolean;
-  disabled_cause?: string;
-  rendr_capable: boolean;
 }
 
 export interface RouteUserInbound {
@@ -63,40 +44,47 @@ export interface RouteUserInbound {
   disabled_cause?: string;
 }
 
-export interface RouteNodeSecurity {
-  id: string;
-  peer_name: string;
-  book_id: string;
-  mode: string;
-  remote_inbound_id?: string;
-  expected_runtime_instance_id?: string;
-  enabled: boolean;
-}
-
 export interface RoutesResponse {
   ok: true;
   revision: number;
   local_node_id: string;
   route_intents: RouteIntentView[];
-  peers: RoutePeer[];
   user_inbounds: RouteUserInbound[];
-  node_security: RouteNodeSecurity[];
-  limits: { max_paths: number; max_hops: number; v1_strategies: RouteStrategy[]; v2_strategies: RouteStrategy[] };
+  limits: { max_paths: number; max_hops: number; strategies: RouteStrategy[] };
 }
 
-export interface DirectRouteBinding {
+/** One derived hop of a path (route.HopPlan): how this node reaches it. No secret. */
+export interface HopPlan {
+  node_id: string;
+  realm: string;
+  tier?: { tier?: string; first_hop_realm?: string };
+  inbound_id: string;
+  protocol: string;
+  address: string;
+  shape?: string;
+  online: boolean;
+}
+
+export interface PathPlan {
+  id: string;
+  automatic: boolean;
+  tree: string;
+  hops: HopPlan[];
+  rendr_terminal: string;
+  exit?: string[];
+}
+
+export interface RouteBindingView {
   id: string;
   revision: number;
   descriptor_digest: string;
   terminal_node_id: string;
-  locator: string;
-  source_ip?: string;
   networks: string[];
   outbound_tag: string;
-  assurance: string;
-  node_security_id?: string;
+  state?: string;
+  error?: { code: string; path_id?: string; node_id?: string };
+  plan?: { strategy: string; rendr_terminal: string; paths: PathPlan[] };
   strategy?: string;
-  lanes?: { id: string; outbound_tag: string; descriptor_digest: string; entry_node_id: string; path: string }[];
 }
 
 export interface RouteExplainResponse {
@@ -111,7 +99,7 @@ export interface RouteExplainResponse {
     attempted_revision: number;
     state: string;
     outbound_generation: number;
-    published_bindings: DirectRouteBinding[] | null;
+    published_bindings: RouteBindingView[] | null;
     active_sessions: number;
   } | null;
   runtime_error?: string;
@@ -121,11 +109,11 @@ export function getRoutes(): Promise<RoutesResponse> {
   return readDomain<RoutesResponse>(ROUTES.routes).then((read) => ({
     ...read,
     route_intents: (read.route_intents ?? []).map((intent) => ({
-      ...intent, networks: intent.networks ?? [], bound_inbounds: intent.bound_inbounds ?? [], paths: intent.paths ?? undefined,
+      ...intent, networks: intent.networks ?? [], bound_inbounds: intent.bound_inbounds ?? [],
+      paths: (intent.paths ?? []).map((path) => ({ ...path, hops: path.hops ?? [] })),
     })),
-    peers: read.peers ?? [],
     user_inbounds: read.user_inbounds ?? [],
-    node_security: read.node_security ?? [],
+    limits: { ...read.limits, strategies: read.limits?.strategies ?? ['selector'] },
   }));
 }
 
@@ -142,11 +130,5 @@ export const routeMutations = {
   },
   remove(id: string): DomainMutation {
     return domainMutation(ROUTES.routes, 'DELETE', { id });
-  },
-  bind(inboundId: string, routeIntentId: string): DomainMutation {
-    return domainMutation(ROUTES.binding, 'PUT', { inbound_id: inboundId, route_intent_id: routeIntentId });
-  },
-  unbind(inboundId: string): DomainMutation {
-    return domainMutation(ROUTES.binding, 'DELETE', { inbound_id: inboundId });
   },
 };

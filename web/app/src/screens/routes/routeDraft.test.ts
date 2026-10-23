@@ -1,75 +1,80 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RoutesResponse } from '../../api/routes.ts';
+import type { TreeView } from '../../api/realms.ts';
 import { translate } from '../../i18n/core.ts';
-import { buildRouteIntent, canonicalLocator, newRouteDraft } from './routeDraft.ts';
+import { AUTO_PATH_ID, buildRouteIntent, newRouteDraft, nextPathId, routeNodes } from './routeDraft.ts';
 
 const node = (c: string) => 'xtier-v2-ed25519-' + c.repeat(52);
 const LOCAL = node('a');
 const RELAY = node('b');
 const EXIT = node('c');
 
-const catalog: RoutesResponse = {
-  ok: true, revision: 4, local_node_id: LOCAL, route_intents: [], user_inbounds: [],
-  peers: [
-    { name: 'relay', node_id: RELAY, direction: 'outbound', can_dial_outbound: true, enabled: true, rendr_capable: true },
-    { name: 'exit', node_id: EXIT, direction: 'inbound', can_dial_outbound: false, enabled: true, rendr_capable: true },
-  ],
-  node_security: [{ id: 'sec-relay', peer_name: 'relay', book_id: 'book-1', mode: 'pairwise', remote_inbound_id: 'node-in', expected_runtime_instance_id: 'ab'.repeat(16), enabled: true }],
-  limits: { max_paths: 16, max_hops: 8, v1_strategies: ['selector'], v2_strategies: ['selector', 'race', 'bond'] },
+const catalog: Pick<RoutesResponse, 'local_node_id' | 'limits'> = {
+  local_node_id: LOCAL,
+  limits: { max_paths: 16, max_hops: 3, strategies: ['selector', 'race', 'bond'] },
 };
 
-test('locators are canonical IP literals', () => {
-  assert.equal(canonicalLocator('203.0.113.5:443')?.text, '203.0.113.5:443');
-  assert.equal(canonicalLocator('[2001:DB8:0:0:0:0:0:1]:8443')?.text, '[2001:db8::1]:8443');
-  assert.equal(canonicalLocator('example.com:443'), null);
-  assert.equal(canonicalLocator('0.0.0.0:443'), null);
-  assert.equal(canonicalLocator('203.0.113.5:0'), null);
+test('a new route has one automatic path and is enabled', () => {
+  const draft = { ...newRouteDraft(null), id: 'via-exit', name: 'Exit', terminalNodeId: EXIT };
+  assert.deepEqual(draft.paths, [{ id: AUTO_PATH_ID, via: [] }]);
+  const intent = buildRouteIntent(draft, null, catalog);
+  assert.deepEqual(intent, {
+    id: 'via-exit', name: 'Exit', enabled: true, terminal_node_id: EXIT, networks: ['tcp'], strategy: 'selector',
+    paths: [{ id: AUTO_PATH_ID, hops: [{ node_id: EXIT }] }],
+  });
 });
 
-test('a direct route needs a peer this node may dial', () => {
-  const draft = { ...newRouteDraft(null), id: 'via-exit', name: 'Exit', terminalNodeId: EXIT, locator: '198.51.100.7:443' };
-  assert.throws(() => buildRouteIntent(draft, null, catalog), /does not allow/);
-  draft.terminalNodeId = RELAY;
-  draft.sourceIp = '2001:db8::5';
-  assert.throws(() => buildRouteIntent(draft, null, catalog), /same IP family/);
-  draft.sourceIp = '';
+test('a hand-written path lists the nodes to pass and ends at the exit', () => {
+  const draft = { ...newRouteDraft(null), id: 'relayed', name: 'Relayed', terminalNodeId: EXIT, udp: true, strategy: 'bond' as const };
+  draft.paths = [{ id: AUTO_PATH_ID, via: [] }, { id: nextPathId(draft), via: [RELAY] }];
   const intent = buildRouteIntent(draft, null, catalog);
-  assert.deepEqual(intent, { version: 1, id: 'via-exit', name: 'Exit', enabled: true, terminal_node_id: RELAY, locator: '198.51.100.7:443', networks: ['tcp'], strategy: 'selector' });
-});
-
-test('paths follow the node security binding of their first hop', () => {
-  const draft = { ...newRouteDraft(null), id: 'relayed', name: 'Relayed', mode: 'paths' as const, udp: true };
-  draft.paths = [{ id: 'p1', expectedRuntime: 'cd'.repeat(16), hops: [
-    { nodeId: RELAY, inboundId: 'other-in', locator: '198.51.100.7:443', sourceIp: '' },
-    { nodeId: EXIT, inboundId: 'exit-in', locator: '192.0.2.9:443', sourceIp: '' },
-  ] }];
-  assert.throws(() => buildRouteIntent(draft, null, catalog), /node-in/);
-  draft.paths[0]!.hops[0]!.inboundId = 'node-in';
-  const intent = buildRouteIntent(draft, null, catalog);
-  assert.equal(intent.terminal_node_id, EXIT);
+  assert.deepEqual(intent.paths[1], { id: 'path-2', hops: [{ node_id: RELAY }, { node_id: EXIT }] });
+  assert.equal(intent.strategy, 'bond');
   assert.deepEqual(intent.networks, ['tcp', 'udp']);
-
-  draft.paths.push({ id: 'p2', expectedRuntime: 'ab'.repeat(16), hops: [{ nodeId: RELAY, inboundId: 'node-in', locator: '198.51.100.7:443', sourceIp: '' }] });
-  assert.throws(() => buildRouteIntent(draft, null, catalog), /same node/);
-  draft.paths[1]!.hops.push({ nodeId: EXIT, inboundId: 'exit-in', locator: '192.0.2.9:443', sourceIp: '' });
-  assert.throws(() => buildRouteIntent(draft, null, catalog), /same terminal runtime/);
-  draft.paths[1]!.expectedRuntime = 'cd'.repeat(16);
-  draft.strategy = 'bond';
-  const bonded = buildRouteIntent(draft, null, catalog);
-  assert.equal(bonded.strategy, 'bond');
-  assert.equal('peak_targets' in bonded, false);
 });
 
-test('editing keeps the ID and round-trips a saved intent', () => {
-  const saved = buildRouteIntent({ ...newRouteDraft(null), id: 'r', name: 'R', terminalNodeId: RELAY, locator: '198.51.100.7:443' }, null, catalog);
-  const view = { ...saved, bound_inbounds: [] };
-  assert.deepEqual(buildRouteIntent(newRouteDraft(view), view, catalog), saved);
+test('one path is always the selector, whatever the draft held', () => {
+  const draft = { ...newRouteDraft(null), id: 'one', name: 'One', terminalNodeId: EXIT, strategy: 'race' as const };
+  assert.equal(buildRouteIntent(draft, null, catalog).strategy, 'selector');
 });
 
-test('messages follow the screen language when a translator is passed', () => {
-  const ko = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('ko', key, vars);
-  const draft = { ...newRouteDraft(null), id: 'r', name: 'R', mode: 'paths' as const };
-  draft.paths = [{ id: 'p1', expectedRuntime: 'cd'.repeat(16), hops: [{ nodeId: 'bad', inboundId: 'node-in', locator: '198.51.100.7:443', sourceIp: '' }] }];
-  assert.throws(() => buildRouteIntent(draft, null, catalog, ko), /^Error: 패스 p1, 홉 1: 노드 ID를 입력하세요\.$/);
+test('paths are checked before the daemon sees them', () => {
+  const base = { ...newRouteDraft(null), id: 'bad', name: 'Bad', terminalNodeId: EXIT };
+  assert.throws(() => buildRouteIntent({ ...base, terminalNodeId: '' }, null, catalog), /exit node/);
+  assert.throws(() => buildRouteIntent({ ...base, terminalNodeId: LOCAL }, null, catalog), /cannot end at this node/);
+  assert.throws(() => buildRouteIntent({ ...base, paths: [{ id: 'p', via: [LOCAL] }] }, null, catalog), /twice or return/);
+  assert.throws(() => buildRouteIntent({ ...base, paths: [{ id: 'p', via: [''] }] }, null, catalog), /choose node 1/);
+  assert.throws(() => buildRouteIntent({ ...base, paths: [{ id: 'p', via: [RELAY, node('d'), node('e')] }] }, null, catalog), /1 to 3 hops/);
+  assert.throws(() => buildRouteIntent({ ...base, paths: [{ id: 'p', via: [] }, { id: 'q', via: [] }] }, null, catalog), /same way/);
+  assert.throws(() => buildRouteIntent({ ...base, paths: [{ id: 'p', via: [] }, { id: 'p', via: [RELAY] }] }, null, catalog), /unique/);
+  assert.throws(() => buildRouteIntent({ ...base, tcp: false }, null, catalog), /TCP, UDP or both/);
+});
+
+test('an edit keeps the route enabled state and reads paths back', () => {
+  const existing = {
+    id: 'kept', name: 'Kept', enabled: false, terminal_node_id: EXIT, networks: ['udp' as const], strategy: 'race' as const,
+    paths: [{ id: 'a', hops: [{ node_id: EXIT }] }, { id: 'b', hops: [{ node_id: RELAY }, { node_id: EXIT }] }], bound_inbounds: [],
+  };
+  const draft = newRouteDraft(existing);
+  assert.deepEqual(draft.paths, [{ id: 'a', via: [] }, { id: 'b', via: [RELAY] }]);
+  assert.equal(buildRouteIntent(draft, existing, catalog).enabled, false);
+});
+
+test('route nodes come from the directory with a usable tier, never this node', () => {
+  const tree: TreeView = {
+    tree: 'realm-aaaaaaaaaaaaaaaaaaaaaaaaaa', self_realm: 'realm-aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    realms: [{ realm_id: 'realm-aaaaaaaaaaaaaaaaaaaaaaaaaa', tree: 'x', name: 'Home', last_layer: false, held: true, members: 3, members_online: 3, members_behind: 0 }],
+    nodes: [
+      { node_id: LOCAL, realm_id: 'realm-aaaaaaaaaaaaaaaaaaaaaaaaaa', self: true, tier: 'member', online: true, behind: false, public_address: false, transit: { serve: true, port_mapping: false }, addresses: [], link: { shape: 'none' } },
+      { node_id: EXIT, display_name: 'tokyo', realm_id: 'realm-aaaaaaaaaaaaaaaaaaaaaaaaaa', tier: 'member', online: false, behind: false, public_address: true, transit: { serve: true, port_mapping: false }, addresses: [], link: { shape: 'none' } },
+      { node_id: RELAY, realm_id: 'realm-aaaaaaaaaaaaaaaaaaaaaaaaaa', tier: 'visible', online: true, behind: false, public_address: true, transit: { serve: true, port_mapping: false }, addresses: [], link: { shape: 'none' } },
+    ],
+  };
+  assert.deepEqual(routeNodes([tree]).map((item) => [item.name, item.realmName, item.tier, item.online]), [['tokyo', 'Home', 'member', false]]);
+});
+
+test('messages are translated', () => {
+  const zh = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('zh', key, vars);
+  assert.throws(() => buildRouteIntent({ ...newRouteDraft(null), id: 'x', name: 'X' }, null, catalog, zh), /出口节点/);
 });

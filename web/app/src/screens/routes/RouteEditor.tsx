@@ -1,60 +1,54 @@
+/* The route editor (16 §6.2), top to bottom: name and what it carries; the
+ * exit node, picked from the realm directory with its tier; the paths, one
+ * automatic path by default and hand-written ones only when wanted; the
+ * strategy, only once there are two paths. Which inbound and address each
+ * hop uses is the daemon's derivation and is never typed in. */
 import {
-  Button, Checkbox, Code, Combobox, Field, Fieldset, FormGrid, IconPlus, IconTrash, InlineMessage, Input,
-  Row, SegmentedControl, Select, Switch, Tooltip,
+  Button, Checkbox, ChainBuilder, Combobox, Field, Fieldset, FormGrid, IconPlus, IconTrash, InlineMessage, Input,
+  Row, SegmentedControl,
 } from '@stratum/ui';
-import type { SelectOption } from '@stratum/ui';
-import type { RouteIntentView, RoutesResponse, RouteStrategy } from '../../api/routes';
+import type { ChainOption, SelectOption } from '@stratum/ui';
+import type { RouteIntentView, RoutesResponse } from '../../api/routes';
 import { useT } from '../../i18n';
-import { bindingForPeer, blankHop, STRATEGY_HINT, STRATEGY_LABEL, type HopDraft, type PathDraft, type RouteDraft } from './routeDraft';
+import { TierBadge } from '../../components/TierBadge';
+import { tierText } from '../../components/tier';
+import { STRATEGY_HINT, STRATEGY_LABEL, nextPathId, type RouteDraft, type RouteNode } from './routeDraft';
 
 interface Props {
   existing: RouteIntentView | null;
   draft: RouteDraft;
   onChange: (draft: RouteDraft) => void;
   catalog: RoutesResponse;
+  /** Nodes from the realm directory, or null when it could not be read. */
+  nodes: RouteNode[] | null;
 }
 
 const grid = { display: 'grid', gap: 'var(--stratum-space-7)' } as const;
 
-export function RouteEditor({ existing, draft, onChange, catalog }: Props) {
-  const { t, tx } = useT();
+export function RouteEditor({ existing, draft, onChange, catalog, nodes }: Props) {
+  const { t } = useT();
   const set = <K extends keyof RouteDraft>(key: K, value: RouteDraft[K]) => onChange({ ...draft, [key]: value });
-  const peerName = (nodeId: string) => {
-    const peer = catalog.peers.find((item) => item.node_id === nodeId);
-    return peer ? peer.display_name || peer.name : null;
+  const label = (node: RouteNode) => node.name || node.nodeId.slice(17, 25);
+  const tierWord = (node: RouteNode) => {
+    const text = tierText({ tier: node.tier, first_hop_realm: node.firstHopRealm }, nodes?.find((item) => item.realmId === node.firstHopRealm)?.realmName);
+    return text ? t(text.label, text.vars) : '';
   };
-  const dialable = catalog.peers.filter((peer) => peer.can_dial_outbound);
-  const terminalOptions: SelectOption[] = catalog.peers.map((peer) => ({
-    value: peer.node_id,
-    label: peer.display_name || peer.name,
-    description: peer.can_dial_outbound ? (peer.enabled ? peer.node_id.slice(0, 28) + '…' : t('routes.ed.peerDisabled')) : t('routes.ed.peerNoDial'),
-    disabled: !peer.can_dial_outbound,
+  const exitOptions: SelectOption[] = (nodes ?? []).map((node) => ({
+    value: node.nodeId, label: label(node), group: node.realmName,
+    description: `${tierWord(node)}${node.online ? '' : ` · ${t('realm.offline')}`}`,
   }));
-  const nodeOptions = catalog.peers.map((peer) => ({ value: peer.node_id, label: peer.display_name || peer.name, description: peer.node_id }));
-
-  const setPath = (index: number, path: PathDraft) => set('paths', draft.paths.map((item, at) => at === index ? path : item));
-  const setHop = (pathIndex: number, hopIndex: number, patch: Partial<HopDraft>) => {
-    const path = draft.paths[pathIndex]!;
-    const hops = path.hops.map((hop, at) => at === hopIndex ? { ...hop, ...patch } : hop);
-    setPath(pathIndex, { ...path, hops });
-  };
-  // Choosing a known peer fills what its configuration already says.
-  const chooseHopNode = (pathIndex: number, hopIndex: number, nodeId: string) => {
-    const peer = catalog.peers.find((item) => item.node_id === nodeId);
-    const patch: Partial<HopDraft> = { nodeId };
-    if (hopIndex === 0) {
-      const binding = bindingForPeer(peer, catalog);
-      if (binding?.remote_inbound_id) patch.inboundId = binding.remote_inbound_id;
-    }
-    setHop(pathIndex, hopIndex, patch);
-  };
-  const pinnedRuntime = (path: PathDraft) => {
-    const binding = bindingForPeer(catalog.peers.find((peer) => peer.node_id === path.hops[0]?.nodeId), catalog);
-    return path.hops.length === 1 ? binding?.expected_runtime_instance_id ?? '' : '';
-  };
-  const nextPathId = () => {
-    for (let n = draft.paths.length + 1; ; n++) if (!draft.paths.some((path) => path.id === `path-${n}`)) return `path-${n}`;
-  };
+  // A node no longer in the directory still shows as what it is.
+  if (draft.terminalNodeId && !exitOptions.some((option) => option.value === draft.terminalNodeId)) {
+    exitOptions.unshift({ value: draft.terminalNodeId, label: draft.terminalNodeId.slice(17, 25), description: t('routes.ed.notInDirectory') });
+  }
+  const terminal = nodes?.find((node) => node.nodeId === draft.terminalNodeId) ?? null;
+  const viaOptions = (chain: readonly string[]): ChainOption[] => (nodes ?? [])
+    .filter((node) => node.nodeId !== draft.terminalNodeId)
+    .map((node) => ({
+      value: node.nodeId, label: label(node), group: node.realmName, description: tierWord(node),
+      disabled: chain.includes(node.nodeId), disabledReason: t('routes.ed.alreadyInPath'),
+    }));
+  const setPath = (index: number, via: string[]) => set('paths', draft.paths.map((path, at) => at === index ? { ...path, via } : path));
 
   return (
     <div style={{ display: 'grid', gap: 'var(--stratum-space-10)' }}>
@@ -69,116 +63,71 @@ export function RouteEditor({ existing, draft, onChange, catalog }: Props) {
               <Input value={draft.name} fullWidth onChange={(event) => set('name', event.currentTarget.value)} />
             </Field>
           </FormGrid>
-          <FormGrid columns={2}>
-            <Field label={t('routes.ed.carries')} group>
-              <Row gap="var(--stratum-space-8)">
-                <Checkbox checked={draft.tcp} onCheckedChange={(value) => set('tcp', value === true)}>TCP</Checkbox>
-                <Checkbox checked={draft.udp} onCheckedChange={(value) => set('udp', value === true)}>UDP</Checkbox>
-              </Row>
-            </Field>
-            <Field label={t('routes.ed.enabled')} orientation="horizontal">
-              <Switch checked={draft.enabled} aria-label={t('routes.ed.enabledLabel')} onCheckedChange={(enabled) => set('enabled', enabled)} />
-            </Field>
-          </FormGrid>
+          <Field label={t('routes.ed.carries')} group>
+            <Row gap="var(--stratum-space-8)">
+              <Checkbox checked={draft.tcp} onCheckedChange={(value) => set('tcp', value === true)}>TCP</Checkbox>
+              <Checkbox checked={draft.udp} onCheckedChange={(value) => set('udp', value === true)}>UDP</Checkbox>
+            </Row>
+          </Field>
         </div>
       </Fieldset>
 
       <Fieldset legend={t('routes.ed.exit')}>
         <div style={grid}>
-          <SegmentedControl label={t('routes.ed.kind')} value={draft.mode} fullWidth onValueChange={(value) => set('mode', value as RouteDraft['mode'])} items={[
-            { value: 'direct', children: t('routes.ed.kindDirect') },
-            { value: 'paths', children: t('routes.ed.kindPaths') },
-          ]} />
-          {draft.mode === 'direct' ? <>
-            {!dialable.length && <InlineMessage variant="info">{t('routes.ed.noDialable')}</InlineMessage>}
-            <Field label={t('routes.ed.peer')} required description={t('routes.ed.peerHelp')}>
-              <Select options={terminalOptions} value={draft.terminalNodeId || null} aria-label={t('routes.ed.exitPeer')} fullWidth placeholder={t('routes.ed.choosePeer')}
-                onChange={(value) => set('terminalNodeId', value ?? '')} />
-            </Field>
-            <FormGrid columns={2}>
-              <Field label={t('routes.ed.address')} required description={t('routes.ed.addressHelp')}>
-                <Input value={draft.locator} fullWidth spellCheck={false} placeholder="203.0.113.5:443"
-                  onChange={(event) => set('locator', event.currentTarget.value)} />
-              </Field>
-              <Field label={t('routes.ed.sourceAddress')} optional description={t('routes.ed.sourceAddressHelp')}>
-                <Input value={draft.sourceIp} fullWidth spellCheck={false} onChange={(event) => set('sourceIp', event.currentTarget.value)} />
-              </Field>
-            </FormGrid>
-          </> : <>
-            <Field label={t('routes.ed.strategy')} group description={t(STRATEGY_HINT[draft.strategy])}>
-              <SegmentedControl label={t('routes.ed.pathStrategy')} value={draft.strategy} fullWidth onValueChange={(value) => set('strategy', value as RouteStrategy)}
-                items={catalog.limits.v2_strategies.map((value) => ({ value, children: t(STRATEGY_LABEL[value]) }))} />
-            </Field>
-            {draft.paths.map((path, index) => {
-              const pinned = pinnedRuntime(path);
-              return (
-                <Fieldset key={index} legend={t('routes.ed.pathN', { n: index + 1 })} variant="card" size="sm">
-                  <div style={grid}>
-                    <FormGrid columns={2}>
-                      <Field label={t('routes.ed.pathId')} required>
-                        <Input value={path.id} fullWidth spellCheck={false} onChange={(event) => {
-                          const id = event.currentTarget.value;
-                          setPath(index, { ...path, id });
-                        }} />
-                      </Field>
-                      <Field label={t('routes.ed.runtime')} required description={pinned ? t('routes.ed.runtimePinned') : t('routes.ed.runtimeHelp')}>
-                        <Row gap="var(--stratum-space-4)" wrap={false}>
-                          <Input value={path.expectedRuntime} fullWidth spellCheck={false} style={{ fontFamily: 'var(--stratum-font-mono)' }}
-                            onChange={(event) => setPath(index, { ...path, expectedRuntime: event.currentTarget.value })} />
-                          {pinned && pinned !== path.expectedRuntime && <Button type="button" size="sm" variant="subtle"
-                            onClick={() => setPath(index, { ...path, expectedRuntime: pinned })}>{t('routes.ed.usePinned')}</Button>}
-                        </Row>
-                      </Field>
-                    </FormGrid>
-                    {path.hops.map((hop, at) => {
-                      const known = peerName(hop.nodeId);
-                      return (
-                        <div key={at} style={{ display: 'grid', gap: 'var(--stratum-space-5)', paddingInlineStart: 'var(--stratum-space-6)', borderInlineStart: '2px solid var(--stratum-border-subtle)' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--stratum-space-4)' }}>
-                            <strong style={{ fontSize: 'var(--stratum-text-sm)' }}>
-                              {at === 0 ? t('routes.ed.firstHop') : at === path.hops.length - 1 ? t('routes.ed.exitHop') : t('routes.ed.relayN', { n: at })}
-                              {known && <span style={{ color: 'var(--stratum-text-muted)', fontWeight: 'normal' }}> · {known}</span>}
-                            </strong>
-                            {path.hops.length > 1 && <Tooltip trigger={<Button type="button" size="xs" variant="ghost" iconOnly icon={<IconTrash />} aria-label={t('routes.ed.removeHopLabel', { hop: at + 1, path: index + 1 })}
-                              onClick={() => setPath(index, { ...path, hops: path.hops.filter((_, i) => i !== at) })} />}>{t('routes.ed.removeHop')}</Tooltip>}
-                          </div>
-                          <Field label={t('routes.ed.node')} required>
-                            <Combobox options={at === 0 ? nodeOptions.filter((option) => dialable.some((peer) => peer.node_id === option.value)) : nodeOptions}
-                              value={hop.nodeId || null} allowCustomValue fullWidth aria-label={t('routes.ed.nodeOfHop', { hop: at + 1 })} placeholder={t('routes.ed.nodePlaceholder')}
-                              onChange={(value) => chooseHopNode(index, at, value ?? '')} />
-                          </Field>
-                          <FormGrid columns={at === 0 ? 3 : 2}>
-                            <Field label={t('routes.ed.inbound')} required description={at === 0 ? t('routes.ed.inboundFirst') : t('routes.ed.inboundRelay')}>
-                              <Input value={hop.inboundId} fullWidth spellCheck={false} onChange={(event) => setHop(index, at, { inboundId: event.currentTarget.value })} />
-                            </Field>
-                            <Field label={t('routes.ed.address')} required>
-                              <Input value={hop.locator} fullWidth spellCheck={false} placeholder={t('routes.ed.addressPlaceholder')} onChange={(event) => setHop(index, at, { locator: event.currentTarget.value })} />
-                            </Field>
-                            {at === 0 && <Field label={t('routes.ed.source')} optional>
-                              <Input value={hop.sourceIp} fullWidth spellCheck={false} onChange={(event) => setHop(index, at, { sourceIp: event.currentTarget.value })} />
-                            </Field>}
-                          </FormGrid>
-                        </div>
-                      );
-                    })}
-                    <Row gap="var(--stratum-space-6)">
-                      <Button type="button" size="sm" variant="subtle" icon={<IconPlus />} disabled={path.hops.length >= catalog.limits.max_hops}
-                        onClick={() => setPath(index, { ...path, hops: [...path.hops, blankHop()] })}>{t('routes.ed.addHop')}</Button>
-                      {draft.paths.length > 1 && <Button type="button" size="sm" variant="ghost" icon={<IconTrash />}
-                        onClick={() => set('paths', draft.paths.filter((_, i) => i !== index))}>{t('routes.ed.removePath')}</Button>}
-                    </Row>
-                  </div>
-                </Fieldset>
-              );
-            })}
-            <Row gap="var(--stratum-space-6)">
-              <Button type="button" size="sm" variant="subtle" icon={<IconPlus />} disabled={draft.paths.length >= catalog.limits.max_paths}
-                onClick={() => set('paths', [...draft.paths, { id: nextPathId(), expectedRuntime: draft.paths[0]?.expectedRuntime ?? '', hops: [blankHop()] }])}>{t('routes.ed.addPath')}</Button>
-              {draft.paths.length > 0 && <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>
-                {tx('routes.ed.endsAt', { node: <Code variant="plain">{peerName(draft.paths[0]!.hops.at(-1)?.nodeId ?? '') ?? (draft.paths[0]!.hops.at(-1)?.nodeId.slice(0, 24) || t('routes.ed.notSet'))}</Code> })}
-              </span>}
+          {nodes !== null && nodes.length === 0 && <InlineMessage variant="info">{t('routes.ed.noNodes')}</InlineMessage>}
+          <Field label={t('routes.ed.exitNode')} required description={t('routes.ed.exitNodeHelp')}>
+            <Combobox options={exitOptions} value={draft.terminalNodeId || null} fullWidth aria-label={t('routes.ed.exitNode')}
+              placeholder={t('routes.ed.chooseExit')} loading={nodes === null} emptyLabel={t('routes.ed.noNodes')}
+              onChange={(value) => onChange({ ...draft, terminalNodeId: value ?? '', paths: draft.paths.map((path) => ({ ...path, via: path.via.filter((node) => node !== value) })) })} />
+          </Field>
+          {terminal && (
+            <Row gap="var(--stratum-space-4)">
+              <TierBadge fields={{ tier: terminal.tier, first_hop_realm: terminal.firstHopRealm }}
+                firstHopName={nodes?.find((node) => node.realmId === terminal.firstHopRealm)?.realmName} />
+              {terminal.tier === 'via_forward' && (
+                <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>
+                  {t('routes.ed.handoff', { realm: nodes?.find((node) => node.realmId === terminal.firstHopRealm)?.realmName ?? terminal.firstHopRealm ?? '' })}
+                </span>
+              )}
             </Row>
-          </>}
+          )}
+        </div>
+      </Fieldset>
+
+      <Fieldset legend={t('routes.ed.paths')}>
+        <div style={grid}>
+          {draft.paths.map((path, index) => (
+            <Fieldset key={path.id} legend={index === 0 && path.via.length === 0 ? t('routes.ed.autoPath') : t('routes.ed.pathN', { n: index + 1 })} variant="card" size="sm">
+              <div style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
+                {/* The automatic path names only the exit: the daemon goes direct
+                  * first and through transit if it must. A hand-written path lists
+                  * the nodes to pass. */}
+                {index === 0 && path.via.length === 0
+                  ? <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-sm)' }}>{t('routes.ed.autoPathHelp')}</span>
+                  : <ChainBuilder size="sm" label={t('routes.ed.viaNodes')} steps={path.via} onStepsChange={(via) => setPath(index, via)}
+                    resolveOptions={(chain) => viaOptions(chain)} maxSteps={Math.max(1, catalog.limits.max_hops - 1)} minSteps={1}
+                    placeholder={t('routes.ed.chooseVia')} labelAdd={t('routes.ed.addVia')} labelEmptyChain={t('routes.ed.noVia')}
+                    showPreview={false} />}
+                <Row gap="var(--stratum-space-4)" justify="space-between">
+                  <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>
+                    {t('routes.ed.endsAtExit', { node: terminal ? label(terminal) : t('routes.ed.notSet') })}
+                  </span>
+                  {draft.paths.length > 1 && <Button type="button" size="sm" variant="ghost" icon={<IconTrash />}
+                    onClick={() => set('paths', draft.paths.filter((_, at) => at !== index))}>{t('routes.ed.removePath')}</Button>}
+                </Row>
+              </div>
+            </Fieldset>
+          ))}
+          <Row gap="var(--stratum-space-6)">
+            <Button type="button" size="sm" variant="subtle" icon={<IconPlus />} disabled={draft.paths.length >= catalog.limits.max_paths}
+              onClick={() => set('paths', [...draft.paths, { id: nextPathId(draft), via: [''] }])}>{t('routes.ed.addPath')}</Button>
+          </Row>
+          {draft.paths.length > 1 && (
+            <Field label={t('routes.ed.strategy')} group description={t(STRATEGY_HINT[draft.strategy])}>
+              <SegmentedControl label={t('routes.ed.pathStrategy')} value={draft.strategy} fullWidth onValueChange={(value) => set('strategy', value as RouteDraft['strategy'])}
+                items={catalog.limits.strategies.map((value) => ({ value, children: t(STRATEGY_LABEL[value]) }))} />
+            </Field>
+          )}
         </div>
       </Fieldset>
     </div>
