@@ -2,7 +2,6 @@ package dataplane
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -49,23 +48,22 @@ func TestRemoteEgressIsDeniedWithoutNodePrincipals(t *testing.T) {
 	}
 }
 
-// A route lane through intermediate nodes was a relay circuit. Without it
-// the lane would end and exit at its first hop, so it is refused before any
-// outbound is pinned, and the route's lease is released exactly once.
-func TestMultiHopRouteLaneFailsClosed(t *testing.T) {
+// A route lane through intermediate nodes is a nested outbound chain that
+// reaches the terminal itself (13 §6.1), so it is pinned like a direct
+// lane; nothing turns it into a relay circuit or an exit at its first hop.
+func TestMultiHopRouteLaneIsPinnedLikeADirectOne(t *testing.T) {
 	binding := xrayconfig.DirectRouteBinding{ID: "route", Strategy: "selector", Lanes: []xrayconfig.RouteLane{
-		{ID: "direct", OutboundTag: "lane-direct", Path: configstore.RoutePath{ID: "direct", Hops: []configstore.RouteHop{{NodeID: "node-0000000000000000000000000000000b"}}}},
 		{ID: "relayed", OutboundTag: "lane-relayed", Path: configstore.RoutePath{ID: "relayed", Hops: []configstore.RouteHop{
 			{NodeID: "node-0000000000000000000000000000000c"},
 			{NodeID: "node-0000000000000000000000000000000b"},
 		}}},
 	}}
 	released := 0
-	// The plane has no Xray runtime, so reaching a pin fails with another error.
 	carrier, err := (&Plane{}).routeCarrierLocked(context.Background(), nil, binding, "tcp", nil, func() error { released++; return nil })
-	if !errors.Is(err, errMultiHopLane) || carrier != nil {
-		t.Fatalf("multi-hop lane = %v, %v; want errMultiHopLane", carrier, err)
+	if err != nil || carrier == nil || len(carrier.Children) != 1 || carrier.Children[0].Name != "relayed" {
+		t.Fatalf("multi-hop lane = %+v, %v", carrier, err)
 	}
+	releaseCarrierTree(carrier)
 	if released != 1 {
 		t.Fatalf("route lease released %d times, want 1", released)
 	}
