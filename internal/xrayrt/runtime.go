@@ -50,6 +50,8 @@ type Runtime struct {
 	manager         *Manager
 	inbound         featureinbound.Manager
 	inboundContext  context.Context
+	// unregisterDialer removes the instance from the dialer proxy managers.
+	unregisterDialer func()
 
 	inboundMu           sync.Mutex
 	inboundConfigs      []*core.InboundHandlerConfig
@@ -101,6 +103,15 @@ func StartRuntime(ctx context.Context, options ...StartOptions) (*Runtime, error
 	if err != nil {
 		return nil, fmt.Errorf("xrayrt: create Xray instance: %w", err)
 	}
+	// core.New pointed Xray's system dialer at this instance alone; point it
+	// at every live runtime again (dialer_proxy.go).
+	unregisterDialer := dialerProxies.register(instance)
+	started := false
+	defer func() {
+		if !started {
+			unregisterDialer()
+		}
+	}()
 	if opts.DefaultOutbound != nil {
 		feature := instance.GetFeature(featureoutbound.ManagerType())
 		outboundManager, ok := feature.(featureoutbound.Manager)
@@ -172,15 +183,17 @@ func StartRuntime(ctx context.Context, options ...StartOptions) (*Runtime, error
 		return nil, errors.New("xrayrt: inbound creation context belongs to another core")
 	}
 	runtime := &Runtime{
-		decorateInbound: opts.InboundContext,
-		instance:        instance,
-		manager:         manager,
-		inbound:         inboundManager,
-		inboundContext:  creation.Context,
+		decorateInbound:  opts.InboundContext,
+		instance:         instance,
+		manager:          manager,
+		inbound:          inboundManager,
+		inboundContext:   creation.Context,
+		unregisterDialer: unregisterDialer,
 	}
 	if err := runtime.ReplaceInbounds(ctx, opts.Inbounds, InboundOptions{InstanceTags: opts.InboundInstanceTags}); err != nil {
 		return nil, errors.Join(fmt.Errorf("xrayrt: install initial inbounds: %w", err), runtime.Close())
 	}
+	started = true
 	return runtime, nil
 }
 
@@ -756,6 +769,9 @@ func (r *Runtime) beginCoreClose(cause error) <-chan struct{} {
 
 func (r *Runtime) closeCore(managerErr error, done chan struct{}) {
 	closeErr := managerErr
+	if r.unregisterDialer != nil {
+		r.unregisterDialer()
+	}
 	if r.instance != nil {
 		closeErr = errors.Join(closeErr, r.instance.Close())
 	}
