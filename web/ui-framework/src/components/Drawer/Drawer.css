@@ -178,10 +178,17 @@
   }
 
   /* -- Header --------------------------------------------------------------- */
+  /* Title, actions and close share the first row; the description takes the
+   * whole second row. With the description beside the actions, a line that
+   * cannot wrap (an identifier) ran on under the action button: the heading
+   * shrank, its content did not. Below them it has the sheet's full width.
+   * The two trailing tracks are empty when there are no actions or no close
+   * button, so the spacing is a margin on the items, not a column gap. */
   .stratum-drawer__header {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--stratum-space-6);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    row-gap: var(--stratum-space-2);
     padding: var(--_pad) var(--_pad) var(--stratum-space-6);
   }
 
@@ -199,20 +206,21 @@
   }
 
   .stratum-drawer__actions {
+    grid-area: 1 / 2;
     display: flex;
-    flex: 0 0 auto;
     align-items: center;
     gap: var(--stratum-space-3);
+    margin-inline-start: var(--stratum-space-6);
   }
 
+  /* The title and description are laid out by the header's grid. */
   .stratum-drawer__heading {
-    display: grid;
-    gap: var(--stratum-space-2);
-    flex: 1 1 auto;
-    min-width: 0;
+    display: contents;
   }
 
   .stratum-drawer__title {
+    grid-area: 1 / 1;
+    min-width: 0;
     margin: 0;
     font-size: var(--stratum-text-lg);
     font-weight: var(--stratum-weight-semibold);
@@ -221,15 +229,22 @@
   }
 
   .stratum-drawer__description {
+    grid-area: 2 / 1 / 3 / -1;
+    min-width: 0;
     margin: 0;
     font-size: var(--stratum-text-sm);
     line-height: var(--stratum-leading-snug);
     color: var(--stratum-text-secondary);
   }
 
+  /* A hidden title leaves the first row to the description. */
+  .stratum-drawer__title.stratum-visually-hidden + .stratum-drawer__description {
+    grid-area: 1 / 1;
+  }
+
   .stratum-drawer__close {
-    flex-shrink: 0;
-    margin-inline-start: auto;
+    grid-area: 1 / 3;
+    margin-inline-start: var(--stratum-space-6);
   }
 
   /* -- Body ----------------------------------------------------------------- */
