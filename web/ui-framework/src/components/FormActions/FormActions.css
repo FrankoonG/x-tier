@@ -74,8 +74,10 @@
 
   /* Roughly the width below which two buttons plus their gap stop reading as
    * a row. It is a literal because container query conditions cannot resolve
-   * custom properties, so there is no token to point at here. */
-  @container stratum-form-actions (max-width: 22rem) {
+   * custom properties, so there is no token to point at here. At 22rem the
+   * footer of a small dialog (about 21.5rem inside) stacked Cancel over the
+   * primary, full width, beside a field one line tall. */
+  @container stratum-form-actions (max-width: 20rem) {
     .stratum-form-actions[data-stack='auto'] > * {
       flex: 1 1 100%;
     }
