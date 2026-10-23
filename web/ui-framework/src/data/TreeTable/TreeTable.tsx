@@ -1,6 +1,7 @@
 import { forwardRef, useMemo, useRef } from 'react';
 import type {
   FocusEvent,
+  CSSProperties,
   ForwardedRef,
   HTMLAttributes,
   KeyboardEvent,
@@ -12,6 +13,7 @@ import type {
 import clsx from 'clsx';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import { useControllableState } from '../../hooks/useControllableState';
+import { useMeasure } from '../../hooks/useMeasure';
 import { isInteractiveDescendant } from '../selection';
 import { closestRow, rowIndexOf, useRowNavigation } from '../rowNavigation';
 import {
@@ -117,6 +119,11 @@ export interface TreeTableProps<T> extends Omit<HTMLAttributes<HTMLTableElement>
   bordered?: boolean;
   /** Draws the list surface (border and radius) DataTable uses on a list page. */
   framed?: boolean;
+  /**
+   * Below this container width (px), rows become cards of label / value
+   * pairs, as DataTable's `stackBelow`; the hierarchy stays as indentation.
+   */
+  stackBelow?: number;
   onRowClick?: (
     row: T,
     info: TreeRowInfo,
@@ -197,6 +204,7 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
     zebra = false,
     bordered = false,
     framed = false,
+    stackBelow,
     onRowClick,
     selection,
     labelSelectAll = strings.selectAll,
@@ -375,6 +383,11 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
     ...style,
   };
 
+  const { ref: measureRef, size } = useMeasure<HTMLDivElement>();
+  const stacked = stackBelow !== undefined && size !== null && size.width < stackBelow;
+  const labelOf = (column: TableColumn<T>) =>
+    column.headerLabel ?? (typeof column.header === 'string' ? column.header : undefined);
+
   const table = (
     <table
       // Placed before the spread: after it, the `undefined` branches would win
@@ -394,6 +407,7 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
       data-sticky-header={stickyHeader || undefined}
       data-interactive
       data-guides={guides}
+      data-stacked={stacked || undefined}
       className={clsx('stratum-table', 'stratum-tree-table', className)}
       style={rootStyle}
     >
@@ -487,6 +501,7 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
                 aria-selected={hasSelection ? isSelected : undefined}
                 tabIndex={index === Math.max(nav.activeIndex, 0) ? 0 : -1}
                 className={clsx('stratum-table__row', rowClassName?.(node.row, node))}
+                style={stacked ? ({ '--stratum-tree-level': node.level } as CSSProperties) : undefined}
               >
                 {selection && (
                   <td
@@ -518,6 +533,7 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
                       data-align={column.align}
                       data-sticky={cell?.sticky}
                       data-sticky-edge={cell?.edge || undefined}
+                      data-label={stacked && !isTreeColumn ? labelOf(column) : undefined}
                       style={cell?.style}
                     >
                       {isTreeColumn ? (
@@ -556,7 +572,8 @@ const TreeTableRoot = forwardRef(function TreeTable<T>(
   );
   // The list-page frame DataTable draws, so a tree list reads as one of the
   // panel's lists rather than a bare table on the page background.
-  return framed ? <div className="stratum-tree-table__surface">{table}</div> : table;
+  if (!framed && stackBelow === undefined) return table;
+  return <div ref={measureRef} className={clsx(framed && 'stratum-tree-table__surface')}>{table}</div>;
 });
 
 export const TreeTable = TreeTableRoot as <T>(

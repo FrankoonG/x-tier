@@ -114,7 +114,7 @@ export function Realms() {
         <Button size="sm" variant="primary" icon={<IconPlus />} disabled={!realms} onClick={() => setCreating(true)}>{t('realm.create')}</Button>
       </>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button size="sm" variant="default" onClick={() => void read.reload()}>{t('realm.tryAgain')}</Button>} />}
-      <TreeTable framed data={rows} columns={columns} rowKey={(row) => row.realm.realm_id} getChildren={(row) => row.children}
+      <TreeTable framed stackBelow={720} data={rows} columns={columns} rowKey={(row) => row.realm.realm_id} getChildren={(row) => row.children}
         expanded={expanded ?? allIds} onExpandedChange={setExpanded}
         onRowClick={(row) => open(row.realm.realm_id)} loading={read.pristine && read.loading}
         labelExpand={t('realm.tree.expand')} labelCollapse={t('realm.tree.collapse')} aria-label={t('realm.overview.caption')}

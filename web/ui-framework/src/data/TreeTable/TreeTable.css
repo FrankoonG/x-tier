@@ -29,6 +29,20 @@
   .stratum-tree-table__surface > .stratum-table {
     inline-size: 100%;
   }
+  .stratum-tree-table__surface:has(> .stratum-table[data-stacked]) {
+    overflow: visible;
+    background: transparent;
+    border: 0;
+  }
+
+  /* Stacked (stackBelow): Table.css turns rows into cards; the hierarchy is
+   * the card's indent rather than guide lines that no longer meet. */
+  .stratum-tree-table[data-stacked] .stratum-table__row {
+    margin-inline-start: calc(var(--stratum-tree-level, 0) * var(--stratum-space-6));
+  }
+  .stratum-tree-table[data-stacked] .stratum-tree-table__guides {
+    display: none;
+  }
 
   .stratum-tree-table {
     --stratum-tree-indent: 20px;
