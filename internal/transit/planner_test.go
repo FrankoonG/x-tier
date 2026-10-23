@@ -288,7 +288,8 @@ func TestPlannerNestsWhenTheRelayRefusesOrCannotBeReachedOnItsPort(t *testing.T)
 		f.refuse[f.relays[0]] = "transit.capacity"
 		f.allow("direct r", "mapped r1@", "nested r1>")
 		got := f.realise(f.tn)
-		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) || got.RelayInbound != "r1-main" || got.RelayAddress != "198.51.100.10:443" {
+		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) || got.RelayInbound != "r1-main" || got.RelayAddress != "198.51.100.10:443" ||
+			got.Fallback != route.FallbackMappingRefused {
 			t.Fatalf("realisation %+v", got)
 		}
 		if f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {
@@ -332,7 +333,7 @@ func TestPlannerNestsWhenTheRelayRefusesOrCannotBeReachedOnItsPort(t *testing.T)
 		f := newPlanFixture(t)
 		f.allow("direct r", "nested r1>")
 		got := f.realise(f.tn)
-		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) {
+		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) || got.Fallback != route.FallbackMappingUnreachable {
 			t.Fatalf("realisation %+v", got)
 		}
 		if !f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {

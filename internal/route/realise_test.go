@@ -98,7 +98,8 @@ func TestRealiseAutomaticShapes(t *testing.T) {
 			[]HopPlan{{Node: "C2", Address: "203.0.113.10:41234", Shape: ShapeRelay}, {Node: "D2", InboundID: "node-main", Address: "10.0.0.20:443", Shape: ShapeMapped}},
 		},
 		"nested through C2": {
-			Realisation{Shape: ShapeNested, Relay: "C2", RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-quic", Address: "203.0.113.10:8443"},
+			Realisation{Shape: ShapeNested, Relay: "C2", RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-quic", Address: "203.0.113.10:8443",
+				Fallback: FallbackMappingUnreachable},
 			[]HopPlan{{Node: "C2", InboundID: "node-main", Address: "203.0.113.10:443", Shape: ShapeDirect}, {Node: "D2", InboundID: "node-quic", Address: "203.0.113.10:8443", Shape: ShapeNested}},
 		},
 	} {
@@ -123,6 +124,10 @@ func TestRealiseAutomaticShapes(t *testing.T) {
 			}
 			if plan.Paths[0].RendrTerminal != "D2" || len(r.observed) != 1 || len(r.observed[0].Hops) != len(tc.want) {
 				t.Fatalf("terminal %q observed %+v", plan.Paths[0].RendrTerminal, r.observed)
+			}
+			// A nesting that falls back from the relay's mapping says so.
+			if plan.Paths[0].Fallback != tc.choice.Fallback {
+				t.Fatalf("fallback %q, want %q", plan.Paths[0].Fallback, tc.choice.Fallback)
 			}
 		})
 	}

@@ -93,6 +93,9 @@ type PathPlan struct {
 	// Error is set on an explained path that cannot be used, never on a
 	// path a route carries traffic on.
 	Error *PathError `json:"error,omitempty"`
+	// Fallback says why an automatic path nests through a relay that
+	// offers port mapping (Realisation.Fallback).
+	Fallback string `json:"fallback,omitempty"`
 }
 
 // Transit reports a path whose intermediate hops need port mapping or

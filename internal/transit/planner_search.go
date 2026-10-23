@@ -127,12 +127,23 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 	}
 	var refused refusals
 	for _, relay := range p.relays(ctx, planning, facts, key, m, lastRelay) {
-		if !parked && p.cfg.Mapper != nil && facts.offersMapping(relay.node) && !p.isUnmappable(key.tree, relay.node) {
-			if choice, ok := p.tryMapping(ctx, planning, key, relay, direct, &refused); ok {
-				return choice, true
+		// fallback says why a nesting through this relay is not the mapping
+		// 13 §4.2 prefers, when the relay offers one (13 §4.4, 15
+		// transit/mapping-blocked: the fallback shows in the derivation).
+		fallback := ""
+		if !parked && p.cfg.Mapper != nil && facts.offersMapping(relay.node) {
+			if p.isUnmappable(key.tree, relay.node) {
+				fallback = route.FallbackMappingUnreachable
+			} else {
+				choice, ok, why := p.tryMapping(ctx, planning, key, relay, direct, &refused)
+				if ok {
+					return choice, true
+				}
+				fallback = why
 			}
 		}
 		if choice, ok := p.tryNested(ctx, planning, key, relay, direct); ok {
+			choice.Fallback = fallback
 			return choice, true
 		}
 	}
@@ -244,19 +255,25 @@ func (p *Planner) relays(ctx context.Context, planning *xrayconfig.RoutePlanning
 // order a hop is derived, and tries the mapped port (13 §5). A refusal of
 // one address moves to the next; any other refusal or error ends mapping
 // on this relay. A mapped port that does not answer marks the relay
-// unmappable for MappingUnreachableFor.
-func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate, refused *refusals) (route.Realisation, bool) {
+// unmappable for MappingUnreachableFor. Without a mapping it says why, as a
+// route fallback code: refused, or unreachable.
+func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate, refused *refusals) (route.Realisation, bool, string) {
+	why := ""
 	for _, c := range direct {
 		listen, err := p.cfg.Mapper.Map(ctx, key.tree, identity.NodeID(relay.node), MapTarget{Node: identity.NodeID(key.node), Inbound: c.Inbound.ID, Address: c.Address, UDP: quic(c)})
 		if err != nil {
 			refused.add(err)
+			var refusal *MapRefusal
+			if errors.As(err, &refusal) {
+				why = route.FallbackMappingRefused
+			}
 			if targetRefusal(err) && ctx.Err() == nil {
 				continue
 			}
-			return route.Realisation{}, false
+			return route.Realisation{}, false, why
 		}
 		if !route.RelayListens(relay.membership, listen) {
-			return route.Realisation{}, false
+			return route.Realisation{}, false, route.FallbackMappingRefused
 		}
 		mapping := mappingKey{tree: key.tree, relay: relay.node, node: key.node, inbound: c.Inbound.ID, address: c.Address}
 		now := p.cfg.Now()
@@ -266,7 +283,7 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 		p.mu.Unlock()
 		hops := []route.HopPlan{relayHop(relay.node, relay.membership, listen), hopOf(c, route.ShapeMapped)}
 		if _, ok := p.trial(ctx, planning, key.tree, hops); ok {
-			return route.Realisation{Shape: route.ShapeMapped, Relay: relay.node, Listen: listen, Inbound: c.Inbound.ID, Address: c.Address}, true
+			return route.Realisation{Shape: route.ShapeMapped, Relay: relay.node, Listen: listen, Inbound: c.Inbound.ID, Address: c.Address}, true, ""
 		}
 		p.mu.Lock()
 		state.listen, state.granted = "", time.Time{}
@@ -274,9 +291,9 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 			p.unmappable[relayKey{tree: key.tree, node: relay.node}] = p.cfg.Now().Add(MappingUnreachableFor)
 		}
 		p.mu.Unlock()
-		return route.Realisation{}, false
+		return route.Realisation{}, false, route.FallbackMappingUnreachable
 	}
-	return route.Realisation{}, false
+	return route.Realisation{}, false, why
 }
 
 // maxNestedTries bounds the target inbounds one relay is tried with.

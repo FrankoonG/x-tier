@@ -35,7 +35,21 @@ type Realisation struct {
 	// Reason is, for ShapeNone, the code a transit node refused the
 	// terminal with (transit.target_unverified ...), empty when none did.
 	Reason string `json:"reason,omitempty"`
+	// Fallback is, for ShapeNested, why the relay's port mapping, which
+	// 13 §4.2 prefers, is not used: FallbackMapping*; empty when the relay
+	// offers none.
+	Fallback string `json:"fallback,omitempty"`
 }
+
+// Fallbacks of a nested realisation through a relay that offers port
+// mapping (13 §4.4).
+const (
+	// FallbackMappingUnreachable: the relay mapped a port this node could
+	// not reach (a firewall), so the relay is only nested for a while.
+	FallbackMappingUnreachable = "mapping_unreachable"
+	// FallbackMappingRefused: the relay refused the mapping.
+	FallbackMappingRefused = "mapping_refused"
+)
 
 // MappingTarget is the hop a port mapping forwards to: one published
 // inbound address of a node.
@@ -121,6 +135,9 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 					break
 				}
 				path.Hops = hops
+				if choice.Shape == ShapeNested {
+					path.Fallback = choice.Fallback
+				}
 			}
 		} else if len(path.Hops) >= 2 && path.Hops[1].Shape != ShapeMapped {
 			next := path.Hops[1]
