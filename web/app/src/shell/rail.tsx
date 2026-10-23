@@ -3,10 +3,12 @@
  * foot, whose panel lists its sections. */
 import {
   IconArrowBoth, IconDaemon, IconDiagnostics, IconFilter, IconGlobe, IconIdentity, IconInbound,
-  IconLock, IconOverview, IconPlug, IconRelay, IconSettings, IconSignal, IconTunnel, IconUsers,
+  IconLock, IconOverview, IconPlug, IconRelay, IconSettings, IconSignal, IconTopology, IconTunnel, IconUsers, StatusDot,
 } from '@stratum/ui';
 import { useControl } from '../state/store';
 import { useT } from '../i18n';
+import { TierBadge } from '../components/TierBadge';
+import { treeEntries } from '../screens/realms/realmView';
 import type { ReactNode } from 'react';
 
 export type EntryTone = 'ok' | 'warning' | 'danger' | 'inactive';
@@ -17,6 +19,12 @@ export interface ConsoleEntry {
   icon?: ReactNode;
   screen: string;
   view: string | null;
+  /** Query the entry navigates with (`id=realm-…`). */
+  query?: string;
+  /** For an entry that names one object: whether the current query is it. */
+  matches?: (query: string) => boolean;
+  /** Trailing indicator in the panel (a tier, an attention dot). */
+  badge?: ReactNode;
   tone?: EntryTone;
 }
 
@@ -40,9 +48,27 @@ export function useRailPages(): RailPage[] {
   const e = (key: string, label: string, screen: string, icon: ConsoleEntry['icon'], extra?: Partial<ConsoleEntry>): ConsoleEntry =>
     ({ key, label, screen, view: null, icon, ...extra });
   const identityTone = local ? (local.identity.state === 'backed' ? undefined : 'warning') : undefined;
+  // One entry per tree this node is in (16 §2.2); a realm opened from the
+  // overview highlights the tree it belongs to.
+  const held = local?.realms?.items ?? [];
+  const trees = treeEntries(held).map((entry): ConsoleEntry => {
+    const ids = new Set(held.filter((realm) => realm.tree === entry.tree).map((realm) => realm.realm_id));
+    return {
+      key: `tree:${entry.tree}`, label: entry.name, screen: 'realm', view: null, icon: <IconTopology />,
+      query: `id=${encodeURIComponent(entry.realm.realm_id)}`,
+      matches: (query) => ids.has(new URLSearchParams(query).get('id') ?? ''),
+      badge: entry.attention
+        ? <StatusDot status="degraded" size="sm" label={t(entry.attention === 'behind' ? 'realm.nav.behind' : 'realm.nav.membersBehind')} />
+        : <TierBadge fields={entry.realm} compact size="xs" />,
+    };
+  });
 
   return [
     { key: 'dashboard', title: t('console.domain.dashboard'), icon: <IconOverview />, screens: ['overview'] },
+    {
+      key: 'realms', title: t('nav.realms'), icon: <IconTopology />, screens: ['realms', 'realm'],
+      nav: [{ key: 'realms', entries: [e('realms', t('realm.nav.overview'), 'realms', <IconOverview />), ...trees] }],
+    },
     {
       key: 'services', title: t('console.domain.services'), icon: <IconInbound />, screens: ['inbounds', 'users'],
       nav: [{ key: 'services', entries: [

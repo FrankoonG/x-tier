@@ -32,6 +32,7 @@ import {
   IconRelay,
   IconSettings,
   IconSignal,
+  IconTopology,
   IconTunnel,
   IconUsers,
 } from '@stratum/ui';
@@ -50,14 +51,19 @@ import { DNS } from './screens/DNS';
 import { Flows } from './screens/Flows';
 import { VPN } from './screens/VPN';
 import { Connectivity } from './screens/Connectivity';
+import { Realms } from './screens/Realms';
+import { Realm } from './screens/Realm';
 import { AuthGate } from './auth/AuthGate.tsx';
 import { Shell } from './shell/Shell';
-import { NavigateContext, ScreenViewContext } from './shell/view';
+import { NavigateContext, ScreenQueryContext, ScreenViewContext } from './shell/view';
+import { hashFor, resolveHash } from './shell/hashRoute';
 import { Retired } from './screens/Retired';
 import { useT, type MessageKey } from './i18n';
 
 const SCREENS = {
   overview: { title: 'Overview', icon: <IconOverview />, render: () => <Overview /> },
+  realms: { title: 'Realms', icon: <IconTopology />, render: () => <Realms /> },
+  realm: { title: 'Realm', icon: <IconTopology />, render: () => <Realm /> },
   users: { title: 'Users', icon: <IconUsers />, render: () => <Users /> },
   routes: { title: 'Routes', icon: <IconRelay />, render: () => <Routes /> },
   identity: { title: 'Identity', icon: <IconIdentity />, render: () => <Identity /> },
@@ -71,7 +77,7 @@ const SCREENS = {
   diagnostics: { title: 'Diagnostics', icon: <IconDiagnostics />, render: () => <Diagnostics /> },
   vpn: { title: 'VPN', icon: <IconTunnel />, render: () => <VPN /> },
   connectivity: { title: 'Connectivity', icon: <IconSignal />, render: () => <Connectivity /> },
-  // Where a bookmark to a page of the retired peer mesh lands. No rail page owns it.
+  // Where a bookmark to a removed page with no new home lands. No rail page owns it.
   retired: { title: 'Page removed', icon: <IconOverview />, render: () => <Retired /> },
 } as const;
 
@@ -79,13 +85,13 @@ type ScreenKey = keyof typeof SCREENS;
 
 /* Translation keys for screen titles. A screen missing here shows its English title. */
 const SCREEN_TITLE_KEYS: Partial<Record<string, MessageKey>> = {
-  overview: 'nav.overview', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity',
+  overview: 'nav.overview', realms: 'nav.realms', realm: 'nav.realm', users: 'nav.users', routes: 'nav.routes', identity: 'nav.identity',
   certificates: 'nav.certificates', inbounds: 'nav.inbounds', settings: 'nav.settings',
   runtime: 'nav.daemon', diagnostics: 'nav.diagnostics', rules: 'nav.rules', dns: 'nav.dns', flows: 'nav.flows', vpn: 'nav.vpn',
   connectivity: 'nav.connectivity', retired: 'retired.title',
 };
 
-const isScreen = (v: string): v is ScreenKey => v in SCREENS;
+const SCREEN_KEYS: ReadonlySet<string> = new Set(Object.keys(SCREENS));
 
 /**
  * The sub-routes a screen may own. Two segments is the whole grammar; there is
@@ -95,7 +101,7 @@ const SUBROUTES: Partial<Record<ScreenKey, readonly string[]>> = {
   // Views: one functional area of a screen, linked from the console panel.
   users: ['sessions'],
   rules: ['list', 'test'],
-  routes: ['list', 'bindings'],
+  routes: ['list'],
   dns: ['policy', 'geodata', 'resolve'],
   connectivity: ['mappings', 'profiles', 'probe'],
   settings: ['limits', 'account'],
@@ -109,21 +115,6 @@ export interface Route {
   query: string;
 }
 
-const isSub = (screen: ScreenKey, seg: string): boolean =>
-  (SUBROUTES[screen] ?? []).includes(seg);
-
-/*
- * Bookmarks into pages the realm model removed. Where the content has a new
- * home the hash is redirected there; the peer mesh's own pages have none yet,
- * so they say they were removed instead of silently landing on the overview.
- */
-const MOVED: Readonly<Record<string, ScreenKey>> = {
-  paths: 'routes',
-  profiles: 'inbounds',
-  config: 'vpn',
-};
-const RETIRED = new Set(['peers', 'addressBook', 'nodeSecurity', 'forwarding']);
-
 /**
  * Hash routing over two segments.
  *
@@ -132,27 +123,11 @@ const RETIRED = new Set(['peers', 'addressBook', 'nodeSecurity', 'forwarding']);
  * escape — and a screen that rewrites its own query on every keystroke would
  * bury the previous page under a hundred entries.
  */
-function useHashRoute(): [Route, (screen: ScreenKey, sub?: string | null) => void] {
+function useHashRoute(): [Route, (screen: ScreenKey, sub?: string | null, query?: string) => void] {
   const read = useCallback((): Route => {
-    const raw = window.location.hash.replace(/^#\/?/, '');
-    const [pathPart = '', ...rest] = raw.split('?');
-    const query = rest.join('?');
-    const [seg0 = '', seg1 = ''] = pathPart.split('/');
-
-    const moved = MOVED[seg0];
-    if (moved) {
-      window.history.replaceState(null, '', `#/${moved}`);
-      return { screen: moved, sub: null, query: '' };
-    }
-    if (RETIRED.has(seg0)) return { screen: 'retired', sub: null, query: '' };
-    if (!isScreen(seg0) || seg0 === 'retired') {
-      window.history.replaceState(null, '', '#/overview');
-      return { screen: 'overview', sub: null, query: '' };
-    }
-    if (!seg1) return { screen: seg0, sub: null, query };
-    if (isSub(seg0, seg1)) return { screen: seg0, sub: seg1, query };
-    window.history.replaceState(null, '', `#/${seg0}`);
-    return { screen: seg0, sub: null, query };
+    const resolved = resolveHash(window.location.hash, SCREEN_KEYS, SUBROUTES);
+    if (resolved.replace) window.history.replaceState(null, '', resolved.replace);
+    return { screen: resolved.screen as ScreenKey, sub: resolved.sub, query: resolved.query };
   }, []);
 
   const [route, setRoute] = useState<Route>(read);
@@ -165,16 +140,16 @@ function useHashRoute(): [Route, (screen: ScreenKey, sub?: string | null) => voi
 
   return [
     route,
-    useCallback((screen: ScreenKey, sub: string | null = null) => {
-      window.location.hash = sub ? `#/${screen}/${sub}` : `#/${screen}`;
-      setRoute({ screen, sub, query: '' });
+    useCallback((screen: ScreenKey, sub: string | null = null, query = '') => {
+      window.location.hash = hashFor(screen, sub, query);
+      setRoute({ screen, sub, query });
     }, []),
   ];
 }
 
 function Chrome({ onSignOut }: { onSignOut: () => void }) {
   const [route, navigate] = useHashRoute();
-  const { screen, sub } = route;
+  const { screen, sub, query } = route;
   const { t } = useT();
 
   /*
@@ -210,18 +185,20 @@ function Chrome({ onSignOut }: { onSignOut: () => void }) {
   // between views of one screen keeps its state and reads.
   const screenBody = (
     <div key={screen} className="xtier-screen" style={{ '--_dy': direction } as React.CSSProperties}>
-      <NavigateContext.Provider value={(key, view) => navigate(key as ScreenKey, view ?? null)}>
+      <NavigateContext.Provider value={(key, view, nextQuery) => navigate(key as ScreenKey, view ?? null, nextQuery)}>
         <ScreenViewContext.Provider value={sub}>
-          {SCREENS[screen].render()}
+          <ScreenQueryContext.Provider value={query}>
+            {SCREENS[screen].render()}
+          </ScreenQueryContext.Provider>
         </ScreenViewContext.Provider>
       </NavigateContext.Provider>
     </div>
   );
 
   return (
-    <Shell screen={screen} view={sub}
+    <Shell screen={screen} view={sub} query={query}
       screenTitle={SCREEN_TITLE_KEYS[screen] ? t(SCREEN_TITLE_KEYS[screen]!) : SCREENS[screen].title}
-      onNavigate={(key, view) => navigate(key as ScreenKey, view)} onSignOut={onSignOut}>
+      onNavigate={(key, view, nextQuery) => navigate(key as ScreenKey, view, nextQuery)} onSignOut={onSignOut}>
       {screenBody}
     </Shell>
   );

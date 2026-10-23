@@ -18,8 +18,10 @@ const FLAGS: Record<Locale, FlagCode> = { en: 'gb', zh: 'cn', ko: 'kr' };
 interface ShellProps {
   screen: string;
   view: string | null;
+  /** The route's query; an entry for one realm matches on it. */
+  query: string;
   screenTitle: string;
-  onNavigate: (screen: string, view: string | null) => void;
+  onNavigate: (screen: string, view: string | null, query?: string) => void;
   onSignOut: () => void;
   children: ReactNode;
 }
@@ -64,7 +66,7 @@ function ThemeMenu() {
   );
 }
 
-export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, children }: ShellProps) {
+export function Shell({ screen, view, query, screenTitle, onNavigate, onSignOut, children }: ShellProps) {
   const { t } = useT();
   const pages = useRailPages();
   const page = pages.find((item) => item.screens.includes(screen)) ?? pages[0]!;
@@ -74,8 +76,8 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
   const [panelOpen, setPanelOpen] = useState(() => {
     try { return localStorage.getItem('xtier.panel.collapsed') !== '1'; } catch { return true; }
   });
-  const go = (target: string, targetView: string | null) => {
-    onNavigate(target, targetView);
+  const go = (target: string, targetView: string | null, targetQuery?: string) => {
+    onNavigate(target, targetView, targetQuery);
     setOverlayOpen(false);
   };
 
@@ -89,11 +91,12 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
     title: section.title,
     items: section.entries
       .filter((entry) => !needle || entry.label.toLowerCase().includes(needle))
-      .map((entry) => ({ key: entry.key, label: entry.label, icon: entry.icon })),
+      .map((entry) => ({ key: entry.key, label: entry.label, icon: entry.icon, badge: entry.badge })),
   })).filter((section) => section.items.length);
   const navEntries = (page.nav ?? []).flatMap((section) => section.entries);
-  const activeEntry = navEntries.find((entry) => entry.screen === screen && entry.view === view)
-    ?? navEntries.find((entry) => entry.screen === screen && entry.view === null);
+  // An entry that names one object (a realm's tree) matches on the query.
+  const activeEntry = navEntries.find((entry) => entry.screen === screen && entry.view === view && (!entry.matches || entry.matches(query)))
+    ?? navEntries.find((entry) => entry.screen === screen && entry.view === null && !entry.matches);
 
   // Ids are namespaced: the Settings rail page and its limits screen share the key 'settings'.
   const crumbs = [
@@ -124,7 +127,7 @@ export function Shell({ screen, view, screenTitle, onNavigate, onSignOut, childr
               {page.navSearchLabel && <SearchInput size="sm" value={search} onChange={(event) => setSearch(event.currentTarget.value)} onSearch={setSearch}
                 placeholder={page.navSearchLabel} aria-label={page.navSearchLabel} />}
               <Sidebar className="xtier-panel-nav" label={page.title} sections={navSections} activeKey={activeEntry?.key}
-                onSelect={(key) => { const entry = navEntries.find((item) => item.key === key)!; go(entry.screen, entry.view); }} />
+                onSelect={(key) => { const entry = navEntries.find((item) => item.key === key)!; go(entry.screen, entry.view, entry.query); }} />
             </ConsolePanelSection>
           )}
           <div ref={setSlot} className="xtier-panel-slot" />

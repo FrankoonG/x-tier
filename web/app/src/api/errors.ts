@@ -168,6 +168,33 @@ const CATALOGUE: Record<string, Rule> = {
   'route.instance_mismatch': { severity: 'warning', blocked: true },
   'topology.local_missing': { severity: 'danger', blocked: true },
 
+  /* -- realms, from internal/configops/realm.go -----------------------------
+   * `blocked: false` only where waiting can clear the refusal: catching up,
+   * a member coming online, concurrent rotations settling. */
+  'realm.unavailable': { severity: 'warning', blocked: true, needsRefresh: true },
+  'realm.request_invalid': { severity: 'danger', blocked: true },
+  'realm.name_invalid': { severity: 'warning', blocked: true },
+  'realm.unknown': { severity: 'warning', blocked: true, needsRefresh: true },
+  'realm.not_member': { severity: 'warning', blocked: true, needsRefresh: true },
+  'realm.kicked': { severity: 'danger', blocked: true, needsRefresh: true },
+  'realm.epoch_behind': { severity: 'warning', blocked: false, needsRefresh: true },
+  'realm.already_member': { severity: 'info', blocked: true },
+  'realm.tree_conflict': { severity: 'warning', blocked: true },
+  'realm.full': { severity: 'warning', blocked: true },
+  'realm.token_invalid': { severity: 'warning', blocked: true },
+  'realm.token_superseded': { severity: 'warning', blocked: true },
+  'realm.member_unknown': { severity: 'warning', blocked: true, needsRefresh: true },
+  'realm.recipient_unknown': { severity: 'warning', blocked: false },
+  'realm.rotation_pending': { severity: 'warning', blocked: false },
+  'realm.credential_collision': { severity: 'danger', blocked: true },
+  'realm.seed_unreachable': { severity: 'warning', blocked: false },
+  'realm.no_member_reachable': { severity: 'warning', blocked: false },
+  'realm.leave_pending': { severity: 'info', blocked: true, needsRefresh: true },
+  'realm.state_corrupt': { severity: 'danger', blocked: true },
+  'realm.outcome_unknown': { severity: 'warning', blocked: true, needsRefresh: true },
+  'realm.no_seed_inbound': { severity: 'warning', blocked: true },
+  'realm.failed': { severity: 'danger', blocked: true },
+
   /* -- runtime apply, restore and recovery --------------------------------- */
   'service.reload_requires_control': { severity: 'info', blocked: true },
   'service.reload_apply': { severity: 'danger', blocked: true, needsRefresh: true },
@@ -249,6 +276,9 @@ const CATALOGUE: Record<string, Rule> = {
   'config.inbound_certificate_required': { severity: 'warning', blocked: true },
   'config.inbound_listen_conflict': { severity: 'warning', blocked: true },
   'config.inbound_node_protocol_invalid': { severity: 'warning', blocked: true },
+  /* The bridge refuses a route that carries a realm key without a recent
+   * password (11 §13.2); confirming it again lets the same action through. */
+  'webbridge.reauth_required': { severity: 'warning', blocked: false },
   'webbridge.fetch_metadata_required': { severity: 'danger', blocked: false },
   'webbridge.host_forbidden': { severity: 'danger', blocked: false },
   'webbridge.upstream_unavailable': { severity: 'danger', blocked: false },

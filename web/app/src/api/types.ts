@@ -7,6 +7,8 @@
  * values that will never arrive.
  * ======================================================================== */
 
+import type { LocalRealmSummary } from './realms.ts';
+
 /* -- internal/controlserver/domain.go ------------------------------------- */
 export type IdentityState =
   | 'uninitialized'
@@ -137,6 +139,8 @@ export interface LocalStatus {
    * healthy node that simply has no inbounds.
    */
   inbounds: InboundConfig[] | null;
+  /** The realms this node holds a key for (configops.LocalRealms); absent from an older daemon. */
+  realms?: LocalRealmSummary;
 }
 
 export interface InboundsResponse {
