@@ -160,6 +160,13 @@
     display: none;
   }
 
+  /* A card's legend sits in its border, so the card's padding is already the
+   * room under it; the header gap on top of that put twice the space above
+   * the content as below it. A description between them keeps the gap. */
+  .stratum-fieldset[data-variant='card'] > .stratum-fieldset__legend + .stratum-fieldset__panel > .stratum-fieldset__panel-inner::before {
+    display: none;
+  }
+
   @media (forced-colors: active) {
     .stratum-fieldset[data-variant='card'] {
       border-color: CanvasText;
