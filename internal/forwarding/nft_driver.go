@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -108,6 +109,18 @@ func parseNFT(raw []byte) (nftEnvelope, error) {
 	return envelope, nil
 }
 func (d *nftDriver) inspect(ctx context.Context, k KernelLease) (nftTable, bool, error) {
+	table, exists, err := d.findTable(ctx, k.Family, k.Table)
+	if err != nil || !exists {
+		return table, exists, err
+	}
+	if table.Comment != k.Ownership || table.Handle == 0 {
+		return table, true, ErrOwnership
+	}
+	return table, true, nil
+}
+
+// findTable looks a table up by family and name, with its comment.
+func (d *nftDriver) findTable(ctx context.Context, family, name string) (nftTable, bool, error) {
 	result := d.run(ctx, d.nft, []string{"--json", "list", "tables"}, nil)
 	if result.err != nil {
 		return nftTable{}, false, result.err
@@ -122,15 +135,46 @@ func (d *nftDriver) inspect(ctx context.Context, k KernelLease) (nftTable, bool,
 			if json.Unmarshal(raw, &table) != nil {
 				return table, false, ErrOwnership
 			}
-			if table.Family == k.Family && table.Name == k.Table {
-				if table.Comment != k.Ownership || table.Handle == 0 {
-					return table, true, ErrOwnership
+			if table.Family == family && table.Name == name {
+				if table.Comment == "" {
+					// nftables before 1.0.6 leaves table comments out of
+					// its JSON; read the one of this table from its text.
+					table.Comment = d.textComment(ctx, family, name)
 				}
 				return table, true, nil
 			}
 		}
 	}
 	return nftTable{}, false, nil
+}
+
+// textComment returns a table's own comment from `nft list table`, or ""
+// when there is none or the listing fails. The table comment is the line
+// that holds only the comment statement, one level inside the table; rule
+// comments trail their rules and never match. Family and name are
+// validated before any lease reaches the driver, and the comment this owner
+// writes is plain hex, so no quoting is involved.
+func (d *nftDriver) textComment(ctx context.Context, family, name string) string {
+	result := d.run(ctx, d.nft, []string{"list", "table", family, name}, nil)
+	if result.err != nil {
+		return ""
+	}
+	header := "table " + family + " " + name + " {"
+	lines := strings.Split(strings.ReplaceAll(string(result.output), "\r\n", "\n"), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != header {
+		return ""
+	}
+	for _, line := range lines[1:] {
+		comment, ok := strings.CutPrefix(line, "\tcomment \"")
+		if !ok {
+			continue
+		}
+		if value, ok := strings.CutSuffix(comment, "\""); ok && !strings.ContainsAny(value, "\"\\") {
+			return value
+		}
+		return ""
+	}
+	return ""
 }
 func (d *nftDriver) Check(ctx context.Context, k KernelLease) error {
 	if err := validateKernelLease(k); err != nil {
@@ -173,10 +217,20 @@ func (d *nftDriver) Check(ctx context.Context, k KernelLease) error {
 	}
 	return nil
 }
+
+// Install creates the lease's table with its ownership comment in the text
+// syntax, since nftables before 1.0.6 drops a table comment given in JSON,
+// and then fills it with one JSON batch. Until that batch the table has no
+// chain and forwards nothing; if the batch fails, the caller removes the
+// table, which the comment proves this owner's.
 func (d *nftDriver) Install(ctx context.Context, k KernelLease) error {
-	rules, err := buildNFTInstall(k)
+	rules, err := buildNFTBody(k)
 	if err != nil {
 		return err
+	}
+	create := "create table " + k.Family + " " + k.Table + " { comment \"" + k.Ownership + "\"; }\n"
+	if result := d.run(ctx, d.nft, []string{"--file", "-"}, []byte(create)); result.err != nil {
+		return errors.Join(ErrUncertain, result.err)
 	}
 	if result := d.run(ctx, d.nft, []string{"--json", "--file", "-"}, rules); result.err != nil {
 		return errors.Join(ErrUncertain, result.err)
@@ -248,6 +302,48 @@ func (d *nftDriver) Remove(ctx context.Context, k KernelLease) error {
 	_, present, err = d.inspect(ctx, k)
 	if err != nil || present {
 		return errors.Join(ErrUncertain, err)
+	}
+	return nil
+}
+
+// RemoveLegacyTable implements LegacyKernelRemover: it flushes the table's
+// activation set, deletes the conntrack entries of the lease's zone and mark
+// (operator-reserved to this owner; never a global flush), deletes the table
+// by handle when its ownership comment matches, and reads back that neither
+// the table nor such an entry remains.
+func (d *nftDriver) RemoveLegacyTable(ctx context.Context, t LegacyKernelTable) error {
+	probe := KernelLease{Family: t.Family, Table: t.Table, Ownership: t.Ownership}
+	table, exists, err := d.findTable(ctx, t.Family, t.Table)
+	if err != nil {
+		return err
+	}
+	// A version 1 install on nftables before 1.0.6 created its table
+	// without the comment, which that version drops from JSON input. Such
+	// a table is still this owner's: its name carries 128 random bits the
+	// private journal recorded. A table with another comment is not.
+	if exists && (table.Comment != t.Ownership && table.Comment != "" || table.Handle == 0) {
+		return ErrOwnership
+	}
+	if exists {
+		drop, _ := json.Marshal(nftObject{"nftables": []any{nftObject{"flush": nftObject{"set": nftObject{"family": t.Family, "table": t.Table, "name": "active"}}}}})
+		// A table that never got its set (an interrupted install) cannot
+		// be flushed; deleting the table below still removes it.
+		_ = d.run(ctx, d.nft, []string{"--json", "--file", "-"}, drop)
+	}
+	_ = d.run(ctx, d.conntrack, legacyConntrackArguments(t, "--delete"), nil)
+	if exists {
+		remove, _ := json.Marshal(nftObject{"nftables": []any{nftObject{"delete": nftObject{"table": nftObject{"family": t.Family, "handle": table.Handle}}}}})
+		if result := d.run(ctx, d.nft, []string{"--json", "--file", "-"}, remove); result.err != nil {
+			return errors.Join(ErrUncertain, result.err)
+		}
+		if _, present, err := d.findTable(ctx, probe.Family, probe.Table); err != nil || present {
+			return errors.Join(ErrUncertain, err)
+		}
+		_ = d.run(ctx, d.conntrack, legacyConntrackArguments(t, "--delete"), nil)
+	}
+	remaining := d.run(ctx, d.conntrack, legacyConntrackArguments(t, "--dump"), nil)
+	if remaining.err != nil || len(bytes.TrimSpace(remaining.output)) != 0 {
+		return errors.Join(ErrUncertain, remaining.err)
 	}
 	return nil
 }

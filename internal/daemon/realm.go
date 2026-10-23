@@ -210,17 +210,21 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 		return
 	}
 	d.realm.runtime = runtime
-	runtime.service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, localSoftware()))
+	runtime.service.SetLocal(d.localInfo(cfg))
 	if plane, ok := d.plane.(realmChannelPlane); ok {
 		service := runtime.service
 		plane.SetRealmHandler(func(ctx context.Context, conn *dataplane.RealmConn) error {
-			if conn.Service() == xraybridge.ServiceControl {
+			switch conn.Service() {
+			case xraybridge.ServiceControl:
 				return service.ServeControl(ctx, conn, d.serveRemoteControl)
+			case xraybridge.ServiceTransit:
+				return d.serveTransit(ctx, conn)
 			}
 			return service.ServeConn(ctx, conn)
 		})
 	}
 	d.installTransitTargets(runtime)
+	d.attachTransit(runtime)
 }
 
 // stopRealmRuntime removes the handler and closes the realm service.
@@ -236,6 +240,7 @@ func (d *Daemon) stopRealmRuntime() error {
 		plane.SetRealmHandler(nil)
 	}
 	d.removeTransitTargets()
+	d.attachTransit(nil)
 	return runtime.close()
 }
 
@@ -316,7 +321,7 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		return err
 	}
 	if service != nil {
-		service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, localSoftware()))
+		service.SetLocal(d.localInfo(cfg))
 	}
 	return nil
 }

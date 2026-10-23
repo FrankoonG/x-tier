@@ -24,7 +24,15 @@ func nftMatch(left any, op string, right any) any {
 func nftSet(key, value any) any     { return nftObject{"mangle": nftObject{"key": key, "value": value}} }
 func nftVerdict(verdict string) any { return nftObject{verdict: nil} }
 
-func buildNFTInstall(k KernelLease) ([]byte, error) {
+// buildNFTInstall is the whole install as one JSON batch, table included,
+// as Check validates it.
+func buildNFTInstall(k KernelLease) ([]byte, error) { return buildNFTRules(k, true) }
+
+// buildNFTBody is the install without creating the table, which Install
+// creates first in the text syntax (it keeps the comment).
+func buildNFTBody(k KernelLease) ([]byte, error) { return buildNFTRules(k, false) }
+
+func buildNFTRules(k KernelLease, withTable bool) ([]byte, error) {
 	if err := validateKernelLease(k); err != nil {
 		return nil, err
 	}
@@ -41,7 +49,9 @@ func buildNFTInstall(k KernelLease) ([]byte, error) {
 		properties["family"], properties["table"] = k.Family, k.Table
 		commands = append(commands, nftObject{"add": nftObject{kind: properties}})
 	}
-	commands = append(commands, nftObject{"create": nftObject{"table": nftObject{"family": k.Family, "name": k.Table, "comment": k.Ownership}}})
+	if withTable {
+		commands = append(commands, nftObject{"create": nftObject{"table": nftObject{"family": k.Family, "name": k.Table, "comment": k.Ownership}}})
+	}
 	for _, chain := range []struct {
 		name, kind, hook string
 		priority         int
@@ -94,7 +104,10 @@ func buildNFTInstall(k KernelLease) ([]byte, error) {
 		if s.Protocol == UDP {
 			rule(chain, append([]any{nftMatch(nftPayload("udp", "length"), ">", s.Limits.MaxDatagram+8)}, drop...)...)
 		}
-		rule(chain, nftSet(nftMeta("mark"), ks.FlowMark), jump("budget"), nftSet(nftCT("zone"), ks.ConntrackZone), nftVerdict("accept"))
+		// A jump is a verdict: nothing may follow it in the same rule. The
+		// budget chain drops or returns; on return the next rule accepts.
+		rule(chain, nftSet(nftMeta("mark"), ks.FlowMark), nftSet(nftCT("zone"), ks.ConntrackZone), jump("budget"))
+		rule(chain, nftVerdict("accept"))
 	}
 	// Every packet, including replies and established conntrack traffic, must
 	// pass active membership. Timeout keeps this closed after daemon death.
@@ -135,4 +148,14 @@ func conntrackArguments(k KernelLease, operation string) []string {
 		args = append(args, "--sport", portString(s.Ingress.SourcePort))
 	}
 	return args
+}
+
+// legacyConntrackArguments selects the entries of a version 1 lease by its
+// reserved zone and mark alone: the sweep has no live spec to name tuples.
+func legacyConntrackArguments(t LegacyKernelTable, operation string) []string {
+	family := "ipv4"
+	if t.Family == "ip6" {
+		family = "ipv6"
+	}
+	return []string{operation, "--family", family, "--zone", strconv.Itoa(int(t.ConntrackZone)), "--mark", strconv.FormatUint(uint64(t.FlowMark), 10), "--proto", string(t.Protocol)}
 }

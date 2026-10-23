@@ -40,6 +40,9 @@ type Config struct {
 	RemoteNodes   map[string]remotecontrol.Profile `json:"remote_nodes,omitempty"`
 	Connectivity  map[string]connectivity.Profile  `json:"connectivity,omitempty"`
 	VPN           map[string]VPNService            `json:"vpn,omitempty"`
+	// Transit is the node-local transit setting (13 §5.9); nil is
+	// DefaultTransit.
+	Transit *TransitConfig `json:"transit,omitempty"`
 }
 
 const (
@@ -696,6 +699,9 @@ func Validate(cfg Config) error {
 		return err
 	}
 	if err := validateGeoData(cfg); err != nil {
+		return err
+	}
+	if err := validateTransit(cfg); err != nil {
 		return err
 	}
 	if err := remotecontrol.ValidateProfiles(cfg.RemoteNodes); err != nil {

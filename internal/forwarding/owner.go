@@ -18,7 +18,6 @@ type record struct {
 	View                View         `json:"view"`
 	ScopeDigest         string       `json:"scope_digest"`
 	AuthorityGeneration string       `json:"authority_generation"`
-	SourceProofDigest   string       `json:"source_proof_digest"`
 	Kernel              *KernelLease `json:"kernel,omitempty"`
 }
 type journal struct {
@@ -91,7 +90,7 @@ func New(ctx context.Context, options Options) (*Owner, error) {
 	if options.OpenRate == 0 {
 		options.OpenRate = 1 << 16
 	}
-	if options.MaxLeases < 1 || options.MaxLeases > MaxLeases || options.MaxFlows < 1 || options.MaxFlows > MaxFlows {
+	if options.MaxLeases < 1 || options.MaxLeases > MaxLeases || options.MaxFlows < 1 || options.MaxFlows > MaxOwnerFlows {
 		return nil, ErrInvalid
 	}
 	instance, err := newID()
@@ -131,7 +130,7 @@ func New(ctx context.Context, options Options) (*Owner, error) {
 
 func decodeJournal(raw []byte) (journal, error) {
 	if len(raw) == 0 {
-		return journal{Version: 1, Records: []record{}}, nil
+		return journal{Version: JournalVersion, Records: []record{}}, nil
 	}
 	if len(raw) > MaxJournalBytes {
 		return journal{}, ErrJournal
@@ -139,7 +138,7 @@ func decodeJournal(raw []byte) (journal, error) {
 	var j journal
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&j) != nil || decoder.Decode(new(any)) != io.EOF || j.Version != 1 || j.Records == nil || len(j.Records) > MaxLeases {
+	if decoder.Decode(&j) != nil || decoder.Decode(new(any)) != io.EOF || j.Version != JournalVersion || j.Records == nil || len(j.Records) > MaxLeases {
 		return journal{}, ErrJournal
 	}
 	canonical, err := json.Marshal(j)
@@ -173,7 +172,7 @@ func decodeJournal(raw []byte) (journal, error) {
 		default:
 			return journal{}, ErrJournal
 		}
-		if v.Binding != ExactTuple && v.Binding != SourcePrefix || v.Binding == ExactTuple && (!validHex(r.SourceProofDigest, 32) || v.Spec.Ingress.SourcePort == 0 || v.Spec.Ingress.Prefix.Bits() != v.Spec.Ingress.Prefix.Addr().BitLen()) {
+		if v.Binding != SourcePrefix {
 			return journal{}, ErrJournal
 		}
 	}
@@ -195,7 +194,7 @@ func (o *Owner) lock(ctx context.Context) error {
 func (o *Owner) unlock() { <-o.gate }
 func (o *Owner) save(ctx context.Context) error {
 	o.mu.Lock()
-	j := journal{Version: 1, Records: make([]record, 0, len(o.entries))}
+	j := journal{Version: JournalVersion, Records: make([]record, 0, len(o.entries))}
 	for _, e := range o.entries {
 		j.Records = append(j.Records, e.record)
 	}
@@ -225,19 +224,13 @@ func (o *Owner) authorize(ctx context.Context, spec Spec, phase Phase) (Evidence
 	if err != nil || limited.Err() != nil || e.Revocation == nil || e.Revocation.Err() != nil || e.ScopeDigest != ScopeDigest(spec) || e.Generation == "" || len(e.Generation) > 128 || !e.ValidUntil.After(time.Now()) {
 		return Evidence{}, ErrDenied
 	}
-	if e.Binding != ExactTuple && e.Binding != SourcePrefix {
-		return Evidence{}, ErrDenied
-	}
-	if e.Binding == ExactTuple && (spec.Ingress.Prefix.Bits() != spec.Ingress.Prefix.Addr().BitLen() || spec.Ingress.SourcePort == 0 || !validHex(e.SourceProofDigest, 32)) {
-		return Evidence{}, ErrDenied
-	}
-	if spec.RequireExactIngress && e.Binding != ExactTuple {
+	if e.Binding != SourcePrefix {
 		return Evidence{}, ErrDenied
 	}
 	return e, nil
 }
 func sameEvidence(a, b Evidence) bool {
-	return a.ScopeDigest == b.ScopeDigest && a.Generation == b.Generation && a.Binding == b.Binding && a.SourceProofDigest == b.SourceProofDigest
+	return a.ScopeDigest == b.ScopeDigest && a.Generation == b.Generation && a.Binding == b.Binding
 }
 
 func (o *Owner) reserveBudget(spec Spec) error {
@@ -301,8 +294,8 @@ func (o *Owner) Create(ctx context.Context, spec Spec) (View, error) {
 	var attempts []Attempt
 	for _, backend := range normalizedPreference(spec) {
 		attempt := Attempt{Backend: backend}
-		if backend == KernelNFT && spec.Protocol == UDP && evidence.Binding != ExactTuple {
-			attempt.Reason = "kernel_udp_requires_verified_exact_tuple"
+		if backend == KernelNFT && spec.Protocol == UDP {
+			attempt.Reason = "kernel_udp_unsupported"
 			attempts = append(attempts, attempt)
 			continue
 		}
@@ -324,7 +317,7 @@ func (o *Owner) Create(ctx context.Context, spec Spec) (View, error) {
 			view.Semantics = EndToEnd
 			view.Accounting = "network_packet_bytes"
 		}
-		e := &entry{record: record{View: view, ScopeDigest: evidence.ScopeDigest, AuthorityGeneration: evidence.Generation, SourceProofDigest: evidence.SourceProofDigest}, evidence: evidence}
+		e := &entry{record: record{View: view, ScopeDigest: evidence.ScopeDigest, AuthorityGeneration: evidence.Generation}, evidence: evidence}
 		if backend == KernelNFT {
 			k, err := newKernelLease(spec)
 			if err != nil {

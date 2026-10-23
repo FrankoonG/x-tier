@@ -2,6 +2,8 @@ package statestore
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -166,6 +168,39 @@ func TestPeerCredentialLedgerAndRecoveryRecordsAreRetired(t *testing.T) {
 	for _, name := range retired {
 		if _, exported := snapshot.Objects[name]; exported {
 			t.Fatalf("retired %s was exported", name)
+		}
+	}
+}
+
+// The version 1 forwarding journal is retired; its copy set aside stays
+// readable for the kernel sweep, and nothing else is read through that door.
+func TestVersion1ForwardingJournalIsRetiredAndReadableAside(t *testing.T) {
+	store := openTestStore(t, filepath.Join(canonicalTempDir(t), "config.json"))
+	defer store.Close()
+	for _, name := range []string{"forwarding-leases.v1.json", "forwarding-enrollment.v1"} {
+		if !RetiredObjectName(name) || SnapshotObjectName(name) {
+			t.Fatalf("%s is not classified as retired only", name)
+		}
+	}
+	if !SnapshotObjectName("forwarding-leases.v2.json") || RetiredObjectName("forwarding-leases.v2.json") {
+		t.Fatal("the version 2 journal is not an exported object")
+	}
+	if _, err := store.ReadLegacyObject("forwarding-leases.v1.json", 1<<10); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("nothing set aside yet: %v", err)
+	}
+	payload := []byte(`{"version":1}`)
+	if err := createExclusiveInRoot(store.state, store.stateDir, "forwarding-leases.v1.json", payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RetireLegacyObjects(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ReadLegacyObject("forwarding-leases.v1.json", 1<<10); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("legacy copy = %q, %v", got, err)
+	}
+	for _, name := range []string{"forwarding-leases.v2.json", "../config.json", "control-token.v1"} {
+		if _, err := store.ReadLegacyObject(name, 1<<10); err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ReadLegacyObject(%q) = %v, want a refusal", name, err)
 		}
 	}
 }
