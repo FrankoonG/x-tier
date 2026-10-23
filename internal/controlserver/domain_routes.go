@@ -212,6 +212,8 @@ func (s *Server) handleRouteExplain(w http.ResponseWriter, r *http.Request) {
 	payload["configured_candidate_available"] = resolveErr == nil
 	if resolveErr != nil {
 		payload["configured_error"] = publicerr.Code(resolveErr, "route.unavailable")
+	} else {
+		cli.ExplainPlanning(payload, s.status, cfg, request.ID)
 	}
 	// Runtime evidence comes only from the owning daemon; without it the
 	// explanation is configuration-only and says so with runtime=null.

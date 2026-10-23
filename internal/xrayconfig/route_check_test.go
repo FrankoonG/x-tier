@@ -70,3 +70,21 @@ func TestCheckRouteIntentRefusesAnInvalidHandoff(t *testing.T) {
 		t.Fatalf("no realms: %v", err)
 	}
 }
+
+// Explain plans every route as a compile would and names the refusal, also
+// for a route no user chooses (15 path/refuse-hop): a node outside the
+// directory is route.hop_unknown at that hop.
+func TestPlanRouteIntentNamesTheRefusedHop(t *testing.T) {
+	f, realms, ids := handoffFixture(t)
+	stranger := routeNode(t, 61)
+	f.setPaths([]identity.NodeID{stranger, ids["p1"]})
+	var compile *route.CompileError
+	if err := PlanRouteIntent(f.cfg, "via-b", realms); !errors.As(err, &compile) || compile.Code != route.CodeHopUnknown || compile.Node != route.NodeID(stranger) {
+		t.Fatalf("err = %v", err)
+	}
+	// d2, a member of d1's realm, plans.
+	f.setPaths([]identity.NodeID{ids["d2"]})
+	if err := PlanRouteIntent(f.cfg, "via-b", realms); err != nil {
+		t.Fatalf("d1 / d2: %v", err)
+	}
+}

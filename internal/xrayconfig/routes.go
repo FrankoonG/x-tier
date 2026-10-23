@@ -279,6 +279,19 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 // the compiled route's state. Nil without realm state or for an intent the
 // configuration itself refuses.
 func CheckRouteIntent(cfg configstore.Config, id string, realms *RouteRealms) error {
+	var compile *route.CompileError
+	if err := PlanRouteIntent(cfg, id, realms); errors.As(err, &compile) && compile.Code == route.CodeHandoffInvalid {
+		return compile
+	}
+	return nil
+}
+
+// PlanRouteIntent plans route intent id of cfg against realms as a compile
+// does (13 §7.3) and returns its refusal, a *route.CompileError naming the
+// path and hop, or nil. Route explain reports it for every route, including
+// one no user or rule chooses, which is never compiled (15 path/refuse-hop).
+// Nil without realm state or for an intent the configuration itself refuses.
+func PlanRouteIntent(cfg configstore.Config, id string, realms *RouteRealms) error {
 	if realms == nil || len(realms.Trees) == 0 {
 		return nil
 	}
@@ -295,7 +308,7 @@ func CheckRouteIntent(cfg configstore.Config, id string, realms *RouteRealms) er
 		Accept:  directory.accept,
 	})
 	var compile *route.CompileError
-	if errors.As(err, &compile) && compile.Code == route.CodeHandoffInvalid {
+	if errors.As(err, &compile) {
 		return compile
 	}
 	return nil

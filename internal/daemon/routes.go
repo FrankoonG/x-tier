@@ -19,6 +19,16 @@ func (d *Daemon) CheckRouteIntent(cfg configstore.Config, id string) error {
 	return xrayconfig.CheckRouteIntent(cfg, id, service.RouteRealms())
 }
 
+// PlanRouteIntent is cli.RouteChecker: route intent id of cfg planned
+// against this node's realm trees, for route explain.
+func (d *Daemon) PlanRouteIntent(cfg configstore.Config, id string) error {
+	service := d.Realms()
+	if service == nil {
+		return nil
+	}
+	return xrayconfig.PlanRouteIntent(cfg, id, service.RouteRealms())
+}
+
 func (d *Daemon) DirectRouteStatus(ctx context.Context, id string) (any, error) {
 	if d == nil || ctx == nil {
 		return nil, errors.New("daemon: route runtime is unavailable")
