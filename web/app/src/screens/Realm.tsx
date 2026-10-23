@@ -22,8 +22,8 @@ import {
 } from '@stratum/ui';
 import type { DataTableColumn } from '@stratum/ui';
 import {
-  getRealm, getRealmCredentials, getRealmEvents, getRealmMembers, realmMutations,
-  type AccountView, type CredentialList, type EventList, type MemberList, type MemberView, type RealmDetail, type RealmEvent,
+  getRealm, getRealmCredentials, getRealmEvents, getRealmMembers, getRealms, realmMutations,
+  type AccountView, type CredentialList, type EventList, type MemberList, type MemberView, type RealmDetail, type RealmEvent, type RealmList,
 } from '../api/realms';
 import { getInbounds } from '../api/control';
 import type { InboundsResponse } from '../api/types';
@@ -61,10 +61,15 @@ export function Realm() {
   const deps = [id, revision, epoch, reloads];
   const read = useDomainRead<RealmDetail>(`realm:${id}`, () => getRealm(id), deps);
   const members = useDomainRead<MemberList>(`realm-members:${id}`, () => getRealmMembers(id), deps);
+  // Names of the other realms in view, for the parent and first-hop realms.
+  const realmList = useDomainRead<RealmList>('realm-names', getRealms, [revision, epoch, reloads]);
+  const realmName = (other: string) => realmList.data?.realms.find((item) => item.realm_id === other)?.name || shortRealmId(other);
   const realm = read.data?.realm_id === id ? read.data : null;
   const held = realm?.held === true;
   const memberHere = realm ? isActiveMember(realm) : false;
-  const operate = realm ? canOperate(realm) && memberHere : false;
+  // Realm actions need the current key: a node that is behind, or leaving,
+  // waits (11 §10.6); the daemon would refuse them anyway.
+  const operate = realm ? canOperate(realm) && realm.status === 'current' && !realm.leaving : false;
   const kicked = realm?.status === 'kicked' || realm?.status === 'left';
   const showEvents = held;
   const showCredentials = memberHere;
@@ -86,8 +91,10 @@ export function Realm() {
   const names = useMemo(() => new Map((memberRows ?? []).map((member) => [member.node_id, member.display_name || ''])), [memberRows]);
   const nameOf = (node: string) => names.get(node) || undefined;
   const nodeLabel = (node: string) => nameOf(node) || shortNodeId(node);
-  const visibleTabs = TABS.filter((key) => key === 'members' || (key === 'events' && showEvents) || (key === 'credentials' && showCredentials));
-  const activeTab = visibleTabs.includes(tab) ? tab : 'members';
+  // A realm this node was removed from keeps only its history: the roster it
+  // last saw is stale and nothing on it can be acted on (16 §3.11).
+  const visibleTabs = TABS.filter((key) => (key === 'members' && !kicked) || (key === 'events' && showEvents) || (key === 'credentials' && showCredentials));
+  const activeTab = visibleTabs.includes(tab) ? tab : visibleTabs[0] ?? 'members';
   const changeTab = (next: string) => {
     setTab(next as TabKey);
     const params = new URLSearchParams(query);
@@ -128,10 +135,11 @@ export function Realm() {
     ] : []),
     ...(held && realm.role === 'member' && (memberHere || kicked) ? [
       ...(operate ? [<MenuSeparator key="sep" />] : []),
-      <MenuItem key="leave" danger onSelect={() => reviewLeave(false)}>{t(kicked ? 'realm.removeRecord' : 'realm.leave')}</MenuItem>,
-      // Leaving needs a member that answers; with nobody else online the
-      // local-only leave is offered as well (11 K5).
-      ...(memberHere && realm.members > 1 && othersOnline === 0
+      ...(kicked || (realm.status === 'current' && !realm.leaving) || realm.members === 1
+        ? [<MenuItem key="leave" danger onSelect={() => reviewLeave(false)}>{t(kicked ? 'realm.removeRecord' : 'realm.leave')}</MenuItem>] : []),
+      // Leaving needs a member that answers and the current key; with nobody
+      // else online, or while behind, the local-only leave is offered (11 K5).
+      ...(memberHere && realm.members > 1 && (othersOnline === 0 || realm.status === 'behind' || realm.leaving)
         ? [<MenuItem key="leave-local" danger onSelect={() => reviewLeave(true)}>{t('realm.leaveLocal')}</MenuItem>] : []),
     ] : []),
   ];
@@ -166,18 +174,18 @@ export function Realm() {
   const memberColumns: DataTableColumn<MemberView>[] = [
     { key: 'node', header: t('realm.col.node'), hideable: false, value: (member) => member.display_name || member.node_id, cell: (member) => (
       <div style={{ display: 'grid', gap: 2, minInlineSize: 0 }}>
-        <span style={{ display: 'inline-flex', gap: 'var(--stratum-space-3)', alignItems: 'center' }}>
-          <strong>{member.display_name || t('realm.member.unnamed')}</strong>
+        <span style={{ display: 'inline-flex', gap: 'var(--stratum-space-3)', alignItems: 'center', whiteSpace: 'nowrap', minInlineSize: 0 }}>
+          <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{member.display_name || t('realm.member.unnamed')}</strong>
           {member.self && <Badge size="xs" variant="accent">{t('realm.member.thisNode')}</Badge>}
         </span>
         <Code variant="plain" style={{ color: 'var(--stratum-text-muted)' }}>{shortNodeId(member.node_id)}</Code>
       </div>
     ) },
-    { key: 'online', header: t('realm.col.online'), width: 130, value: (member) => member.self || member.online ? 1 : 0, cell: (member) => <OnlineCell member={member} /> },
-    { key: 'epoch', header: t('realm.col.epoch'), width: 130, value: (member) => member.behind ? 1 : 0, cell: (member) => <EpochCell member={member} /> },
-    { key: 'reach', header: t('realm.col.reach'), width: 250, cell: (member) => member.self ? <Absent /> : <ReachCell member={member} /> },
-    { key: 'link', header: t('realm.col.link'), width: 170, cell: (member) => <LinkCell link={member.link} self={member.self} viaName={member.link.via ? nameOf(member.link.via) : undefined} /> },
-    { key: 'routes', header: t('realm.col.routesUsing'), width: 110, align: 'end', value: (member) => member.routes_using, cell: (member) => member.self ? <Absent />
+    { key: 'online', header: t('realm.col.online'), width: 115, value: (member) => member.self || member.online ? 1 : 0, cell: (member) => <OnlineCell member={member} /> },
+    { key: 'epoch', header: t('realm.col.epoch'), width: 115, value: (member) => member.behind ? 1 : 0, cell: (member) => <EpochCell member={member} /> },
+    { key: 'reach', header: t('realm.col.reach'), width: 230, cell: (member) => member.self ? <Absent /> : <ReachCell member={member} /> },
+    { key: 'link', header: t('realm.col.link'), width: 160, cell: (member) => <LinkCell link={member.link} self={member.self} viaName={member.link.via ? nameOf(member.link.via) : undefined} /> },
+    { key: 'routes', header: t('realm.col.routesUsing'), width: 90, align: 'end', value: (member) => member.routes_using, cell: (member) => member.self ? <Absent />
       : member.routes_using > 0
         ? <Button size="xs" variant="ghost" onClick={() => navigate('routes', null, `q=${encodeURIComponent(member.node_id)}`)}>{member.routes_using}</Button>
         : <span style={{ color: 'var(--stratum-text-muted)' }}>0</span> },
@@ -254,7 +262,7 @@ export function Realm() {
   const rotation = realm?.last_rotation;
   const description = realm ? <>
     <Code variant="plain">{shortRealmId(realm.realm_id)}</Code>
-    {realm.parent && <> · {t('realm.parentNamed', { name: shortRealmId(realm.parent) })}</>}
+    {realm.parent && <> · {t('realm.parentNamed', { name: realmName(realm.parent) })}</>}
     {read.data && read.data.children.length > 0 && <> · {t('realm.childCount', { count: read.data.children.length })}</>}
   </> : undefined;
 
@@ -263,7 +271,7 @@ export function Realm() {
       meta={realm && <>
         {kicked
           ? <Badge size="sm" variant={realm.status === 'kicked' ? 'danger' : 'neutral'}>{t(realm.status === 'kicked' ? 'realm.status.kicked' : 'realm.status.left')}</Badge>
-          : realm.tier && <TierBadge fields={realm} />}
+          : realm.tier && <TierBadge fields={realm} firstHopName={realm.first_hop_realm ? realmName(realm.first_hop_realm) : undefined} />}
         {realm.last_layer && <Tag size="sm" variant="warning">{t('realm.lastLayer')}</Tag>}
       </>}
       actions={realm && <>
@@ -302,11 +310,11 @@ export function Realm() {
       {realm && (
         <Tabs value={activeTab} onValueChange={changeTab}>
           <TabList aria-label={t('realm.tabs')}>
-            <Tab value="members" badge={memberRows ? <Badge size="xs">{memberRows.length}</Badge> : undefined}>{t('realm.tab.members')}</Tab>
+            {!kicked && <Tab value="members" badge={memberRows ? <Badge size="xs">{memberRows.length}</Badge> : undefined}>{t('realm.tab.members')}</Tab>}
             {showEvents && <Tab value="events">{t('realm.tab.events')}</Tab>}
             {showCredentials && <Tab value="credentials">{t('realm.tab.credentials')}</Tab>}
           </TabList>
-          <TabPanel value="members">
+          {!kicked && <TabPanel value="members">
             {members.failure && <FailureNotice failure={members.failure} />}
             <DataTable data={shownMembers} columns={memberColumns} rowKey={(member) => member.node_id} {...memberPrefs} stackBelow={720}
               toolbar={membersToolbar} resetPageKey={`${search}|${[...onlineFacets].join()}`}
@@ -321,7 +329,7 @@ export function Realm() {
               emptyState={<EmptyState headingLevel={2} size="sm"
                 title={memberRows === null ? t('realm.notRead') : memberRows.length ? t('realm.members.noMatch') : t('realm.members.none')}
                 description={memberRows !== null && memberRows.length === 0 && operate ? t('realm.members.onlySelf') : undefined} />} />
-          </TabPanel>
+          </TabPanel>}
           {showEvents && (
             <TabPanel value="events">
               {events.failure && <FailureNotice failure={events.failure} />}
@@ -344,6 +352,8 @@ export function Realm() {
                   pagination={false} options={false} stackBelow={720} loading={credentials.pristine && credentials.loading} aria-label={t('realm.credentials.accounts')}
                   emptyState={<EmptyState headingLevel={3} size="sm" title={accounts === null ? t('realm.notRead') : t('realm.credentials.noAccounts')}
                     description={accounts === null ? undefined : t('realm.credentials.noAccountsHelp')} />} />
+                {/* Grants come from ancestor realms: a top realm has none to show (M3). */}
+                {(realm.parent || (grants?.length ?? 0) > 0) && <>
                 <PageHeader level={2} size="sm" title={t('realm.credentials.grants')} description={t('realm.credentials.grantsHelp')} />
                 <DataTable data={grants ?? []} rowKey={(grant) => grant.ancestor} pagination={false} options={false} stackBelow={720}
                   aria-label={t('realm.credentials.grants')}
@@ -352,7 +362,8 @@ export function Realm() {
                     { key: 'state', header: t('realm.col.state'), width: 200, cell: (grant) => <Badge size="sm" variant={grant.state === 'active' ? 'success' : 'warning'}>{grant.state}</Badge> },
                     { key: 'tier', header: t('realm.col.tier'), width: 220, cell: (grant) => grant.tier ? <TierBadge fields={grant} compact /> : <Absent /> },
                   ]}
-                  emptyState={<EmptyState headingLevel={3} size="sm" title={t('realm.credentials.noGrants')} description={t('realm.credentials.noGrantsHelp')} />} />
+                  emptyState={<EmptyState headingLevel={3} size="sm" title={t('realm.credentials.noGrants')} description={t('realm.credentials.grantsPending')} />} />
+                </>}
               </div>
             </TabPanel>
           )}

@@ -3060,7 +3060,7 @@ export const zh: Dictionary = {
   'realm.member.transit': '当中转',
   'realm.member.willing': '愿意',
   'realm.member.notWilling': '不愿意',
-  'realm.member.routesUsing': '{count} 条路由',
+  'realm.member.routesUsing': '本节点的 {count} 条路由',
   'realm.member.addresses': '公布的地址',
   'realm.member.addressesHelp': '它公布的节点入站；公网或私网由 IP 判断。',
   'realm.member.noAddresses': '没有公布可拨的地址',
@@ -3193,4 +3193,5 @@ export const zh: Dictionary = {
   'overview.realmsUnavailable': '域服务未运行',
   'overview.inRealms': '在线 · 域 {realms} 个 · 树 {trees} 棵',
   'state.waiting_for_realm': '等待加入域',
+  'realm.credentials.grantsPending': '上层域还没有签发转发授权；在签发之前不能使用上层节点。',
 };

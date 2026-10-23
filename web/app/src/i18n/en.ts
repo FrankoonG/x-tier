@@ -2878,7 +2878,7 @@ export const en = {
   'realm.epoch.consistent': 'consistent',
   'realm.epoch.behind': '{count} behind',
   'realm.parentNamed': 'Parent {name}',
-  'realm.childCount': '{count} child realms',
+  'realm.childCount': 'Child realms: {count}',
   'realm.figures': 'Realm figures',
   'realm.tabs': 'Realm sections',
   'realm.tab.members': 'Members',
@@ -3060,7 +3060,7 @@ export const en = {
   'realm.member.transit': 'Acts as transit',
   'realm.member.willing': 'Willing',
   'realm.member.notWilling': 'Not willing',
-  'realm.member.routesUsing': '{count} routes',
+  'realm.member.routesUsing': '{count} of this node’s routes',
   'realm.member.addresses': 'Published addresses',
   'realm.member.addressesHelp': 'The node inbounds it publishes; public or private is judged from the address.',
   'realm.member.noAddresses': 'No dialable address published',
@@ -3193,6 +3193,7 @@ export const en = {
   'overview.realmsUnavailable': 'Realm service not running',
   'overview.inRealms': 'online · realms: {realms} · trees: {trees}',
   'state.waiting_for_realm': 'waiting for a realm',
+  'realm.credentials.grantsPending': 'The parent realm has not issued a forward grant yet; nodes above cannot be used until it does.',
 } as const;
 
 export type MessageKey = keyof typeof en;

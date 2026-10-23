@@ -3060,7 +3060,7 @@ export const ko: Dictionary = {
   'realm.member.transit': '중계 역할',
   'realm.member.willing': '가능',
   'realm.member.notWilling': '불가',
-  'realm.member.routesUsing': '경로 {count}개',
+  'realm.member.routesUsing': '이 노드의 경로 {count}개',
   'realm.member.addresses': '게시된 주소',
   'realm.member.addressesHelp': '게시한 노드 인바운드이며, 공인·사설은 주소로 판단합니다.',
   'realm.member.noAddresses': '연결 가능한 주소가 게시되지 않음',
@@ -3193,4 +3193,5 @@ export const ko: Dictionary = {
   'overview.realmsUnavailable': '영역 서비스 실행 안 됨',
   'overview.inRealms': '온라인 · 영역 {realms}개 · 트리 {trees}개',
   'state.waiting_for_realm': '영역 대기 중',
+  'realm.credentials.grantsPending': '상위 영역이 아직 전달 권한을 발급하지 않았습니다. 발급될 때까지 위의 노드를 쓸 수 없습니다.',
 };
