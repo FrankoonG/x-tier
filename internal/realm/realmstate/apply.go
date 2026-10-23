@@ -88,6 +88,35 @@ func (s *Store) ApplyRotation(record RotationRecord, view View) (Applied, error)
 
 var errSecurityEvent = errors.New("realmstate: security event recorded")
 
+// markSplit records a late fork that is a split rather than an attack (11
+// §10.5): its initiator is still a member on this node's chain, so both
+// sides rotated the same epoch while they could not reach each other, and
+// each sees the other's record only after the window. A late record from
+// a node this chain removed is a counter-rotation and stays a security
+// event only. The split is shown, never merged (K4); the late fork is
+// recorded as a security event either way (rule 1). It reports whether
+// the record was taken as a split.
+func markSplit(value *entry, existing *level, record RotationRecord, now time.Time) bool {
+	initiator := record.Header.Initiator.NodeID
+	if value.Role != RoleMember || !value.active() || value.memberIndex(initiator) < 0 {
+		return false
+	}
+	adopted, ok := existing.record(existing.Chosen)
+	if !ok {
+		return false
+	}
+	if value.Split == nil {
+		value.Split = &SplitInfo{DetectedAt: now, Chains: []SplitChain{splitChainOf(adopted, true)}}
+	}
+	digest := recordDigest(record)
+	if slices.ContainsFunc(value.Split.Chains, func(c SplitChain) bool { return c.Digest == digest }) {
+		return true
+	}
+	value.Split.Chains = append(value.Split.Chains, splitChainOf(record, false))
+	value.event(Event{At: now, Kind: EventSplit, Actor: initiator, Nodes: slices.Clone(record.Header.Removed), FromEpoch: record.Header.FromEpoch, ToEpoch: record.Header.ToEpoch})
+	return true
+}
+
 func (e *entry) holdsKeys() bool {
 	return e.active() || ((e.Status == StatusKicked || e.Status == StatusLeft) && !e.KeysDropped)
 }
@@ -163,6 +192,7 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 	}
 	if existing != nil && len(existing.Records) > 0 && !catchup && header.Cause != CauseResolve &&
 		now.After(existing.AcceptedAt.Add(ForkWindow)) {
+		markSplit(value, existing, record, now)
 		value.event(Event{At: now, Kind: EventSecurity, Code: "late_fork", Actor: header.Initiator.NodeID, FromEpoch: from, ToEpoch: header.ToEpoch})
 		return false, ErrLateFork
 	}

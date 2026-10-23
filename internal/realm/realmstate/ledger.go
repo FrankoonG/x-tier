@@ -65,6 +65,10 @@ const (
 	EventLeaveSent     EventKind = "leave_requested"
 	EventSecurity      EventKind = "security"
 	EventRemovalUndone EventKind = "removal_undone"
+	// EventSplit: a current member rotated the epoch this node left on
+	// another chain and that record arrived after the fork window (11
+	// §10.5, a long partition). Nothing is merged; the realm shows both.
+	EventSplit EventKind = "split"
 )
 
 // MaxEvents is the number of events kept per realm (12 §6.2).
@@ -130,6 +134,45 @@ type entry struct {
 	RemovedAt   time.Time         `json:"removed_at,omitempty"`
 	KeysDropped bool              `json:"keys_dropped,omitempty"`
 	Events      []Event           `json:"events"`
+	// Split is set once a split was found (11 §10.5); it is never merged
+	// automatically (K4).
+	Split *SplitInfo `json:"split,omitempty"`
+}
+
+// SplitInfo describes a split realm: the chains that left one epoch on
+// either side of a long partition (11 §10.5). It holds no key material.
+type SplitInfo struct {
+	DetectedAt time.Time    `json:"detected_at"`
+	Chains     []SplitChain `json:"chains"`
+}
+
+// SplitChain is the record one side adopted: who rotated, whom it removed,
+// and its digest. Adopted marks the chain this node is on.
+type SplitChain struct {
+	Initiator identity.NodeID   `json:"initiator"`
+	Removed   []identity.NodeID `json:"removed"`
+	FromEpoch realm.Epoch       `json:"from_epoch"`
+	ToEpoch   realm.Epoch       `json:"to_epoch"`
+	Digest    string            `json:"digest"`
+	Adopted   bool              `json:"adopted"`
+}
+
+func (s *SplitInfo) clone() *SplitInfo {
+	if s == nil {
+		return nil
+	}
+	out := &SplitInfo{DetectedAt: s.DetectedAt, Chains: make([]SplitChain, 0, len(s.Chains))}
+	for _, chain := range s.Chains {
+		chain.Removed = slices.Clone(chain.Removed)
+		out.Chains = append(out.Chains, chain)
+	}
+	return out
+}
+
+func splitChainOf(record RotationRecord, adopted bool) SplitChain {
+	header := record.Header
+	return SplitChain{Initiator: header.Initiator.NodeID, Removed: slices.Clone(header.Removed), FromEpoch: header.FromEpoch,
+		ToEpoch: header.ToEpoch, Digest: recordDigest(record), Adopted: adopted}
 }
 
 func (e *entry) active() bool { return e.Status == StatusCurrent || e.Status == StatusBehind }

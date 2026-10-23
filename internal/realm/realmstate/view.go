@@ -38,6 +38,9 @@ type RealmInfo struct {
 	Leaving       bool              `json:"leaving,omitempty"`
 	RemovedBy     []identity.NodeID `json:"removed_by,omitempty"`
 	LastRotation  *RotationSummary  `json:"last_rotation,omitempty"`
+	// Split is set when the realm split (11 §10.5): "realm split" with
+	// both chains.
+	Split *SplitInfo `json:"split,omitempty"`
 }
 
 // MemberInfo is one roster entry as the panel shows it.
@@ -52,7 +55,7 @@ func (s *Store) infoLocked(value *entry) RealmInfo {
 	info := RealmInfo{
 		ID: value.ID, Tree: value.Tree, Name: value.Name, Role: value.Role, Parent: value.Parent, LastLayer: value.LastLayer,
 		Status: value.Status, Epoch: value.Epoch, Fingerprint: value.Fingerprint, Members: len(value.Members),
-		Leaving: value.Leaving, RemovedBy: slices.Clone(value.RemovedBy),
+		Leaving: value.Leaving, RemovedBy: slices.Clone(value.RemovedBy), Split: value.Split.clone(),
 	}
 	for _, m := range value.Members {
 		if m.Epoch < value.Epoch {

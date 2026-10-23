@@ -66,6 +66,9 @@ type RealmSummary struct {
 	RemovedBy     []identity.NodeID           `json:"removed_by,omitempty"`
 	LastRotation  *realmstate.RotationSummary `json:"last_rotation,omitempty"`
 	LatestEvent   *realmstate.Event           `json:"latest_event,omitempty"`
+	// Split is set when the realm split (11 §10.5): the panel shows
+	// "realm split" with both chains; nothing merges automatically.
+	Split *realmstate.SplitInfo `json:"split,omitempty"`
 }
 
 // RealmList is GET /v1/domain/realms: every realm this node holds or was
@@ -305,7 +308,7 @@ func (r *realmReader) summary(tree realm.TreeID, id realm.RealmID) (RealmSummary
 		out.Held, out.Role, out.Status = true, info.Role, info.Status
 		out.Name, out.Parent, out.LastLayer, out.Epoch = cmp.Or(info.Name, out.Name), cmp.Or(info.Parent, out.Parent), info.LastLayer || out.LastLayer, info.Epoch
 		out.Fingerprint, out.Members, out.MembersBehind = info.Fingerprint, info.Members, info.MembersBehind
-		out.Leaving, out.RemovedBy, out.LastRotation = info.Leaving, slices.Clone(info.RemovedBy), info.LastRotation
+		out.Leaving, out.RemovedBy, out.LastRotation, out.Split = info.Leaving, slices.Clone(info.RemovedBy), info.LastRotation, info.Split
 		if events, err := r.state.Events(id); err == nil && len(events) > 0 {
 			latest := events[len(events)-1]
 			out.LatestEvent = &latest

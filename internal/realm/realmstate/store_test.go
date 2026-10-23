@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
@@ -625,5 +626,63 @@ func TestStatePersistsAcrossReopen(t *testing.T) {
 	}
 	if c.node("a").state.objects[statestore.RealmDirectory].data == nil {
 		t.Fatal("ledger not persisted")
+	}
+}
+
+// Both sides of a long partition rotate the same epoch and see the other's
+// record only after the window (11 §10.5): the record of a member still on
+// this node's chain marks the realm split, with both chains, and nothing
+// merges. A late counter-rotation by a node this chain removed is a
+// security event only.
+func TestLateForkFromAMemberMarksASplit(t *testing.T) {
+	c := newCluster(t, "a", "b", "c", "d")
+	id := c.create("a", "b", "c", "d")
+	sideA, err := c.node("a").store.Kick(id, []identity.NodeID{c.node("b").id()}, View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sideB, err := c.node("c").store.Kick(id, []identity.NodeID{c.node("d").id()}, View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.deliver([]RotationRecord{sideA}, "d")
+	c.clock.advance(ForkWindow + time.Minute)
+	if _, err := c.node("a").store.ApplyRotation(sideB, View{}); !errors.Is(err, ErrLateFork) {
+		t.Fatalf("late record from the other side = %v", err)
+	}
+	info := c.info("a", id)
+	if info.Split == nil || len(info.Split.Chains) != 2 || !info.Split.Chains[0].Adopted || info.Split.Chains[1].Initiator != c.node("c").id() {
+		t.Fatalf("a after the other side's record: %+v", info.Split)
+	}
+	if info.Epoch != 2 || info.Fingerprint != sideA.Header.Fingerprint || info.Members != 3 {
+		t.Fatalf("the split changed a's chain: %+v", info)
+	}
+	if _, err := c.node("a").store.ApplyRotation(sideB, View{}); !errors.Is(err, ErrLateFork) {
+		t.Fatalf("the same record again = %v", err)
+	}
+	if info := c.info("a", id); len(info.Split.Chains) != 2 {
+		t.Fatalf("a repeated record added a chain: %+v", info.Split)
+	}
+	events, _ := c.node("a").store.Events(id)
+	splits := 0
+	for _, e := range events {
+		if e.Kind == EventSplit {
+			splits++
+		}
+	}
+	if splits != 1 {
+		t.Fatalf("%d split events, want 1", splits)
+	}
+
+	// b was removed on a's chain: its late counter-kick is no split.
+	forged, err := c.node("b").store.Kick(id, []identity.NodeID{c.node("a").id()}, View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.node("d").store.ApplyRotation(forged, View{}); !errors.Is(err, ErrLateFork) {
+		t.Fatalf("late counter-kick = %v", err)
+	}
+	if info := c.info("d", id); info.Split != nil {
+		t.Fatalf("a removed node's late record marked a split: %+v", info.Split)
 	}
 }
