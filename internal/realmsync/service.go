@@ -2,7 +2,9 @@ package realmsync
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
 	"github.com/FrankoonG/x-tier/internal/identity"
+	"github.com/FrankoonG/x-tier/internal/localview"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
@@ -146,6 +149,11 @@ type Service struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	workers sync.WaitGroup
+
+	// routeMu guards the route generation (RouteGeneration).
+	routeMu     sync.Mutex
+	routeDigest [32]byte
+	routeGen    uint64
 }
 
 // Open loads the directories stored beside the realm ledger.
@@ -356,6 +364,67 @@ func (s *Service) RouteRealms() *xrayconfig.RouteRealms {
 // config revision (12 §12.2).
 func (s *Service) KeyGeneration() uint64 { return s.store.KeyGeneration() }
 
+// RouteGeneration changes whenever what routes are compiled from changes in
+// the directories: a member's inbounds, its behind state, its Rendr and
+// transit offers, the realms and epochs in view (13 §4.1: a changed record
+// publishes a new outbound generation). Presence heartbeats are left out,
+// so a heartbeat never recompiles anything (12 §6.1). Right after a
+// rotation every other member is behind until its republished card
+// arrives; without this, a route compiled in that moment would stay
+// unavailable until the next key change.
+func (s *Service) RouteGeneration() uint64 {
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
+	return s.routeGen
+}
+
+// routeProjection is the part of a node in view routes depend on.
+type routeProjection struct {
+	ID           identity.NodeID           `json:"id"`
+	Tree         realm.TreeID              `json:"tree"`
+	Realm        realm.RealmID             `json:"realm"`
+	Decision     realm.Decision            `json:"tier"`
+	Behind       bool                      `json:"behind"`
+	RendrCapable bool                      `json:"rendr_capable"`
+	Transit      realmdir.TransitOffer     `json:"transit"`
+	Inbounds     []realmdir.InboundLocator `json:"inbounds"`
+}
+
+// refreshRoutes recomputes the route generation. It takes mu, so callers
+// must not hold it.
+func (s *Service) refreshRoutes() {
+	routes := s.RouteRealms()
+	view, err := localview.Build(routes.Self, routes.Trees...)
+	if err != nil {
+		return
+	}
+	nodes := make([]routeProjection, 0, len(view.Nodes))
+	for _, n := range view.Nodes {
+		nodes = append(nodes, routeProjection{ID: n.ID, Tree: n.Tree, Realm: n.Realm, Decision: n.Decision, Behind: n.Behind,
+			RendrCapable: n.RendrCapable, Transit: n.Transit, Inbounds: n.Inbounds})
+	}
+	epochs := map[realm.RealmID]realm.Epoch{}
+	for _, tree := range routes.Trees {
+		for _, r := range tree.Realms {
+			epochs[r.ID] = r.Epoch
+		}
+	}
+	encoded, err := json.Marshal(struct {
+		Nodes  []routeProjection             `json:"nodes"`
+		Epochs map[realm.RealmID]realm.Epoch `json:"epochs"`
+	}{nodes, epochs})
+	if err != nil {
+		return
+	}
+	digest := sha256.Sum256(encoded)
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
+	if digest != s.routeDigest {
+		s.routeDigest = digest
+		s.routeGen++
+	}
+}
+
 // observeLocked tells the realm state about the members the directory has
 // verified (12 §3.3) and the effective display name. The caller holds mu.
 func (s *Service) observeLocked(dir realmdir.Directory) {
@@ -398,6 +467,14 @@ func decodeRecipient(text string) ([32]byte, bool) {
 
 // ingest applies a received batch to tree's directory and persists it.
 func (s *Service) ingest(ctx context.Context, tree realm.TreeID, source realmdir.Source, bundle realmdir.Bundle) (realmdir.IngestResult, error) {
+	result, err := s.ingestLocked(ctx, tree, source, bundle)
+	if result.Applied > 0 || len(result.Pruned) > 0 {
+		s.refreshRoutes()
+	}
+	return result, err
+}
+
+func (s *Service) ingestLocked(ctx context.Context, tree realm.TreeID, source realmdir.Source, bundle realmdir.Bundle) (realmdir.IngestResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dir, ok := s.dirs[tree]

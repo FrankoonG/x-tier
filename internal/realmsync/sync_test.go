@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
@@ -297,4 +298,32 @@ func TestRestartKeepsTheDirectory(t *testing.T) {
 		t.Fatalf("directory changed across a restart: %d vs %d members", len(ra.Members), len(rb.Members))
 	}
 	_ = n
+}
+
+// The route generation moves when what routes compile from moves (13
+// §4.1): after a rotation, members republish their cards at the new epoch
+// and the routes compiled while they looked behind must be compiled again.
+// Heartbeats alone never move it (12 §6.1).
+func TestRouteGenerationFollowsRouteInputsOnly(t *testing.T) {
+	n, id, a, b, c := threeMembers(t)
+	a.svc.refreshRoutes()
+	before := a.svc.RouteGeneration()
+	n.clock.Advance(3 * time.Minute)
+	n.syncAll(a, b, c)
+	a.svc.refreshRoutes()
+	if got := a.svc.RouteGeneration(); got != before {
+		t.Fatalf("heartbeats moved the route generation from %d to %d", before, got)
+	}
+	if _, err := b.svc.Kick(id, []identity.NodeID{c.id()}); err != nil {
+		t.Fatal(err)
+	}
+	b.wait()
+	rotated := a.svc.RouteGeneration()
+	if rotated == before {
+		t.Fatal("the rotation did not move the route generation")
+	}
+	n.syncAll(a, b)
+	if got := a.svc.RouteGeneration(); got == rotated {
+		t.Fatal("b's republished card did not move the route generation")
+	}
 }

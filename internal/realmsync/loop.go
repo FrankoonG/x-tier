@@ -58,6 +58,8 @@ func (s *Service) tick(ctx context.Context, nextPull map[realm.TreeID]time.Time)
 		nextPull[tree] = now.Add(PullInterval - PullInterval/12 + jitter)
 		s.maintainTree(ctx, tree)
 	}
+	// Records also expire without any exchange.
+	s.refreshRoutes()
 }
 
 // maintainTree runs the periodic exchange of one tree.

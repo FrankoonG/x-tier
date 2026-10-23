@@ -560,6 +560,7 @@ func (s *Service) followRotation(id realm.RealmID, before realm.Epoch) {
 	}
 	changed := s.publishLocked(tree)
 	s.mu.Unlock()
+	s.refreshRoutes()
 	if changed {
 		s.schedulePush(tree)
 	}
