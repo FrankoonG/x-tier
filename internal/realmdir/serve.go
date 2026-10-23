@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
@@ -25,6 +26,9 @@ type audience struct {
 	// holds: a peer that cannot vouch for this node only takes what it can
 	// verify by MAC (12 §5.3, child to parent).
 	verifier realm.RealmID
+	// skip lists authors whose records the peer already has: a parent
+	// pushing down leaves out what the child's own subtree wrote (DownSet).
+	skip map[identity.NodeID]bool
 }
 
 // servedAudience applies 12 §5.4 to a peer that connected to this node's
@@ -103,7 +107,7 @@ func (d Directory) shareable(a *analysis, to audience) []Head {
 		grantsAllowed := a.fullControl(to.holder, id)
 		for _, r := range a.facts[id].records {
 			h := r.view.Header
-			if !a.eligible[h.StreamID] || r.view.Stale || h.Kind == addressbook.ForwardGrant && !grantsAllowed {
+			if !a.eligible[h.StreamID] || r.view.Stale || h.Kind == addressbook.ForwardGrant && !grantsAllowed || to.skip[signerOf(r)] {
 				continue
 			}
 			out = append(out, Head{Stream: h.StreamID, Realm: id, Epoch: h.RealmEpoch, Sequence: h.Sequence, Digest: r.view.Digest})
