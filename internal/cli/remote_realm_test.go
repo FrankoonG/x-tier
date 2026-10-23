@@ -45,9 +45,15 @@ func TestTargetCommandsMapToRemoteRoutes(t *testing.T) {
 		{args: []string{"api", "PATCH", controlapi.DomainSettingsPath}, stdin: "not json", code: "remote.body_invalid"},
 		{args: []string{"api", "PATCH", controlapi.DomainSettingsPath}, code: "remote.body_invalid"},
 		{args: []string{"local", "inbound", "add"}, code: "remote.target_unsupported"},
+		{args: []string{"local", "inbound", "update", "socks-u", "--name", "renamed"}, method: http.MethodPatch, path: controlapi.DomainInboundsPath, mutating: true},
+		{args: []string{"local", "inbound", "add", "socks-u", "--protocol", "socks", "--purpose", "user"}, method: http.MethodPost, path: controlapi.DomainInboundsPath, mutating: true},
+		{args: []string{"local", "inbound", "remove", "socks-u"}, method: http.MethodDelete, path: controlapi.DomainInboundsPath, mutating: true},
+		{args: []string{"local", "inbound", "disable", "socks-u", "--reason", "x"}, method: http.MethodPatch, path: controlapi.DomainInboundStatePath, mutating: true},
+		{args: []string{"local", "inbound", "update", "socks-u", "--bogus"}, code: "remote.target_unsupported"},
+		{args: []string{"local", "inbound", "frob", "socks-u"}, code: "remote.target_unsupported"},
 		{args: []string{"api"}, code: "remote.target_unsupported"},
 	} {
-		call, err := parseTargetCall(tc.args, strings.NewReader(tc.stdin))
+		call, err := parseTargetCall(tc.args, strings.NewReader(tc.stdin), 0)
 		if tc.code != "" {
 			if errorCode(err) != tc.code {
 				t.Fatalf("%v: %v, want %s", tc.args, err, tc.code)
@@ -57,6 +63,17 @@ func TestTargetCommandsMapToRemoteRoutes(t *testing.T) {
 		if err != nil || call.method != tc.method || call.path != tc.path || call.mutating != tc.mutating {
 			t.Fatalf("%v: %+v %v", tc.args, call, err)
 		}
+	}
+	// A remote inbound update carries the target's revision, a request ID
+	// and only the fields given.
+	call, err := parseTargetCall([]string{"local", "inbound", "update", "socks-u", "--name", "renamed"}, strings.NewReader(""), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var update controlapi.InboundUpdateRequest
+	if json.Unmarshal(call.body, &update) != nil || update.Revision != 7 || update.RequestID == "" || update.ID != "socks-u" ||
+		update.Name == nil || *update.Name != "renamed" || update.Listen != nil || update.ManagedUsers != nil {
+		t.Fatalf("remote update body %s", call.body)
 	}
 }
 

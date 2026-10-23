@@ -26,7 +26,7 @@ import (
 // Commands that are local-only by nature (realm membership, identity, SSH
 // remote, Web account, backup) are refused before anything is sent.
 
-const targetUsage = "with --target use: local status | local inbound list | local settings show | api <METHOD> <path> [--file <file>]"
+const targetUsage = "with --target use: local status | local inbound list | local inbound add|update|remove|enable|disable <id> [flags] | local settings show | api <METHOD> <path> [--file <file>]"
 
 // maxTargetBodyBytes bounds a request body read for `api`; it equals the
 // control server's request limit.
@@ -44,8 +44,8 @@ func targetCommandError(code, message string) error {
 }
 
 // parseTargetCall maps a command line to the domain route it calls on the
-// target.
-func parseTargetCall(args []string, stdin io.Reader) (targetCall, error) {
+// target. revision is the --revision of a mutation (the target's own).
+func parseTargetCall(args []string, stdin io.Reader, revision int64) (targetCall, error) {
 	joined := strings.Join(args, " ")
 	switch joined {
 	case "local status":
@@ -67,8 +67,97 @@ func parseTargetCall(args []string, stdin io.Reader) (targetCall, error) {
 		if len(args) > 1 && (args[1] == "identity" || args[1] == "config" || args[1] == "remote") {
 			return targetCall{}, targetCommandError("remote.target_forbidden", "this command only runs on this node")
 		}
+		if len(args) > 3 && args[1] == "inbound" {
+			return parseTargetInboundCall(args[2:], revision)
+		}
 	}
 	return targetCall{}, targetCommandError("remote.target_unsupported", targetUsage)
+}
+
+// parseTargetInboundCall maps `local inbound add|update|remove|enable|disable
+// <id> [flags]` to the inbound routes, with the flags of the local command.
+// A native block file is read here and sent as the request's native block.
+func parseTargetInboundCall(args []string, revision int64) (targetCall, error) {
+	usage := targetCommandError("remote.target_unsupported", targetUsage)
+	action, id := args[0], args[1]
+	if !configstore.ValidInboundID(id) {
+		return targetCall{}, targetCommandError("config.inbound_id_invalid", "check the inbound ID")
+	}
+	meta := func() controlapi.DomainMutationRequest {
+		requestID, _ := controlapi.NewRequestID()
+		if revision < 0 {
+			revision = 0
+		}
+		return controlapi.DomainMutationRequest{APIVersion: controlapi.DomainAPIVersion, Revision: revision, RequestID: requestID}
+	}
+	encode := func(method, path string, body any) (targetCall, error) {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return targetCall{}, usage
+		}
+		return targetCall{method: method, path: path, body: raw, mutating: true}, nil
+	}
+	flags := flag.NewFlagSet("inbound "+action, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	switch action {
+	case "remove":
+		if len(args) != 2 {
+			return targetCall{}, usage
+		}
+		return encode(http.MethodDelete, controlapi.DomainInboundsPath, controlapi.InboundRemoveRequest{DomainMutationRequest: meta(), ID: id})
+	case "enable", "disable":
+		reason := flags.String("reason", "", "")
+		if flags.Parse(args[2:]) != nil || flags.NArg() != 0 {
+			return targetCall{}, usage
+		}
+		return encode(http.MethodPatch, controlapi.DomainInboundStatePath, controlapi.InboundStateRequest{DomainMutationRequest: meta(), ID: id, Enabled: action == "enable", Reason: *reason})
+	case "add", "update":
+	default:
+		return targetCall{}, usage
+	}
+	name := flags.String("name", "", "")
+	protocol := flags.String("protocol", "", "")
+	purpose := flags.String("purpose", "", "")
+	listen := flags.String("listen", "", "")
+	managed := flags.Bool("managed-users", false, "")
+	certificate := flags.String("certificate", "", "")
+	nativeFile := flags.String("native-file", "", "")
+	if flags.Parse(args[2:]) != nil || flags.NArg() != 0 {
+		return targetCall{}, usage
+	}
+	visited := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	var native *controlapi.NativeInboundInput
+	if visited["native-file"] {
+		payload, err := configstore.ReadProtectedFile(*nativeFile, 768<<10)
+		if err != nil {
+			return targetCall{}, targetCommandError("config.inbound_native_file_invalid", "the native block file cannot be read")
+		}
+		defer clear(payload)
+		native = &controlapi.NativeInboundInput{}
+		decoder := json.NewDecoder(strings.NewReader(string(payload)))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(native) != nil {
+			return targetCall{}, targetCommandError("config.inbound_native_invalid", "the native block file is not a native block")
+		}
+	}
+	if action == "add" {
+		return encode(http.MethodPost, controlapi.DomainInboundsPath, controlapi.InboundCreateRequest{DomainMutationRequest: meta(), ID: id, Name: *name,
+			Protocol: *protocol, Purpose: *purpose, Listen: *listen, CertificateID: *certificate, ManagedUsers: *managed, Native: native})
+	}
+	update := controlapi.InboundUpdateRequest{DomainMutationRequest: meta(), ID: id, Native: native}
+	set := func(flagName string, value *string) *string {
+		if visited[flagName] {
+			return value
+		}
+		return nil
+	}
+	update.Name, update.Protocol, update.Purpose = set("name", name), set("protocol", protocol), set("purpose", purpose)
+	update.Listen, update.CertificateID = set("listen", listen), set("certificate", certificate)
+	if visited["managed-users"] {
+		update.ManagedUsers = managed
+	}
+	return encode(http.MethodPatch, controlapi.DomainInboundsPath, update)
 }
 
 func parseTargetAPICall(args []string, stdin io.Reader) (targetCall, error) {
@@ -141,14 +230,14 @@ func runTargetCommand(g globals, daemon bool, args []string, stdin io.Reader, st
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return RunTarget(ctx, RealmConnection{Control: g.control, Token: token, JSON: g.json}, target, args, stdin, stdout, stderr)
+	return RunTarget(ctx, RealmConnection{Control: g.control, Token: token, JSON: g.json, Revision: g.revision}, target, args, stdin, stdout, stderr)
 }
 
 // RunTarget runs one command on target through the daemon at conn and
 // returns the exit code. The target's answer is printed as it came.
 func RunTarget(ctx context.Context, conn RealmConnection, target identity.NodeID, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	g := globals{json: conn.JSON}
-	call, err := parseTargetCall(args, stdin)
+	call, err := parseTargetCall(args, stdin, conn.Revision)
 	if err != nil {
 		return writeCommandError(g, stdout, stderr, err)
 	}

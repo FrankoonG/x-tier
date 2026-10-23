@@ -42,6 +42,17 @@ func TestCLITargetRunsOnTheTargetNode(t *testing.T) {
 	if cfg := loadTestConfig(t, aPath); !cfg.Inbounds[0].Enabled || cfg.Revision != 0 {
 		t.Fatal("the CLI's remote change touched the calling node")
 	}
+	// The usual inbound command names the target's revision and lands
+	// there too.
+	conn.Revision = 1
+	code, out, errOut = run("", "local", "inbound", "update", "b-entry", "--name", "renamed-remotely")
+	conn.Revision = 0
+	if code != 0 || !bytes.Contains(out, []byte(`"outcome":"applied"`)) {
+		t.Fatalf("remote inbound update: %d %s %s", code, out, errOut)
+	}
+	if cfg := loadTestConfig(t, bPath); cfg.Inbounds[0].Name != "renamed-remotely" {
+		t.Fatal("the remote inbound update did not land on the target")
+	}
 	calls := link.called()
 	for _, args := range [][]string{{"realm", "list"}, {"api", "POST", controlapi.DomainRealmLeavePath}, {"api", "GET", controlapi.DomainIdentityPath}} {
 		code, out, _ := run(`{"api_version":1}`, args...)
