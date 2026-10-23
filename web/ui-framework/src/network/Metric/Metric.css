@@ -66,6 +66,16 @@
   .stratum-metric[data-kind='identifier'] {
     letter-spacing: 0.01em;
     cursor: default;
+    /* The head…tail window is set in characters, so in a box narrower than
+     * the window (a panel card) it ran on past its container's border. It
+     * stays inside; the full value is in the title and to assistive tech. */
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+  .stratum-metric[data-kind='identifier'] > [aria-hidden] {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .stratum-metric time {
