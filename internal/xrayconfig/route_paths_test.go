@@ -332,6 +332,43 @@ func TestRealmRouteFollowsTheRealmEpoch(t *testing.T) {
 	}
 }
 
+// A recompile that changes nothing a lane dials keeps the route's sessions:
+// the exit's presence and an address it publishes but the lane does not
+// dial stay out of the security digest (fault/kick-mid-session: a second
+// rebuild after the kick must not cut n1's session again). What the lane
+// authenticates against still retires them.
+func TestRealmRouteKeepsItsSessionsWhenNoLaneChanges(t *testing.T) {
+	f := newRouteFixture(t)
+	_, first := f.compile(t)
+	if first.State != RouteStateReady || first.Plan == nil || len(first.Plan.Paths) != 1 {
+		t.Fatalf("binding=%+v", first)
+	}
+	hop := first.Plan.Paths[0].Hops[0]
+	if !hop.Online {
+		t.Fatal("the fixture's exit is not online")
+	}
+	f.members[1].Presence = nil
+	f.members[1].Inbounds[0].Locators = append(f.members[1].Inbounds[0].Locators, realmdir.Locator{Address: "198.51.100.9:443"})
+	_, again := f.compile(t)
+	if again.State != RouteStateReady || again.Plan.Paths[0].Hops[0].Online || again.Plan.Paths[0].Hops[0].Address != hop.Address {
+		t.Fatalf("the recompile changed more than presence and an unused address: %+v", again.Plan.Paths[0].Hops[0])
+	}
+	if again.SecurityDigest != first.SecurityDigest || again.Lanes[0].DescriptorDigest != first.Lanes[0].DescriptorDigest {
+		t.Fatal("presence or an address the lane does not dial retires the route's sessions")
+	}
+	locator := realityLocator(t, f.b, "node-main", "10.0.0.7:443", "203.0.113.7:443", "198.51.100.9:443")
+	f.members[1].Inbounds[0] = locator
+	_, repinned := f.compile(t)
+	if repinned.State != RouteStateReady || repinned.SecurityDigest == first.SecurityDigest {
+		t.Fatal("a new server pin kept the route's sessions")
+	}
+	f.members[1].Inbounds[0].Locators = locator.Locators[2:]
+	_, moved := f.compile(t)
+	if moved.State != RouteStateReady || moved.Plan.Paths[0].Hops[0].Address == hop.Address || moved.SecurityDigest == repinned.SecurityDigest {
+		t.Fatal("a lane that dials another address kept the route's sessions")
+	}
+}
+
 func TestRealmRouteRefusesWhatItCannotUse(t *testing.T) {
 	t.Run("multi-hop waits for transit", func(t *testing.T) {
 		f := newRouteFixture(t)

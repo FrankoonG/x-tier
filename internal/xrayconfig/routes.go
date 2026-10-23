@@ -208,7 +208,9 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 // binds the configured intent, the state and derivation, the pinned server
 // descriptions and the (non-secret) credential epochs and key fingerprints:
 // any change to what a session authenticates against retires the route's
-// sessions. The descriptor digest is its public counterpart.
+// sessions. It binds the effective lanes only (securityPlan,
+// securityLocators), so a recompile that changes nothing a lane dials keeps
+// them. The descriptor digest is its public counterpart.
 func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteIntent, credentials []routeCredential, locators []realmdir.InboundLocator) error {
 	security, err := json.Marshal(struct {
 		Intent      configstore.RouteIntent
@@ -217,11 +219,11 @@ func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteInten
 		Plan        *route.Plan
 		Credentials []routeCredential
 		Locators    []realmdir.InboundLocator
-	}{intent, binding.State, binding.Error, binding.Plan, credentials, locators})
+	}{intent, binding.State, binding.Error, securityPlan(binding.Plan), credentials, securityLocators(locators)})
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(append([]byte("xtier/route-security/v4\x00"), security...))
+	sum := sha256.Sum256(append([]byte("xtier/route-security/v5\x00"), security...))
 	binding.SecurityDigest = hex.EncodeToString(sum[:])
 	for index := range binding.Lanes {
 		lane := &binding.Lanes[index]
@@ -249,4 +251,41 @@ func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteInten
 	sum = sha256.Sum256(append([]byte("xtier/route-descriptor/v4\x00"), descriptor...))
 	binding.DescriptorDigest = hex.EncodeToString(sum[:])
 	return nil
+}
+
+// securityPlan is the part of a plan a route's sessions depend on: every
+// path's hops with the node, realm, tier, inbound, protocol, shape and the
+// address each dials. Presence (shown, never used to choose: 12 §6.1) and
+// the reasons behind a tier are left out, so a member's heartbeat or a
+// recompile for an unrelated directory change does not cut the sessions of
+// a route whose lanes did not change (fault/kick-mid-session).
+func securityPlan(plan *route.Plan) *route.Plan {
+	if plan == nil {
+		return nil
+	}
+	out := *plan
+	out.Paths = make([]route.PathPlan, len(plan.Paths))
+	for index, path := range plan.Paths {
+		path.Hops = slices.Clone(path.Hops)
+		for hop := range path.Hops {
+			path.Hops[hop].Online = false
+			path.Hops[hop].Decision.Reasons = nil
+		}
+		path.Exit = slices.Clone(path.Exit)
+		out.Paths[index] = path
+	}
+	return &out
+}
+
+// securityLocators are the inbounds the lanes dial without their address
+// lists: the address a lane dials is in its plan, and the others a member
+// publishes (or stops publishing) do not change what it authenticates
+// against. Protocol, transport, flow and the pinned server stay.
+func securityLocators(locators []realmdir.InboundLocator) []realmdir.InboundLocator {
+	out := make([]realmdir.InboundLocator, len(locators))
+	for index, locator := range locators {
+		locator.Locators = nil
+		out[index] = locator
+	}
+	return out
 }
