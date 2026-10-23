@@ -11,7 +11,6 @@ import (
 	"github.com/FrankoonG/x-tier/internal/dataplane"
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
-	"github.com/FrankoonG/x-tier/internal/realmdir"
 	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/realmsync"
 	"github.com/FrankoonG/x-tier/internal/statestore"
@@ -183,7 +182,7 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 		return
 	}
 	d.realm.runtime = runtime
-	runtime.service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, realmdir.Software{}))
+	runtime.service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, localSoftware()))
 	if plane, ok := d.plane.(realmChannelPlane); ok {
 		service := runtime.service
 		plane.SetRealmHandler(func(ctx context.Context, conn *dataplane.RealmConn) error {
@@ -249,7 +248,7 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		return err
 	}
 	if service != nil {
-		service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, realmdir.Software{}))
+		service.SetLocal(realmsync.LocalFromConfig(cfg, d.stateStore, realmsync.InterfaceAddresses, localSoftware()))
 	}
 	return nil
 }
