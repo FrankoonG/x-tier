@@ -76,3 +76,26 @@ func TestLinkSamplesAndRouteLaneHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestNewLinkTargetsAreSampledWithoutDroppingTheRound(t *testing.T) {
+	old, fresh := identity.NodeID("old"), identity.NodeID("fresh")
+	var l linkSamples
+	if got := l.unsampled([]linkTarget{{node: old}}); len(got) != 1 {
+		t.Fatalf("before any round: unsampled = %+v", got)
+	}
+	l.set(map[identity.NodeID]linkSample{old: {healthy: true}})
+	got := l.unsampled([]linkTarget{{node: old, address: "11.18.0.1:1"}, {node: fresh, address: "11.18.0.2:1"}})
+	if len(got) != 1 || got[0].node != fresh {
+		t.Fatalf("unsampled = %+v", got)
+	}
+	l.merge(map[identity.NodeID]linkSample{fresh: {healthy: false}})
+	all := l.all()
+	if len(all) != 2 || !all[old].healthy || all[fresh].healthy {
+		t.Fatalf("after merge = %+v", all)
+	}
+	var empty linkSamples
+	empty.merge(map[identity.NodeID]linkSample{fresh: {healthy: true}})
+	if _, ok := empty.get(fresh); !ok {
+		t.Fatal("merge into no round lost the sample")
+	}
+}
