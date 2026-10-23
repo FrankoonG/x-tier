@@ -230,7 +230,13 @@ func (node *testNode) finish(record realmstate.RotationRecord) {
 }
 
 // wait lets background work (rotation pushes) finish.
-func (node *testNode) wait() { node.svc.workers.Wait() }
+func (node *testNode) wait() {
+	// Not workers.Wait: a served request or a timer may start work while the
+	// count is zero, which a WaitGroup forbids during a Wait.
+	for node.svc.active.Load() > 0 {
+		time.Sleep(time.Millisecond)
+	}
+}
 
 func (node *testNode) info(t *testing.T, id realm.RealmID) realmstate.RealmInfo {
 	t.Helper()

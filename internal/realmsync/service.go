@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
@@ -181,8 +182,12 @@ type Service struct {
 	pushPending map[realm.TreeID]bool
 	pushTimer   *time.Timer
 
-	lifeMu  sync.Mutex
-	closed  bool
+	lifeMu sync.Mutex
+	closed bool
+	// active counts the background workers running now. Unlike workers,
+	// it may be read while new work starts (a timer or a served request
+	// starting work when none runs).
+	active  atomic.Int64
 	ctx     context.Context
 	cancel  context.CancelFunc
 	workers sync.WaitGroup
@@ -282,8 +287,10 @@ func (s *Service) goWork(f func(ctx context.Context)) {
 		return
 	}
 	s.workers.Add(1)
+	s.active.Add(1)
 	go func() {
 		defer s.workers.Done()
+		defer s.active.Add(-1)
 		f(s.ctx)
 	}()
 }
