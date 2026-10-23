@@ -1,6 +1,10 @@
 package configstore
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+
 	"github.com/FrankoonG/x-tier/internal/forwarding"
 )
 
@@ -44,6 +48,31 @@ func EffectiveTransit(cfg Config) TransitConfig {
 		out.Kernel = &k
 	}
 	return out
+}
+
+// maxTransitJSON bounds a transit setting document.
+const maxTransitJSON = 4 << 10
+
+// DecodeTransitConfig reads a whole transit setting (13 §5.9) as the
+// settings route and `xtierctl local transit set` take it: one JSON object
+// with the fields serve, port_mapping and kernel, nothing else; it replaces
+// the setting, so an absent field is its zero value, not the current one.
+// The result still goes through Validate when it is saved.
+func DecodeTransitConfig(raw []byte) (TransitConfig, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > maxTransitJSON || trimmed[0] != '{' {
+		return TransitConfig{}, configErrorf("config.transit_invalid")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	var out TransitConfig
+	if err := decoder.Decode(&out); err != nil {
+		return TransitConfig{}, configErrorf("config.transit_invalid")
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return TransitConfig{}, configErrorf("config.transit_invalid")
+	}
+	return out, nil
 }
 
 // minMappingPort keeps mapping ports out of the privileged range.

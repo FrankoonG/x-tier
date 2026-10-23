@@ -244,6 +244,9 @@ type SettingsPatch struct {
 	MaxResponseBytes *int    `json:"max_response_bytes,omitempty"`
 	MaxCacheEntries  *int    `json:"max_cache_entries,omitempty"`
 	MaxFetchFanOut   *int    `json:"max_fetch_fan_out,omitempty"`
+	// Transit replaces the whole node-local transit setting (13 §5.9):
+	// {"serve", "port_mapping": {"enabled", "port_range"}, "kernel"}.
+	Transit json.RawMessage `json:"transit,omitempty"`
 }
 
 type SettingsUpdateRequest struct {

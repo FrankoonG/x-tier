@@ -1570,3 +1570,45 @@ func TestDomainLocalReportsWhatTheSchemaMigrationDropped(t *testing.T) {
 		t.Fatalf("fresh local=%d %s", status, body)
 	}
 }
+
+// The settings route reads and replaces the node-local transit setting
+// (13 §5.9) the panel's transit form writes; `xtierctl local transit set`
+// is its CLI peer. Unknown fields are refused and change nothing.
+func TestDomainSettingsReadAndReplaceTransit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	server := startTestServer(t, path)
+	status, body := requestDomain(t, server, http.MethodGet, controlapi.DomainSettingsPath, nil)
+	var read struct {
+		Transit configstore.TransitConfig `json:"transit"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &read) != nil || !read.Transit.Serve || !read.Transit.PortMapping.Enabled {
+		t.Fatalf("settings read %d %s", status, body)
+	}
+	status, body = requestDomain(t, server, http.MethodPatch, controlapi.DomainSettingsPath, controlapi.SettingsUpdateRequest{
+		DomainMutationRequest: domainMutationRequest(0, fmt.Sprintf("%032x", 9501)),
+		Settings:              controlapi.SettingsPatch{Transit: json.RawMessage(`{"serve":false,"port_mapping":{"enabled":false,"port_range":null},"kernel":null}`)},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("transit patch %d %s", status, body)
+	}
+	loaded, err := configstore.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Transit == nil || loaded.Transit.Serve || loaded.Transit.PortMapping.Enabled {
+		t.Fatalf("transit not replaced: %+v", loaded.Transit)
+	}
+	status, body = requestDomain(t, server, http.MethodPatch, controlapi.DomainSettingsPath, controlapi.SettingsUpdateRequest{
+		DomainMutationRequest: domainMutationRequest(1, fmt.Sprintf("%032x", 9502)),
+		Settings:              controlapi.SettingsPatch{Transit: json.RawMessage(`{"serve":true,"advertise":"203.0.113.9"}`)},
+	})
+	if status == http.StatusOK || !bytes.Contains(body, []byte("config.transit_invalid")) {
+		t.Fatalf("unknown transit field %d %s", status, body)
+	}
+	if again, err := configstore.Load(path); err != nil || again.Revision != loaded.Revision {
+		t.Fatalf("a refused patch changed the configuration: %+v %v", again.Transit, err)
+	}
+}

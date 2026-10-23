@@ -196,7 +196,7 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "identity": identityStatus, "node": domainNodeView(cfg.Node)}
 	case controlapi.DomainSettingsPath:
-		payload = map[string]any{"ok": true, "revision": cfg.Revision, "settings": cfg.System}
+		payload = map[string]any{"ok": true, "revision": cfg.Revision, "settings": cfg.System, "transit": configstore.EffectiveTransit(cfg)}
 	case controlapi.DomainInboundsPath:
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.Inbounds)}
 	case controlapi.DomainInboundProtocolsPath:
@@ -694,8 +694,15 @@ func settingsMutation(request controlapi.SettingsUpdateRequest) domainMutation {
 	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
 		patch := request.Settings
 		if patch.LogLevel == nil && patch.MaxPathHops == nil && patch.MaxResponseNodes == nil &&
-			patch.MaxResponseBytes == nil && patch.MaxCacheEntries == nil && patch.MaxFetchFanOut == nil {
+			patch.MaxResponseBytes == nil && patch.MaxCacheEntries == nil && patch.MaxFetchFanOut == nil && patch.Transit == nil {
 			return nil, domainFailure{code: "settings.patch_empty", err: fmt.Errorf("at least one setting is required")}
+		}
+		if patch.Transit != nil {
+			transit, err := configstore.DecodeTransitConfig(patch.Transit)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Transit = &transit
 		}
 		if patch.LogLevel != nil {
 			cfg.System.LogLevel = *patch.LogLevel
@@ -715,7 +722,7 @@ func settingsMutation(request controlapi.SettingsUpdateRequest) domainMutation {
 		if patch.MaxFetchFanOut != nil {
 			cfg.System.MaxFetchFanOut = *patch.MaxFetchFanOut
 		}
-		return map[string]any{"settings": cfg.System}, nil
+		return map[string]any{"settings": cfg.System, "transit": configstore.EffectiveTransit(*cfg)}, nil
 	}
 }
 
