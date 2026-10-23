@@ -45,7 +45,11 @@ export function TransitSettings() {
   const stale = draft !== null && draft.revision !== revision;
   const editable = setting !== null && !stale;
   const issues = values ? transitIssues(values) : [];
+  // A field speaks up once it holds something, or once Review was asked for:
+  // switching the kernel backend on does not open with five errors.
+  const [tried, setTried] = useState(false);
   const issueOf = (field: keyof TransitDraft): string | undefined => {
+    if (!tried && values && values[field] === '') return undefined;
     const issue = issues.find((item) => item.field === field);
     return issue ? t(issue.key) : undefined;
   };
@@ -57,6 +61,7 @@ export function TransitSettings() {
   };
 
   const review = () => {
+    setTried(true);
     if (!draft || !values || issues.length || !changed || stale) return;
     const next = transitSetting(values);
     const before = draft.base;
@@ -114,7 +119,7 @@ export function TransitSettings() {
                 <Switch checked={values.mapping} disabled={!editable || !values.serve} onCheckedChange={(mapping) => edit({ mapping })} aria-label={t('transitSettings.mapping')} />
               </Field>
               <Field label={t('transitSettings.range')} orientation="horizontal" description={t('transitSettings.rangeHelp')} error={issueOf('portRange')}>
-                <PortRangeInput value={values.portRange} placeholder={t('transitSettings.ephemeral')} disabled={!editable || !values.serve || !values.mapping}
+                <PortRangeInput value={values.portRange} placeholder="40000-40999" disabled={!editable || !values.serve || !values.mapping}
                   onChange={(portRange) => edit({ portRange })} showValidity={false} showMessage={false} showCount={false} fullWidth />
               </Field>
               <Disclosure title={t('transitSettings.advanced')} headingLevel={3} size="sm" defaultOpen={values.kernel}>
@@ -136,7 +141,7 @@ export function TransitSettings() {
                       <Input value={values.mark} disabled={!editable} inputMode="numeric" onChange={(event) => edit({ mark: event.currentTarget.value })} />
                     </Field>
                     <Field label={t('transitSettings.egressPorts')} orientation="horizontal" description={t('transitSettings.egressPortsHelp')} error={issueOf('egressPorts')}>
-                      <PortRangeInput value={values.egressPorts} disabled={!editable} onChange={(egressPorts) => edit({ egressPorts })}
+                      <PortRangeInput value={values.egressPorts} disabled={!editable} placeholder="50000-50999" onChange={(egressPorts) => edit({ egressPorts })}
                         showValidity={false} showMessage={false} showCount={false} fullWidth />
                     </Field>
                   </>}
@@ -145,8 +150,8 @@ export function TransitSettings() {
               <FormActions align="between" divider>
                 <span className="xtier-settings__status" role="status">{changed ? t('transitSettings.unsaved') : t('settings.unsaved.none')}</span>
                 <Row>
-                  {draft && <Button variant="subtle" onClick={() => setDraft(null)}>{t('settings.discard')}</Button>}
-                  <Button type="submit" variant="primary" disabled={!editable || !changed || issues.length > 0}>{t('settings.review')}</Button>
+                  {draft && <Button variant="subtle" onClick={() => { setDraft(null); setTried(false); }}>{t('settings.discard')}</Button>}
+                  <Button type="submit" variant="primary" disabled={!editable || !changed || (tried && issues.length > 0)}>{t('settings.review')}</Button>
                 </Row>
               </FormActions>
             </form>

@@ -161,7 +161,7 @@ export function RealmMapScreen() {
       <SearchInput size="sm" value={search} placeholder={t('map.search')} aria-label={t('map.search')}
         onChange={(event) => { setSearch(event.currentTarget.value); setNotFound(false); }}
         onKeyDown={(event) => { if (event.key === 'Enter') runSearch(search); }}
-        invalid={notFound} style={{ inlineSize: narrow ? 150 : 220 }} />
+        invalid={notFound} style={{ inlineSize: narrow ? 150 : docked && selected && (frame.size?.width ?? 1600) < 1200 ? 170 : 220 }} />
       {/* A narrow map keeps one toolbar row: search and Live; routes are highlighted on a wider screen. */}
       {!target && !narrow && (routes.data?.route_intents.length ?? 0) > 0 && (
         <Select size="sm" placeholder={t('map.highlight')} aria-label={t('map.highlight')} value={route}

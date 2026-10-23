@@ -18,7 +18,7 @@
 import { useMemo, type ReactNode, type Ref } from 'react';
 import {
   Badge, HealthBar, HierarchyMap, HierarchyMapCard, HierarchyMapHeader, HierarchyMapLegend, HierarchyMapRouteSwatch,
-  HierarchyMapTreeSwatch, IconClock, IconGlobe, IconRelay, StatusDot, StratumStringsProvider, Tag,
+  HierarchyMapTreeSwatch, IconClock, IconGlobe, IconRelay, StatusDot, StratumStringsProvider,
   type StratumStringsOverrides,
   type HierarchyMapApi, type HierarchyMapGroup, type HierarchyMapItem, type HierarchyMapOverlay,
 } from '@stratum/ui';
@@ -84,10 +84,10 @@ export function RealmMap(props: RealmMapProps) {
         connector: realm.parent && dashed.has(realm.parent) ? 'dashed' as const : 'solid' as const,
         header: (
           <HierarchyMapHeader title={name}
-            badges={<>
-              {realm.tier && <TierBadge fields={realm} firstHopName={firstHop} compact size="xs" />}
-              {realm.last_layer && <Tag size="sm" variant="warning">{t('realm.lastLayer')}</Tag>}
-            </>}
+            // The last-layer mark is the cut on the connector right above the
+            // frame (16 §4.2); a tag here would say it twice and crowd out the
+            // counts on a small frame.
+            badges={realm.tier ? <TierBadge fields={realm} firstHopName={firstHop} compact size="xs" /> : undefined}
             meta={<>
               <span>{online === null ? t('map.membersUnobserved', { total }) : t('map.online', { online, total })}</span>
               {online !== null && total > 0 && (
