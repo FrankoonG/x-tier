@@ -215,6 +215,33 @@ export function networkFunctions(t: Translate): FunctionStrings<NetworkStrings> 
       throughput: (value) => t('stratum.topologyGraph.throughput', { value }),
       capacity: (value) => t('stratum.topologyGraph.capacity', { value }),
     },
+    hierarchyMap: {
+      zoomReset: (percent) => t('stratum.hierarchyMap.zoomReset', { percent }),
+      moreItems: (count) => t('stratum.hierarchyMap.moreItems', { count }),
+      moreItemsLabel: (count, group) => t('stratum.hierarchyMap.moreItemsLabel', { count, group }),
+      showFewerLabel: (group) => t('stratum.hierarchyMap.showFewerLabel', { group }),
+      subgroups: (count) =>
+        count === 1
+          ? t('stratum.hierarchyMap.subgroups.one', { count })
+          : t('stratum.hierarchyMap.subgroups.other', { count }),
+      collapse: (count, group) =>
+        count === 1
+          ? t('stratum.hierarchyMap.collapse.one', { count, group })
+          : t('stratum.hierarchyMap.collapse.other', { count, group }),
+      collapsedSummary: (groups, items) =>
+        t('stratum.hierarchyMap.collapsedSummary', {
+          groups:
+            groups === 1
+              ? t('stratum.hierarchyMap.collapsedSummary.groups.one', { count: groups })
+              : t('stratum.hierarchyMap.collapsedSummary.groups.other', { count: groups }),
+          items:
+            items === 1
+              ? t('stratum.hierarchyMap.collapsedSummary.items.one', { count: items })
+              : t('stratum.hierarchyMap.collapsedSummary.items.other', { count: items }),
+        }),
+      expand: (summary, group) => t('stratum.hierarchyMap.expand', { summary, group }),
+      segment: (from, to, status) => t('stratum.hierarchyMap.segment', { from, to, status }),
+    },
   };
 }
 
@@ -356,5 +383,16 @@ export const networkSamples: FunctionSamples<NetworkStrings> = {
     path: [[1, 3]],
     throughput: [['not observed']],
     capacity: [['1 Gb/s']],
+  },
+  hierarchyMap: {
+    zoomReset: [[35], [100], [200]],
+    moreItems: [[9]],
+    moreItemsLabel: [[1, 'Home'], [9, 'Clinic']],
+    showFewerLabel: [['Clinic']],
+    subgroups: [[1], [3]],
+    collapse: [[1, 'Home'], [3, 'Clinic']],
+    collapsedSummary: [[1, 1], [3, 12], [2, 0]],
+    expand: [['3 groups · 12 items', 'Clinic']],
+    segment: [['sg-home', 'clinic-gw', 'healthy']],
   },
 };

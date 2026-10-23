@@ -308,6 +308,43 @@ export interface NetworkStrings {
     trafficHeading: string;
     label: string;
   };
+  hierarchyMap: {
+    label: string;
+    roleDescription: string;
+    instructions: string;
+    zoomIn: string;
+    zoomOut: string;
+    /** The zoom readout; pressing it returns to 100 %. */
+    zoomReset: (percent: number) => string;
+    fit: string;
+    fitLabel: string;
+    legend: string;
+    loading: string;
+    empty: string;
+    /** A group that holds no items. */
+    emptyGroup: string;
+    /** Visible text of the overflow slot. */
+    moreItems: (count: number) => string;
+    moreItemsLabel: (count: number, group: string) => string;
+    showFewer: string;
+    showFewerLabel: (group: string) => string;
+    /** Count of child groups, shown on the collapse handle. */
+    subgroups: (count: number) => string;
+    collapse: (count: number, group: string) => string;
+    /** A collapsed subtree's placeholder. */
+    collapsedSummary: (groups: number, items: number) => string;
+    expand: (summary: string, group: string) => string;
+    /** Default label beside a cut boundary marker. */
+    boundary: string;
+    /** Default label of a handoff tail. */
+    handoff: string;
+    statusOk: string;
+    statusDegraded: string;
+    statusBroken: string;
+    statusUnknown: string;
+    /** Accessible name of a clickable overlay segment. */
+    segment: (from: string, to: string, status: string) => string;
+  };
 }
 
 /** Everything but the parser messages (`address`, `portList`): those live in
@@ -626,5 +663,36 @@ export const networkStrings: Omit<NetworkStrings, 'address' | 'portList'> = {
     linksHeading: 'Links',
     trafficHeading: 'Traffic',
     label: 'Topology legend',
+  },
+  hierarchyMap: {
+    label: 'Hierarchy map',
+    roleDescription: 'hierarchy map',
+    instructions:
+      'Tab moves through the map in tree order, parents before children. Arrow keys move between the cards of one group, Enter opens the focused card, Escape clears the selection. Plus and minus zoom, 0 fits the map to the view. Drag the background to pan.',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
+    zoomReset: (percent) => `Zoom ${percent}%, reset to 100%`,
+    fit: 'Fit',
+    fitLabel: 'Fit the map to the view',
+    legend: 'Legend',
+    loading: 'Loading map',
+    empty: 'Nothing to show yet',
+    emptyGroup: 'No items',
+    moreItems: (count) => `+${count} more`,
+    moreItemsLabel: (count, group) => `Show ${count} more in ${group}`,
+    showFewer: 'Show fewer',
+    showFewerLabel: (group) => `Show fewer in ${group}`,
+    subgroups: (count) => `${count} subgroup${count === 1 ? '' : 's'}`,
+    collapse: (count, group) => `Collapse ${count} subgroup${count === 1 ? '' : 's'} of ${group}`,
+    collapsedSummary: (groups, items) =>
+      `${groups} group${groups === 1 ? '' : 's'} · ${items} item${items === 1 ? '' : 's'}`,
+    expand: (summary, group) => `Expand ${group}: ${summary}`,
+    boundary: 'Boundary',
+    handoff: 'Handed off',
+    statusOk: 'healthy',
+    statusDegraded: 'degraded',
+    statusBroken: 'broken',
+    statusUnknown: 'not observed',
+    segment: (from, to, status) => `${from} to ${to}, ${status}`,
   },
 };

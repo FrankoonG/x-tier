@@ -244,6 +244,12 @@ export type { DegradationLadderProps, LadderOutcome, LadderRung } from './networ
 export { DEFAULT_DURATION_UNITS, DURATION_UNIT_LABELS, DURATION_UNIT_MS, DurationInput, pickDurationUnit } from './network/DurationInput/DurationInput';
 export type { DurationInputProps, DurationUnit, DurationValidation } from './network/DurationInput/DurationInput';
 export { HealthBar } from './network/HealthBar/HealthBar';
+export { HierarchyMap, contentScale, densityFor } from './network/HierarchyMap/HierarchyMap';
+export type { HierarchyDensity, HierarchyMapApi, HierarchyMapGroup, HierarchyMapItem, HierarchyMapOverlay, HierarchyMapOverlaySegment, HierarchyMapProps, HierarchyOverlayStatus } from './network/HierarchyMap/HierarchyMap';
+export { HierarchyMapCard, HierarchyMapHeader, HierarchyMapLegend, HierarchyMapRouteSwatch, HierarchyMapTreeSwatch } from './network/HierarchyMap/HierarchyMapParts';
+export type { HierarchyMapCardProps, HierarchyMapHeaderProps, HierarchyMapLegendEntry, HierarchyMapLegendProps, HierarchyMapLegendSection } from './network/HierarchyMap/HierarchyMapParts';
+export { DEFAULT_HIERARCHY_LAYOUT, computeHierarchyLayout } from './network/HierarchyMap/layout';
+export type { HierarchyLayout, HierarchyLayoutGroup, HierarchyLayoutInput, HierarchyLayoutOptions } from './network/HierarchyMap/layout';
 export type { HealthBarProps, HealthBarSize, HealthSegment, HealthStatus } from './network/HealthBar/HealthBar';
 export { ByteSize, Count, Duration, Identifier, Latency, Percent, Rate, Timestamp } from './network/Metric/Metric';
 export type { ByteSizeProps, CountProps, DurationProps, IdentifierProps, LatencyProps, MetricBaseProps, PercentProps, RateProps, TimestampProps } from './network/Metric/Metric';

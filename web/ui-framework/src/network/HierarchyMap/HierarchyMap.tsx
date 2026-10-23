@@ -1,0 +1,1486 @@
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
+  type HTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type Ref,
+} from 'react';
+import clsx from 'clsx';
+import { Button } from '../../components/Button/Button';
+import { Skeleton } from '../../components/Skeleton/Skeleton';
+import { useMeasure } from '../../hooks/useMeasure';
+import { useStratumStrings } from '../../providers/StratumStringsProvider';
+import {
+  computeHierarchyLayout,
+  placeholderKey,
+  type HierarchyLayout,
+  type HierarchyLayoutOptions,
+  type PlacedGroup,
+  type PlacedPlaceholder,
+  type PlacedSlot,
+  type Point,
+} from './layout';
+import { labelAnchor, offsetRoute, routeBetween, roundedPath, spreadLabels, type LabelAnchor, type RouteEnd } from './route';
+import './HierarchyMap.css';
+
+/* -------------------------------------------------------------------------- */
+/* Public types                                                                */
+
+/** How much of a card the current zoom leaves room for. */
+export type HierarchyDensity = 'full' | 'compact' | 'hidden';
+
+export type HierarchyOverlayStatus = 'ok' | 'degraded' | 'broken' | 'unknown';
+
+export interface HierarchyMapGroup {
+  id: string;
+  /** Parent group. Groups form a tree; an unknown parent makes a root. */
+  parent?: string | null;
+  /** Accessible name, and the title shown when zoomed out. */
+  label: string;
+  /**
+   * Title bar content at full density. Defaults to `label`. Keep it free of
+   * interactive controls: the title bar is itself a button when
+   * `onGroupHeaderClick` is set.
+   */
+  header?: ReactNode;
+  /** Marks the group the viewer belongs to: an accent rule on the title bar. */
+  emphasis?: boolean;
+  /** Fades the whole group, for groups that are only visible, not managed. */
+  muted?: boolean;
+  /** `cut` draws a double-bar boundary marker on the connector into this group. */
+  boundaryAbove?: 'normal' | 'cut';
+  /** Text beside a `cut` marker. Defaults to the strings' `boundary`. */
+  boundaryLabel?: ReactNode;
+  /** Line style of the connector from the parent. */
+  connector?: 'solid' | 'dashed';
+}
+
+export interface HierarchyMapItem {
+  id: string;
+  /** Group the item belongs to. Items of unknown groups are not drawn. */
+  group: string;
+  /** Accessible name of the card. */
+  label: string;
+  /** Card content. `density` follows the zoom; `hidden` cards are not rendered. */
+  render: (density: HierarchyDensity) => ReactNode;
+  /** Fades the card, for something offline or out of reach. */
+  muted?: boolean;
+}
+
+export interface HierarchyMapOverlaySegment {
+  /** Short text on the segment, such as a port or a transport. */
+  label?: ReactNode;
+  status: HierarchyOverlayStatus;
+  /** Free-form type passed back on click (direct, mapped, nested, ...). */
+  kind?: string;
+}
+
+export interface HierarchyMapOverlay {
+  id: string;
+  /**
+   * The cards the line passes through, in order. Group ids are accepted too.
+   * An item hidden behind a "+N" slot or inside a collapsed subtree is drawn
+   * to that slot or placeholder instead.
+   */
+  through: string[];
+  /** One per consecutive pair of `through`. Missing segments are `unknown`. */
+  segments?: HierarchyMapOverlaySegment[];
+  /** Short name printed on the first segment, such as `p1`. */
+  tag?: ReactNode;
+  /** A standby path: drawn thinner and lighter than the one in use. */
+  standby?: boolean;
+  /** Ends in a handoff: a `⇒` at the last card and a dotted tail to `handoffGroup`. */
+  marker?: 'handoff';
+  handoffGroup?: string;
+  handoffLabel?: ReactNode;
+}
+
+export interface HierarchyMapApi {
+  /** Fits the whole tree in view, never zooming past 100 %. */
+  fitToContent: () => void;
+  /** Centres an item, group or placeholder (by group id) without changing zoom. */
+  centerOn: (id: string) => void;
+  zoomBy: (factor: number) => void;
+  zoomTo: (zoom: number) => void;
+  getZoom: () => number;
+  /** Centres an item and moves focus to its card. */
+  focusItem: (id: string) => void;
+}
+
+export interface HierarchyMapProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
+  groups: readonly HierarchyMapGroup[];
+  items: readonly HierarchyMapItem[];
+  overlays?: readonly HierarchyMapOverlay[];
+  /** Groups whose subtrees are shown. Uncontrolled default: every subtree. */
+  expanded?: ReadonlySet<string>;
+  defaultExpanded?: ReadonlySet<string>;
+  onExpandedChange?: (expanded: Set<string>) => void;
+  /** Groups with more items show `max - 1` and a "+N" slot. Default 12; 0 disables. */
+  maxItemsPerGroup?: number;
+  selectedItemId?: string | null;
+  onItemClick?: (item: HierarchyMapItem, event: ReactMouseEvent<HTMLElement>) => void;
+  /** Escape pressed inside the map: clear the selection (and close its inspector). */
+  onClearSelection?: () => void;
+  onGroupHeaderClick?: (group: HierarchyMapGroup, event: ReactMouseEvent<HTMLElement>) => void;
+  onOverlaySegmentClick?: (overlay: HierarchyMapOverlay, segmentIndex: number) => void;
+  /** Controls placed on the toolbar row, before the zoom controls. */
+  toolbar?: ReactNode;
+  /** Legend content, behind a toggle in the corner of the map. */
+  legend?: ReactNode;
+  legendDefaultOpen?: boolean;
+  /** A line of text over the map. Shown alone when there are no groups. */
+  emptyOverlay?: ReactNode;
+  loading?: boolean;
+  apiRef?: Ref<HierarchyMapApi>;
+  /** `false` for a static miniature: no pan, zoom, controls or tab stops. */
+  interactive?: boolean;
+  /** Accessible name of the map. */
+  label?: string;
+  minZoom?: number;
+  maxZoom?: number;
+  /** Zoom below which cards drop to one line. Default 0.75. */
+  compactBelow?: number;
+  /** Zoom below which groups show only their title. Default 0.55. */
+  hiddenBelow?: number;
+  layoutOptions?: Partial<HierarchyLayoutOptions>;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Viewport maths                                                              */
+
+interface View {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+/** Text never renders below its nominal size, nor above this multiple of it. */
+const MAX_TEXT_SCALE = 1.25;
+const FIT_MARGIN = 32;
+const DRAG_THRESHOLD = 4;
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * The counter-scale applied to text-bearing content. Below 100 % it undoes
+ * the zoom entirely, so labels stay at their nominal size; above, it lets the
+ * text grow only to `MAX_TEXT_SCALE`.
+ */
+export function contentScale(zoom: number): number {
+  return clamp(zoom, 1, MAX_TEXT_SCALE) / zoom;
+}
+
+export function densityFor(zoom: number, compactBelow = 0.75, hiddenBelow = 0.55): HierarchyDensity {
+  if (zoom >= compactBelow) return 'full';
+  if (zoom >= hiddenBelow) return 'compact';
+  return 'hidden';
+}
+
+/* -------------------------------------------------------------------------- */
+
+const ChevronDown = () => (
+  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="m4 6 4 4 4-4" />
+  </svg>
+);
+const ChevronRight = () => (
+  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="m6 4 4 4-4 4" />
+  </svg>
+);
+const IconMinus = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true" focusable="false">
+    <path d="M3.5 8h9" />
+  </svg>
+);
+const IconPlus = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true" focusable="false">
+    <path d="M8 3.5v9M3.5 8h9" />
+  </svg>
+);
+const IconFit = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10" />
+  </svg>
+);
+
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A tree of groups, each a framed box of cards, with optional lines drawn
+ * over it from card to card.
+ *
+ * Built for "where does this sit and how do I reach it" views: an org chart
+ * of network segments, a realm tree, a site hierarchy. The tree is laid out
+ * deterministically (no physics, no dragging), every box and card is HTML so
+ * text can never overlap, and the overlay lines are an optional layer rather
+ * than the substance of the picture.
+ *
+ * ZOOM AND TEXT SIZE
+ * ------------------
+ * The plane is scaled as a whole, but text-bearing content is counter-scaled
+ * so it never renders below its nominal size and never above 1.25 times it.
+ * As the boxes shrink, cards drop to one line (`compact`) and then groups to
+ * their title (`hidden`), rather than letting the text shrink to dust.
+ *
+ * ACCESSIBILITY
+ * -------------
+ * Groups are labelled `group`s; title bars and cards are real buttons, in
+ * tree order (parents before children, cards left to right), so Tab walks the
+ * tree. Arrow keys move between the cards of one group. Every state the
+ * consumer conveys through a card must have a non-colour channel; the
+ * framework's own marks (overlay status, boundary) do: dash pattern and a ×
+ * on broken segments, a double bar on a cut boundary.
+ */
+export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(function HierarchyMap(props, ref) {
+  const strings = useStratumStrings().hierarchyMap;
+  const {
+    groups,
+    items,
+    overlays,
+    expanded: expandedProp,
+    defaultExpanded,
+    onExpandedChange,
+    maxItemsPerGroup = 12,
+    selectedItemId = null,
+    onItemClick,
+    onClearSelection,
+    onGroupHeaderClick,
+    onOverlaySegmentClick,
+    toolbar,
+    legend,
+    legendDefaultOpen = false,
+    emptyOverlay,
+    loading = false,
+    apiRef,
+    interactive = true,
+    label = strings.label,
+    minZoom = 0.2,
+    maxZoom = 2,
+    compactBelow = 0.75,
+    hiddenBelow = 0.55,
+    layoutOptions,
+    className,
+    ...rest
+  } = props;
+
+  const instructionsId = useId();
+
+  /* -- Expansion ------------------------------------------------------------ */
+
+  const [expandedState, setExpandedState] = useState<ReadonlySet<string> | null>(defaultExpanded ?? null);
+  const expanded = expandedProp ?? expandedState;
+  const [itemsExpanded, setItemsExpanded] = useState<ReadonlySet<string>>(() => new Set());
+
+  const parentIds = useMemo(() => {
+    const ids = new Set(groups.map((g) => g.id));
+    const parents = new Set<string>();
+    for (const g of groups) if (g.parent && ids.has(g.parent)) parents.add(g.parent);
+    return parents;
+  }, [groups]);
+
+  const setGroupExpanded = useCallback(
+    (id: string, open: boolean) => {
+      const base = new Set(expanded ?? parentIds);
+      if (open) base.add(id);
+      else base.delete(id);
+      if (expandedProp === undefined) setExpandedState(base);
+      onExpandedChange?.(base);
+    },
+    [expanded, expandedProp, onExpandedChange, parentIds],
+  );
+
+  const toggleItems = useCallback((groupId: string, open: boolean) => {
+    setItemsExpanded((prev) => {
+      const next = new Set(prev);
+      if (open) next.add(groupId);
+      else next.delete(groupId);
+      return next;
+    });
+  }, []);
+
+  /* -- Indexes and layout --------------------------------------------------- */
+
+  const groupById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
+
+  const itemsByGroup = useMemo(() => {
+    const map = new Map<string, HierarchyMapItem[]>();
+    for (const item of items) {
+      if (!groupById.has(item.group)) continue;
+      const list = map.get(item.group);
+      if (list) list.push(item);
+      else map.set(item.group, [item]);
+    }
+    return map;
+  }, [items, groupById]);
+
+  const layout = useMemo(
+    () =>
+      computeHierarchyLayout({
+        groups: groups.map((g) => ({ id: g.id, parent: g.parent, itemCount: itemsByGroup.get(g.id)?.length ?? 0 })),
+        expanded,
+        itemsExpanded,
+        options: { maxItemsPerGroup, ...layoutOptions },
+      }),
+    [groups, itemsByGroup, expanded, itemsExpanded, maxItemsPerGroup, layoutOptions],
+  );
+
+  /* -- Viewport ------------------------------------------------------------- */
+
+  const { ref: measureRef, size } = useMeasure<HTMLDivElement>();
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const setViewportNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      viewportRef.current = node;
+      measureRef(node);
+    },
+    [measureRef],
+  );
+
+  const [view, setView] = useState<View | null>(null);
+  const viewRef = useRef<View | null>(null);
+  viewRef.current = view;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  /** Set once the user pans or zooms; until then a resize re-fits. */
+  const userMovedRef = useRef(false);
+  const [animating, setAnimating] = useState(false);
+  const animTimer = useRef<number | undefined>(undefined);
+
+  const animate = useCallback(() => {
+    setAnimating(true);
+    window.clearTimeout(animTimer.current);
+    animTimer.current = window.setTimeout(() => setAnimating(false), 320);
+  }, []);
+  useEffect(() => () => window.clearTimeout(animTimer.current), []);
+
+  const fitView = useCallback((): View | null => {
+    const s = sizeRef.current;
+    const l = layoutRef.current;
+    if (!s || s.width <= 0 || s.height <= 0) return null;
+    const c = l.content;
+    if (c.width <= 0 || c.height <= 0) return { x: 0, y: 0, zoom: 1 };
+    const zoom = clamp(
+      Math.min((s.width - FIT_MARGIN * 2) / c.width, (s.height - FIT_MARGIN * 2) / c.height),
+      minZoom,
+      Math.min(1, maxZoom),
+    );
+    return {
+      zoom,
+      x: Math.round((s.width - c.width * zoom) / 2 - c.x * zoom),
+      y: Math.round((s.height - c.height * zoom) / 2 - c.y * zoom),
+    };
+  }, [minZoom, maxZoom]);
+
+  // The opening view: the whole tree when it fits legibly. When fitting it
+  // would shrink it to bare titles, open at the compact zoom instead, centred
+  // on the viewer's own group: the neighbourhood first, the rest a pan away.
+  // Fit (the button) always fits. Later resizes re-fit only while the user
+  // has not moved the view themselves.
+  const emphasisId = useMemo(() => groups.find((g) => g.emphasis)?.id ?? null, [groups]);
+  const openingView = useCallback((): View | null => {
+    const fitted = fitView();
+    const s = sizeRef.current;
+    if (!fitted || !s || !interactive || fitted.zoom >= hiddenBelow) return fitted;
+    const l = layoutRef.current;
+    const anchor = (emphasisId && l.byId.get(emphasisId)) || l.groups[0];
+    if (!anchor) return fitted;
+    const zoom = clamp(hiddenBelow, minZoom, maxZoom);
+    const cx = anchor.x + anchor.width / 2;
+    // Keep the top of the tree in view when the anchor is near it.
+    const top = Math.max(l.content.y, anchor.y + anchor.height / 2 - (s.height / 2 - FIT_MARGIN) / zoom);
+    return {
+      zoom,
+      x: Math.round(s.width / 2 - cx * zoom),
+      y: Math.round(FIT_MARGIN - top * zoom),
+    };
+  }, [fitView, interactive, hiddenBelow, emphasisId, minZoom, maxZoom]);
+
+  useLayoutEffect(() => {
+    if (!size) return;
+    if (viewRef.current && userMovedRef.current && interactive) return;
+    const next = openingView();
+    if (next) setView(next);
+  }, [size, fitView, openingView, interactive, layout.content.width, layout.content.height]);
+
+  const zoomAbout = useCallback(
+    (factor: number, anchor: Point | null) => {
+      setView((prev) => {
+        if (!prev) return prev;
+        const zoom = clamp(prev.zoom * factor, minZoom, maxZoom);
+        if (zoom === prev.zoom) return prev;
+        const s = sizeRef.current;
+        const a = anchor ?? { x: (s?.width ?? 0) / 2, y: (s?.height ?? 0) / 2 };
+        const wx = (a.x - prev.x) / prev.zoom;
+        const wy = (a.y - prev.y) / prev.zoom;
+        return { zoom, x: a.x - wx * zoom, y: a.y - wy * zoom };
+      });
+      userMovedRef.current = true;
+    },
+    [minZoom, maxZoom],
+  );
+
+  const zoomTo = useCallback(
+    (zoom: number) => {
+      const current = viewRef.current;
+      if (!current) return;
+      animate();
+      zoomAbout(zoom / current.zoom, null);
+    },
+    [animate, zoomAbout],
+  );
+
+  const fit = useCallback(() => {
+    const next = fitView();
+    if (!next) return;
+    animate();
+    userMovedRef.current = false;
+    setView(next);
+  }, [fitView, animate]);
+
+  const rectOfId = useCallback((id: string) => {
+    const l = layoutRef.current;
+    const node = l.byId.get(id) ?? l.byId.get(placeholderKey(id));
+    if (node) return node;
+    for (const g of l.groups) {
+      const list = itemsRef.current.get(g.id);
+      const index = list?.findIndex((i) => i.id === id) ?? -1;
+      if (index < 0) continue;
+      return g.slots.find((s) => s.index === index) ?? g.slots.find((s) => s.kind === 'more') ?? g;
+    }
+    return null;
+  }, []);
+  const itemsRef = useRef(itemsByGroup);
+  itemsRef.current = itemsByGroup;
+
+  const centerOn = useCallback(
+    (id: string) => {
+      const r = rectOfId(id);
+      const s = sizeRef.current;
+      if (!r || !s) return;
+      animate();
+      userMovedRef.current = true;
+      setView((prev) => {
+        const zoom = prev?.zoom ?? 1;
+        return {
+          zoom,
+          x: Math.round(s.width / 2 - (r.x + r.width / 2) * zoom),
+          y: Math.round(s.height / 2 - (r.y + r.height / 2) * zoom),
+        };
+      });
+    },
+    [rectOfId, animate],
+  );
+
+  // A focus request can arrive before the layout that contains the item (the
+  // caller expanded its subtree in the same tick), so it waits for a layout
+  // in which the card exists.
+  const pendingFocus = useRef<string | null>(null);
+  const planeRef = useRef<HTMLDivElement | null>(null);
+  const tryFocus = useCallback(() => {
+    const id = pendingFocus.current;
+    if (!id) return;
+    const el = planeRef.current?.querySelector<HTMLElement>(`[data-hmap-item="${cssEscape(id)}"]`);
+    if (!el) return;
+    pendingFocus.current = null;
+    centerOn(id);
+    el.focus({ preventScroll: true });
+  }, [centerOn]);
+  useEffect(() => {
+    tryFocus();
+  });
+
+  useImperativeHandle(
+    apiRef,
+    () => ({
+      fitToContent: fit,
+      centerOn,
+      zoomBy: (factor: number) => {
+        animate();
+        zoomAbout(factor, null);
+      },
+      zoomTo,
+      getZoom: () => viewRef.current?.zoom ?? 1,
+      focusItem: (id: string) => {
+        pendingFocus.current = id;
+        tryFocus();
+      },
+    }),
+    [fit, centerOn, animate, zoomAbout, zoomTo, tryFocus],
+  );
+
+  /* -- Wheel, pointer, keyboard -------------------------------------------- */
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !interactive) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      if ((event.target as Element | null)?.closest?.('[data-hmap-nopan]')) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+      const factor = Math.exp((-event.deltaY * unit) / (event.ctrlKey ? 120 : 480));
+      const box = el.getBoundingClientRect();
+      zoomAbout(factor, { x: event.clientX - box.left, y: event.clientY - box.top });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [interactive, zoomAbout]);
+
+  const gesture = useRef<
+    | { kind: 'pan'; id: number; sx: number; sy: number; start: View; moved: boolean }
+    | { kind: 'pinch'; a: number; b: number; d0: number; start: View; mid: Point }
+    | null
+  >(null);
+  const pointers = useRef(new Map<number, Point>());
+  const suppressClick = useRef(false);
+  const [panning, setPanning] = useState(false);
+
+  const localPoint = (clientX: number, clientY: number): Point => {
+    const box = viewportRef.current?.getBoundingClientRect();
+    return { x: clientX - (box?.left ?? 0), y: clientY - (box?.top ?? 0) };
+  };
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!interactive || !view) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if ((event.target as Element).closest('[data-hmap-nopan]')) return;
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.current.size === 2) {
+      const [p, q] = [...pointers.current.entries()];
+      const a = localPoint(p![1].x, p![1].y);
+      const b = localPoint(q![1].x, q![1].y);
+      gesture.current = {
+        kind: 'pinch',
+        a: p![0],
+        b: q![0],
+        d0: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
+        start: view,
+        mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      };
+      return;
+    }
+    gesture.current = { kind: 'pan', id: event.pointerId, sx: event.clientX, sy: event.clientY, start: view, moved: false };
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const g = gesture.current;
+    if (!g) return;
+    if (pointers.current.has(event.pointerId)) {
+      pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    if (g.kind === 'pinch') {
+      const pa = pointers.current.get(g.a);
+      const pb = pointers.current.get(g.b);
+      if (!pa || !pb) return;
+      const a = localPoint(pa.x, pa.y);
+      const b = localPoint(pb.x, pb.y);
+      const zoom = clamp((g.start.zoom * Math.hypot(b.x - a.x, b.y - a.y)) / g.d0, minZoom, maxZoom);
+      const wx = (g.mid.x - g.start.x) / g.start.zoom;
+      const wy = (g.mid.y - g.start.y) / g.start.zoom;
+      userMovedRef.current = true;
+      setView({ zoom, x: g.mid.x - wx * zoom, y: g.mid.y - wy * zoom });
+      return;
+    }
+    if (event.pointerId !== g.id) return;
+    const dx = event.clientX - g.sx;
+    const dy = event.clientY - g.sy;
+    if (!g.moved) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      g.moved = true;
+      setPanning(true);
+      viewportRef.current?.setPointerCapture(event.pointerId);
+    }
+    userMovedRef.current = true;
+    setView({ zoom: g.start.zoom, x: g.start.x + dx, y: g.start.y + dy });
+  };
+
+  const endPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pointers.current.delete(event.pointerId);
+    const g = gesture.current;
+    if (g?.kind === 'pan' && g.id === event.pointerId) {
+      if (g.moved) suppressClick.current = true;
+      gesture.current = null;
+      setPanning(false);
+    } else if (g?.kind === 'pinch' && pointers.current.size < 2) {
+      suppressClick.current = true;
+      gesture.current = null;
+    }
+  };
+
+  const onClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!suppressClick.current) return;
+    suppressClick.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const onViewportKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!interactive || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (event.key === 'Escape' && onClearSelection && selectedItemId != null) {
+      event.preventDefault();
+      onClearSelection();
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      animate();
+      zoomAbout(1.25, null);
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      animate();
+      zoomAbout(0.8, null);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      fit();
+    }
+  };
+
+  // Keep a focused control on screen: Tab may land on a card far outside the
+  // current view, and a focus ring nobody can see is no focus indicator.
+  const onPlaneFocus = (event: ReactFocusEvent<HTMLDivElement>) => {
+    if (!interactive) return;
+    const vp = viewportRef.current;
+    const target = event.target as HTMLElement;
+    if (!vp || !target.getBoundingClientRect) return;
+    const box = vp.getBoundingClientRect();
+    const r = target.getBoundingClientRect();
+    const margin = 24;
+    let dx = 0;
+    let dy = 0;
+    if (r.left < box.left + margin) dx = box.left + margin - r.left;
+    else if (r.right > box.right - margin) dx = Math.max(box.right - margin - r.right, box.left + margin - r.left);
+    if (r.top < box.top + margin) dy = box.top + margin - r.top;
+    else if (r.bottom > box.bottom - margin) dy = Math.max(box.bottom - margin - r.bottom, box.top + margin - r.top);
+    if (dx === 0 && dy === 0) return;
+    animate();
+    setView((prev) => (prev ? { ...prev, x: prev.x + dx, y: prev.y + dy } : prev));
+  };
+
+  /* -- Derived render state -------------------------------------------------- */
+
+  const zoom = view?.zoom ?? 1;
+  const density = densityFor(zoom, compactBelow, hiddenBelow);
+  const k = contentScale(zoom);
+
+  const routes = useMemo(
+    () => buildRoutes(layout, overlays ?? [], itemsByGroup, groupById, density === 'hidden'),
+    [layout, overlays, itemsByGroup, groupById, density],
+  );
+
+  const isEmpty = groups.length === 0;
+  const showSkeleton = loading && isEmpty;
+  const [legendOpen, setLegendOpen] = useState(legendDefaultOpen);
+
+  const zoomControls = interactive ? (
+    <div className="stratum-hmap__zoom" role="group" aria-label={label} data-hmap-nopan="">
+      <Button variant="ghost" size="sm" iconOnly icon={<IconMinus />} aria-label={strings.zoomOut} title={strings.zoomOut} onClick={() => { animate(); zoomAbout(0.8, null); }} disabled={zoom <= minZoom + 1e-6} />
+      <Button variant="ghost" size="sm" className="stratum-hmap__zoom-value" aria-label={strings.zoomReset(Math.round(zoom * 100))} onClick={() => zoomTo(1)}>
+        {Math.round(zoom * 100)}%
+      </Button>
+      <Button variant="ghost" size="sm" iconOnly icon={<IconPlus />} aria-label={strings.zoomIn} title={strings.zoomIn} onClick={() => { animate(); zoomAbout(1.25, null); }} disabled={zoom >= maxZoom - 1e-6} />
+      <span className="stratum-hmap__zoom-rule" aria-hidden="true" />
+      <Button variant="ghost" size="sm" icon={<IconFit />} aria-label={strings.fitLabel} title={strings.fitLabel} onClick={fit}>
+        {strings.fit}
+      </Button>
+    </div>
+  ) : null;
+
+  const planeStyle: CSSProperties & Record<`--${string}`, string | number> = {
+    width: layout.width,
+    height: layout.height,
+    transform: view ? `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` : undefined,
+    visibility: view ? undefined : 'hidden',
+    '--hm-k': k,
+  };
+
+  const contentRect = layout.content;
+
+  return (
+    <div
+      {...rest}
+      ref={ref}
+      data-stratum="hierarchy-map"
+      data-interactive={interactive || undefined}
+      className={clsx('stratum-hmap', className)}
+    >
+      {toolbar != null && (
+        <div className="stratum-hmap__toolbar">
+          <div className="stratum-hmap__tools">{toolbar}</div>
+          {zoomControls}
+        </div>
+      )}
+
+      <div
+        ref={setViewportNode}
+        className="stratum-hmap__viewport"
+        role="region"
+        aria-label={label}
+        aria-roledescription={strings.roleDescription}
+        aria-describedby={interactive ? instructionsId : undefined}
+        aria-busy={loading || undefined}
+        data-panning={panning || undefined}
+        data-density={density}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
+        onClickCapture={onClickCapture}
+        onKeyDown={onViewportKeyDown}
+      >
+        {interactive && (
+          <span id={instructionsId} className="stratum-visually-hidden">
+            {strings.instructions}
+          </span>
+        )}
+
+        {!isEmpty && (
+          <div
+            ref={planeRef}
+            className="stratum-hmap__plane"
+            style={planeStyle}
+            data-animating={animating || undefined}
+            onFocus={onPlaneFocus}
+          >
+            <MapScene
+              layout={layout}
+              groups={groupById}
+              itemsByGroup={itemsByGroup}
+              density={density}
+              interactive={interactive}
+              selectedItemId={selectedItemId}
+              onItemClick={onItemClick}
+              onGroupHeaderClick={onGroupHeaderClick}
+              setGroupExpanded={setGroupExpanded}
+              toggleItems={toggleItems}
+            />
+            {routes.length > 0 && (
+              <OverlayLayer
+                layout={layout}
+                routes={routes}
+                k={k}
+                density={density}
+                interactive={interactive}
+                onSegmentClick={onOverlaySegmentClick}
+              />
+            )}
+            {emptyOverlay != null && (
+              <div
+                className="stratum-hmap__caption stratum-hmap__scaled"
+                style={{ left: contentRect.x + contentRect.width / 2, top: contentRect.y + contentRect.height + 40 }}
+              >
+                {emptyOverlay}
+              </div>
+            )}
+          </div>
+        )}
+
+        {showSkeleton && <MapSkeleton label={strings.loading} />}
+
+        {isEmpty && !loading && (
+          <div className="stratum-hmap__empty">{emptyOverlay ?? strings.empty}</div>
+        )}
+
+        {toolbar == null && zoomControls && !isEmpty && (
+          <div className="stratum-hmap__float-controls">{zoomControls}</div>
+        )}
+
+        {legend != null && !isEmpty && (
+          <div className="stratum-hmap__legend" data-open={legendOpen || undefined} data-hmap-nopan="">
+            {legendOpen && <div className="stratum-hmap__legend-body">{legend}</div>}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={legendOpen ? <ChevronDown /> : <ChevronRight />}
+              aria-expanded={legendOpen}
+              onClick={() => setLegendOpen((v) => !v)}
+              className="stratum-hmap__legend-toggle"
+            >
+              {strings.legend}
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Scene: frames, cards, connectors. Memoised so pan and zoom skip it.         */
+
+interface MapSceneProps {
+  layout: HierarchyLayout;
+  groups: Map<string, HierarchyMapGroup>;
+  itemsByGroup: Map<string, HierarchyMapItem[]>;
+  density: HierarchyDensity;
+  interactive: boolean;
+  selectedItemId: string | null;
+  onItemClick?: HierarchyMapProps['onItemClick'];
+  onGroupHeaderClick?: HierarchyMapProps['onGroupHeaderClick'];
+  setGroupExpanded: (id: string, open: boolean) => void;
+  toggleItems: (id: string, open: boolean) => void;
+}
+
+const MapScene = memo(function MapScene(props: MapSceneProps) {
+  const strings = useStratumStrings().hierarchyMap;
+  const { layout, groups, itemsByGroup, density, interactive } = props;
+  const o = layout.options;
+
+  // Group ids by their connector target, for the boundary markers.
+  const markers = layout.connectors
+    .filter((c) => !c.toPlaceholder && groups.get(c.to)?.boundaryAbove === 'cut')
+    .map((c) => {
+      const last = c.points[c.points.length - 1]!;
+      return { id: c.to, x: last.x, y: last.y - Math.min(24, o.levelGap / 4) };
+    });
+
+  return (
+    <>
+      <svg
+        className="stratum-hmap__links"
+        width={layout.width}
+        height={layout.height}
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        aria-hidden="true"
+        focusable="false"
+      >
+        {layout.connectors.map((c) => {
+          const dashed = c.toPlaceholder || groups.get(c.to)?.connector === 'dashed';
+          return (
+            <path
+              key={c.id}
+              d={roundedPath(c.points, 12)}
+              className="stratum-hmap__link"
+              data-dashed={dashed || undefined}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+        {markers.map((m) => (
+          <g key={`cut-${m.id}`} className="stratum-hmap__cut">
+            <rect x={m.x - 10} y={m.y - 5} width={20} height={10} className="stratum-hmap__cut-gap" />
+            <path d={`M${m.x - 10} ${m.y - 3}h20M${m.x - 10} ${m.y + 3}h20`} vectorEffect="non-scaling-stroke" />
+          </g>
+        ))}
+      </svg>
+
+      {markers.map((m) => {
+        const g = groups.get(m.id);
+        if (density === 'hidden') return null;
+        return (
+          <div
+            key={`cut-label-${m.id}`}
+            className="stratum-hmap__cut-label stratum-hmap__scaled stratum-hmap__scaled--start"
+            style={{ left: m.x + 16, top: m.y }}
+          >
+            {g?.boundaryLabel ?? strings.boundary}
+          </div>
+        );
+      })}
+
+      {layout.groups.map((placed) => {
+        const group = groups.get(placed.id);
+        if (!group) return null;
+        return (
+          <GroupFrame
+            key={placed.id}
+            placed={placed}
+            group={group}
+            items={itemsByGroup.get(placed.id) ?? []}
+            density={density}
+            interactive={interactive}
+            selectedItemId={props.selectedItemId}
+            onItemClick={props.onItemClick}
+            onGroupHeaderClick={props.onGroupHeaderClick}
+            toggleItems={props.toggleItems}
+            headerHeight={o.headerHeight}
+          />
+        );
+      })}
+
+      {layout.placeholders.map((ph) => (
+        <Placeholder
+          key={`ph-${ph.groupId}`}
+          placeholder={ph}
+          group={groups.get(ph.groupId)}
+          density={density}
+          interactive={interactive}
+          onExpand={() => props.setGroupExpanded(ph.groupId, true)}
+        />
+      ))}
+
+      {interactive &&
+        density === 'full' &&
+        layout.stems.map((stem) => {
+          const g = groups.get(stem.groupId);
+          if (!g) return null;
+          return (
+            <button
+              key={`stem-${stem.groupId}`}
+              type="button"
+              className="stratum-hmap__stem stratum-hmap__scaled"
+              style={{ left: stem.x, top: stem.y }}
+              aria-label={strings.collapse(stem.childCount, g.label)}
+              aria-expanded
+              onClick={() => props.setGroupExpanded(stem.groupId, false)}
+            >
+              <ChevronDown />
+              <span>{strings.subgroups(stem.childCount)}</span>
+            </button>
+          );
+        })}
+    </>
+  );
+});
+
+interface GroupFrameProps {
+  placed: PlacedGroup;
+  group: HierarchyMapGroup;
+  items: HierarchyMapItem[];
+  density: HierarchyDensity;
+  interactive: boolean;
+  selectedItemId: string | null;
+  onItemClick?: HierarchyMapProps['onItemClick'];
+  onGroupHeaderClick?: HierarchyMapProps['onGroupHeaderClick'];
+  toggleItems: (id: string, open: boolean) => void;
+  headerHeight: number;
+}
+
+function GroupFrame(props: GroupFrameProps) {
+  const strings = useStratumStrings().hierarchyMap;
+  const { placed, group, items, density, interactive, selectedItemId, headerHeight } = props;
+  const headerId = useId();
+  const headerClickable = interactive && props.onGroupHeaderClick !== undefined;
+
+  const frameStyle: CSSProperties = {
+    left: placed.x,
+    top: placed.y,
+    width: placed.width,
+    height: placed.height,
+  };
+
+  const headerContent =
+    density === 'full' ? (group.header ?? <span className="stratum-hmap__title">{group.label}</span>) : (
+      <span className="stratum-hmap__title">{group.label}</span>
+    );
+
+  const HeaderTag = headerClickable ? 'button' : 'div';
+  const headerStyle = {
+    height: density === 'hidden' ? placed.height : headerHeight,
+    '--_w': `${placed.width}px`,
+    '--_h': `${density === 'hidden' ? placed.height : headerHeight}px`,
+  } as CSSProperties;
+
+  // Arrow keys within the group: left/right by one, up/down by a row, Home and
+  // End to the ends. Up from the first row lands on the title bar.
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement;
+    const section = target.closest('[data-hmap-group]');
+    if (!section) return;
+    const slotAttr = target.getAttribute('data-hmap-slot');
+    const isHeader = target.hasAttribute('data-hmap-header');
+    if (slotAttr === null && !isHeader) return;
+    const count = placed.slots.length;
+    const cols = placed.columns;
+    const current = isHeader ? -1 : Number(slotAttr);
+    let next: number | null = null;
+    switch (event.key) {
+      case 'ArrowRight':
+        next = current + 1 < count ? current + 1 : null;
+        break;
+      case 'ArrowLeft':
+        next = current - 1 >= 0 ? current - 1 : current === 0 ? -1 : null;
+        break;
+      case 'ArrowDown':
+        next = isHeader ? (count > 0 ? 0 : null) : current + cols < count ? current + cols : null;
+        break;
+      case 'ArrowUp':
+        next = isHeader ? null : current - cols >= 0 ? current - cols : -1;
+        break;
+      case 'Home':
+        next = count > 0 ? 0 : null;
+        break;
+      case 'End':
+        next = count > 0 ? count - 1 : null;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    if (next === null) return;
+    const el =
+      next === -1
+        ? section.querySelector<HTMLElement>('[data-hmap-header]')
+        : section.querySelector<HTMLElement>(`[data-hmap-slot="${next}"]`);
+    el?.focus();
+  };
+
+  return (
+    <section
+      className="stratum-hmap__group"
+      style={frameStyle}
+      aria-labelledby={headerId}
+      data-hmap-group={group.id}
+      data-emphasis={group.emphasis || undefined}
+      data-muted={group.muted || undefined}
+      data-density={density}
+      onKeyDown={interactive ? onKeyDown : undefined}
+    >
+      <HeaderTag
+        {...(headerClickable ? { type: 'button' as const } : {})}
+        id={headerId}
+        className="stratum-hmap__header"
+        style={headerStyle}
+        data-hmap-header=""
+        data-clickable={headerClickable || undefined}
+        aria-label={headerClickable ? group.label : undefined}
+        onClick={headerClickable ? (event: ReactMouseEvent<HTMLElement>) => props.onGroupHeaderClick?.(group, event) : undefined}
+      >
+        <span className="stratum-hmap__fit" data-hidden-density={density === 'hidden' || undefined}>
+          {density === 'hidden' ? <span className="stratum-hmap__overview-title">{group.label}</span> : headerContent}
+        </span>
+        {!headerClickable && <span className="stratum-visually-hidden">{group.label}</span>}
+      </HeaderTag>
+
+      {density !== 'hidden' &&
+        placed.slots.map((slot, i) => (
+          <Slot
+            key={slot.kind === 'item' ? (items[slot.index]?.id ?? `i${i}`) : slot.kind}
+            slot={slot}
+            position={i}
+            placed={placed}
+            item={slot.kind === 'item' ? items[slot.index] : undefined}
+            group={group}
+            density={density}
+            interactive={interactive}
+            selected={slot.kind === 'item' && items[slot.index]?.id === selectedItemId}
+            onItemClick={props.onItemClick}
+            toggleItems={props.toggleItems}
+          />
+        ))}
+
+      {density !== 'hidden' && placed.slots.length === 0 && (
+        <div
+          className="stratum-hmap__group-empty stratum-hmap__scaled stratum-hmap__scaled--start"
+          style={{ left: placed.body.x - placed.x, top: placed.body.y - placed.y + placed.body.height / 2 }}
+        >
+          {strings.emptyGroup}
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface SlotProps {
+  slot: PlacedSlot;
+  position: number;
+  placed: PlacedGroup;
+  item: HierarchyMapItem | undefined;
+  group: HierarchyMapGroup;
+  density: HierarchyDensity;
+  interactive: boolean;
+  selected: boolean;
+  onItemClick?: HierarchyMapProps['onItemClick'];
+  toggleItems: (id: string, open: boolean) => void;
+}
+
+function Slot({ slot, position, placed, item, group, density, interactive, selected, onItemClick, toggleItems }: SlotProps) {
+  const strings = useStratumStrings().hierarchyMap;
+  const style = {
+    left: slot.x - placed.x,
+    top: slot.y - placed.y,
+    width: slot.width,
+    height: slot.height,
+    '--_w': `${slot.width}px`,
+    '--_h': `${slot.height}px`,
+  } as CSSProperties;
+
+  if (slot.kind !== 'item') {
+    const more = slot.kind === 'more';
+    const text = more ? strings.moreItems(placed.hiddenItemCount) : strings.showFewer;
+    const Tag = interactive ? 'button' : 'div';
+    return (
+      <Tag
+        {...(interactive ? { type: 'button' as const } : {})}
+        className="stratum-hmap__item stratum-hmap__overflow"
+        style={style}
+        data-hmap-slot={position}
+        data-kind={slot.kind}
+        aria-label={more ? strings.moreItemsLabel(placed.hiddenItemCount, group.label) : strings.showFewerLabel(group.label)}
+        onClick={interactive ? () => toggleItems(placed.id, more) : undefined}
+      >
+        <span className="stratum-hmap__fit stratum-hmap__fit--centre">{text}</span>
+      </Tag>
+    );
+  }
+
+  if (!item) return null;
+  const Tag = interactive ? 'button' : 'div';
+  return (
+    <Tag
+      {...(interactive ? { type: 'button' as const, 'aria-pressed': onItemClick ? selected : undefined } : {})}
+      className="stratum-hmap__item"
+      style={style}
+      data-hmap-slot={position}
+      data-hmap-item={item.id}
+      data-selected={selected || undefined}
+      data-muted={item.muted || undefined}
+      aria-label={item.label}
+      onClick={interactive && onItemClick ? (event: ReactMouseEvent<HTMLElement>) => onItemClick(item, event) : undefined}
+    >
+      <span className="stratum-hmap__fit" data-density={density}>
+        {item.render(density)}
+      </span>
+    </Tag>
+  );
+}
+
+function Placeholder({
+  placeholder,
+  group,
+  density,
+  interactive,
+  onExpand,
+}: {
+  placeholder: PlacedPlaceholder;
+  group: HierarchyMapGroup | undefined;
+  density: HierarchyDensity;
+  interactive: boolean;
+  onExpand: () => void;
+}) {
+  const strings = useStratumStrings().hierarchyMap;
+  const summary = strings.collapsedSummary(placeholder.groupCount, placeholder.itemCount);
+  const Tag = interactive ? 'button' : 'div';
+  const style = {
+    left: placeholder.x,
+    top: placeholder.y,
+    width: placeholder.width,
+    height: placeholder.height,
+    '--_w': `${placeholder.width}px`,
+    '--_h': `${placeholder.height}px`,
+  } as CSSProperties;
+  return (
+    <Tag
+      {...(interactive ? { type: 'button' as const, 'aria-expanded': false } : {})}
+      className="stratum-hmap__placeholder"
+      style={style}
+      aria-label={strings.expand(summary, group?.label ?? '')}
+      onClick={interactive ? onExpand : undefined}
+    >
+      <span className="stratum-hmap__fit stratum-hmap__fit--centre">
+        {density !== 'hidden' && <ChevronRight />}
+        <span className="stratum-hmap__placeholder-text">
+          {density === 'full' ? summary : strings.subgroups(placeholder.groupCount)}
+        </span>
+      </span>
+    </Tag>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Overlays                                                                     */
+
+interface BuiltSegment {
+  key: string;
+  overlay: HierarchyMapOverlay;
+  index: number;
+  points: Point[];
+  status: HierarchyOverlayStatus;
+  label: ReactNode;
+  anchor: LabelAnchor | null;
+  handoff: boolean;
+  fromLabel: string;
+  toLabel: string;
+}
+
+function buildRoutes(
+  layout: HierarchyLayout,
+  overlays: readonly HierarchyMapOverlay[],
+  itemsByGroup: Map<string, HierarchyMapItem[]>,
+  groups: Map<string, HierarchyMapGroup>,
+  /** At overview zoom cards are not drawn, so lines run between groups. */
+  groupsOnly = false,
+): BuiltSegment[] {
+  if (overlays.length === 0) return [];
+  const itemHome = new Map<string, { group: string; index: number; label: string }>();
+  for (const [groupId, list] of itemsByGroup) {
+    list.forEach((item, index) => itemHome.set(item.id, { group: groupId, index, label: item.label }));
+  }
+
+  const endFor = (id: string): { end: RouteEnd; label: string } | null => {
+    const home = itemHome.get(id);
+    const groupId = home ? home.group : groups.has(id) ? id : null;
+    if (!groupId) return null;
+    const placed = layout.byId.get(groupId);
+    if (placed && placed.kind === 'group') {
+      if (!home || groupsOnly) return { end: { kind: 'group', group: placed }, label: groups.get(id)?.label ?? id };
+      const slot =
+        placed.slots.find((s) => s.kind === 'item' && s.index === home.index) ??
+        placed.slots.find((s) => s.kind === 'more');
+      if (!slot) return { end: { kind: 'group', group: placed }, label: home.label };
+      return { end: { kind: 'slot', group: placed, slot }, label: home.label };
+    }
+    // Not placed: inside a collapsed subtree. Walk up to the collapsed group.
+    let cursor = groups.get(groupId)?.parent ?? null;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const ph = layout.byId.get(placeholderKey(cursor));
+      if (ph && ph.kind === 'placeholder') return { end: { kind: 'placeholder', node: ph }, label: home?.label ?? id };
+      cursor = groups.get(cursor)?.parent ?? null;
+    }
+    return null;
+  };
+
+  const out: BuiltSegment[] = [];
+  const boxes = [...layout.groups, ...layout.placeholders];
+  const lanes = overlays.length;
+  overlays.forEach((overlay, overlayIndex) => {
+    const lane = lanes > 1 ? overlayIndex - (lanes - 1) / 2 : 0;
+    const ends = overlay.through.map(endFor);
+    let tagPlaced = false;
+    for (let i = 0; i + 1 < ends.length; i += 1) {
+      const a = ends[i];
+      const b = ends[i + 1];
+      if (!a || !b) continue;
+      if (groupsOnly && a.end.kind === 'group' && b.end.kind === 'group' && a.end.group === b.end.group) continue;
+      const raw = routeBetween(layout, a.end, b.end);
+      if (raw.length < 2) continue;
+      const points = offsetRoute(raw, lane);
+      const segment = overlay.segments?.[i];
+      const text = segment?.label;
+      const anchor = labelAnchor(points, boxes);
+      // The tag rides on the first segment whose label sits in free space,
+      // so a short first hop inside one group does not bury it among cards.
+      const tagHere =
+        overlay.tag != null && !tagPlaced && (anchor?.clear || i === ends.length - 2);
+      if (tagHere) tagPlaced = true;
+      const label =
+        tagHere ? (
+          <>
+            <strong className="stratum-hmap__tag">{overlay.tag}</strong>
+            {text != null && <span>{text}</span>}
+          </>
+        ) : (
+          text
+        );
+      out.push({
+        key: `${overlay.id}:${i}`,
+        overlay,
+        index: i,
+        points,
+        status: segment?.status ?? 'unknown',
+        label,
+        anchor,
+        handoff: false,
+        fromLabel: a.label,
+        toLabel: b.label,
+      });
+    }
+    if (overlay.marker === 'handoff' && overlay.handoffGroup) {
+      const last = ends[ends.length - 1];
+      const target = layout.byId.get(overlay.handoffGroup);
+      if (last && target && target.kind === 'group') {
+        const raw = routeBetween(layout, last.end, { kind: 'group', group: target });
+        if (raw.length >= 2) {
+          const points = offsetRoute(raw, lane);
+          out.push({
+            key: `${overlay.id}:handoff`,
+            overlay,
+            index: -1,
+            points,
+            status: 'unknown',
+            label: overlay.handoffLabel,
+            anchor: labelAnchor(points, boxes),
+            handoff: true,
+            fromLabel: last.label,
+            toLabel: groups.get(target.id)?.label ?? target.id,
+          });
+        }
+      }
+    }
+  });
+  return out;
+}
+
+const OverlayLayer = memo(function OverlayLayer({
+  layout,
+  routes,
+  k,
+  density,
+  interactive,
+  onSegmentClick,
+}: {
+  layout: HierarchyLayout;
+  routes: BuiltSegment[];
+  k: number;
+  density: HierarchyDensity;
+  interactive: boolean;
+  onSegmentClick?: HierarchyMapProps['onOverlaySegmentClick'];
+}) {
+  const strings = useStratumStrings().hierarchyMap;
+  const statusWord: Record<HierarchyOverlayStatus, string> = {
+    ok: strings.statusOk,
+    degraded: strings.statusDegraded,
+    broken: strings.statusBroken,
+    unknown: strings.statusUnknown,
+  };
+  const clickable = interactive && onSegmentClick !== undefined;
+  // Labels are about 104 by 22 screen pixels whatever the zoom, so their
+  // world size grows as the map shrinks. Quantised so a smooth zoom does not
+  // re-spread on every frame.
+  const kq = Math.round(k * 4) / 4;
+  const spots = useMemo(
+    () => spreadLabels(routes.map((r) => (r.handoff || r.label != null || r.status === 'broken' ? r.anchor : null)), 104 * kq, 22 * kq),
+    [routes, kq],
+  );
+  return (
+    <>
+      <svg
+        className="stratum-hmap__overlays"
+        width={layout.width}
+        height={layout.height}
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        aria-hidden={clickable ? undefined : true}
+        focusable="false"
+      >
+        {routes.map((r) => {
+          const d = roundedPath(r.points, 16);
+          const start = r.points[0]!;
+          const end = r.points[r.points.length - 1]!;
+          return (
+            <g
+              key={r.key}
+              className="stratum-hmap__route"
+              data-status={r.status}
+              data-handoff={r.handoff || undefined}
+              data-standby={r.overlay.standby || undefined}
+            >
+              <path d={d} className="stratum-hmap__route-halo" vectorEffect="non-scaling-stroke" />
+              <path d={d} className="stratum-hmap__route-line" vectorEffect="non-scaling-stroke" />
+              {!r.handoff && (r.status === 'ok' || r.status === 'degraded') && !r.overlay.standby && (
+                <path d={d} className="stratum-hmap__route-flow" vectorEffect="non-scaling-stroke" />
+              )}
+              {!r.handoff && <circle cx={start.x} cy={start.y} r={3.5} className="stratum-hmap__route-end" />}
+              <circle cx={end.x} cy={end.y} r={3.5} className="stratum-hmap__route-end" />
+              {clickable && !r.handoff && (
+                <path
+                  d={d}
+                  className="stratum-hmap__route-hit"
+                  vectorEffect="non-scaling-stroke"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={strings.segment(r.fromLabel, r.toLabel, statusWord[r.status])}
+                  onClick={() => onSegmentClick?.(r.overlay, r.index)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onSegmentClick?.(r.overlay, r.index);
+                    }
+                  }}
+                />
+              )}
+            </g>
+          );
+        })}
+      </svg>
+      {density !== 'hidden' &&
+        routes.map((r, index) => {
+          const spot = spots[index];
+          if (!r.anchor || !spot) return null;
+          const broken = r.status === 'broken';
+          if (r.handoff) {
+            const start = r.points[0]!;
+            return (
+              <div key={`${r.key}-label`}>
+                <span
+                  className="stratum-hmap__handoff-mark stratum-hmap__scaled"
+                  style={{ left: start.x, top: start.y }}
+                  aria-hidden="true"
+                >
+                  ⇒
+                </span>
+                <span
+                  className="stratum-hmap__route-label stratum-hmap__scaled"
+                  data-status="unknown"
+                  data-handoff=""
+                  style={{ left: spot.x, top: spot.y }}
+                >
+                  {r.label ?? strings.handoff}
+                </span>
+              </div>
+            );
+          }
+          if (r.label == null && !broken) return null;
+          return (
+            <span
+              key={`${r.key}-label`}
+              className="stratum-hmap__route-label stratum-hmap__scaled"
+              data-status={r.status}
+              data-standby={r.overlay.standby || undefined}
+              style={{ left: spot.x, top: spot.y }}
+            >
+              {broken && (
+                <span className="stratum-hmap__route-x" aria-hidden="true">
+                  ×
+                </span>
+              )}
+              {r.label}
+              <span className="stratum-visually-hidden">{statusWord[r.status]}</span>
+            </span>
+          );
+        })}
+    </>
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+
+function MapSkeleton({ label }: { label: string }) {
+  return (
+    <div className="stratum-hmap__skeleton" aria-hidden="false">
+      <span className="stratum-visually-hidden" role="status">
+        {label}
+      </span>
+      <div className="stratum-hmap__skeleton-frame" data-root="">
+        <Skeleton width="45%" height={12} />
+        <div className="stratum-hmap__skeleton-cards">
+          <Skeleton height={44} radius="md" />
+          <Skeleton height={44} radius="md" />
+          <Skeleton height={44} radius="md" />
+        </div>
+      </div>
+      <div className="stratum-hmap__skeleton-stem" />
+      <div className="stratum-hmap__skeleton-row">
+        {[0, 1].map((i) => (
+          <div key={i} className="stratum-hmap__skeleton-frame">
+            <Skeleton width="55%" height={12} />
+            <div className="stratum-hmap__skeleton-cards" data-two="">
+              <Skeleton height={44} radius="md" />
+              <Skeleton height={44} radius="md" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function cssEscape(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
+  return value.replace(/["\\]/g, '\\$&');
+}

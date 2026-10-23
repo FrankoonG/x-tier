@@ -1,0 +1,907 @@
+/* ---------------------------------------------------------------------------
+ * HierarchyMap
+ *
+ * Layers, bottom to top: canvas (viewport background) → tree connectors
+ * (SVG) → group frames and cards (HTML) → collapse handles, placeholders,
+ * boundary labels → overlay routes (SVG) → route labels (HTML).
+ *
+ * Everything inside the plane is laid out in WORLD pixels and the plane is
+ * scaled as a whole. Text-bearing boxes (`__fit`, `__scaled`) are counter-
+ * scaled by `--hm-k`, so text renders at its nominal size below 100 % and
+ * never above 1.25 times it. Borders and focus rings are multiplied by
+ * `--hm-k` for the same reason: a 1px border must not become a 0.3px one.
+ *
+ * SVG strokes read the literal-hex mesh tokens and use non-scaling strokes,
+ * so lines keep their width at every zoom and dark-mode extensions do not
+ * half-invert the drawing.
+ * ------------------------------------------------------------------------- */
+@layer stratum.components {
+  .stratum-hmap {
+    --_canvas: var(--stratum-mesh-hier-canvas);
+    --_dot: var(--stratum-mesh-hier-dot);
+    --_frame-bg: var(--stratum-surface-sunken);
+    --_frame-border: var(--stratum-border);
+    --_header-bg: var(--stratum-bg);
+    --_header-hover: var(--stratum-surface-active);
+    --_card-bg: var(--stratum-surface);
+    --_card-border: var(--stratum-border);
+    --_tree: var(--stratum-mesh-tree);
+    --hm-k: 1;
+
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    gap: var(--stratum-space-6);
+    block-size: 100%;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+  .stratum-hmap:has(> .stratum-hmap__toolbar) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  [data-theme='dark'] .stratum-hmap {
+    --_frame-bg: var(--stratum-surface);
+    --_header-bg: var(--stratum-surface-elevated);
+    --_header-hover: var(--stratum-surface-active);
+    --_card-bg: var(--stratum-surface-elevated);
+    --_card-border: var(--stratum-border);
+  }
+
+  /* -- Toolbar (same shape as DataTable's) --------------------------------- */
+  .stratum-hmap__toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--stratum-space-6);
+    min-inline-size: 0;
+  }
+  .stratum-hmap__tools {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--stratum-space-4);
+    min-inline-size: 0;
+  }
+
+  .stratum-hmap__zoom {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--stratum-space-1);
+    padding: var(--stratum-space-1);
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-lg);
+    box-shadow: var(--stratum-shadow-xs);
+    flex-shrink: 0;
+  }
+  .stratum-hmap__zoom-value {
+    min-inline-size: 3.5rem;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .stratum-hmap__zoom-rule {
+    inline-size: 1px;
+    block-size: 1rem;
+    margin-inline: var(--stratum-space-1);
+    background: var(--stratum-divider);
+  }
+
+  /* -- Viewport ------------------------------------------------------------ */
+  .stratum-hmap__viewport {
+    position: relative;
+    overflow: hidden;
+    min-block-size: 0;
+    background-color: var(--_canvas);
+    background-image: radial-gradient(circle, var(--_dot) 1px, transparent 1.2px);
+    background-size: 24px 24px;
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-xl);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    contain: strict;
+  }
+  .stratum-hmap[data-interactive] .stratum-hmap__viewport {
+    cursor: grab;
+  }
+  .stratum-hmap__viewport[data-panning] {
+    cursor: grabbing;
+  }
+  .stratum-hmap__viewport[data-panning] * {
+    cursor: grabbing;
+  }
+
+  .stratum-hmap__plane {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    transform-origin: 0 0;
+  }
+  .stratum-hmap__plane[data-animating] {
+    transition: transform var(--stratum-duration-xl) var(--stratum-ease-emphasized);
+  }
+
+  /* A counter-scaled box: its CSS size is the world size divided by --hm-k,
+   * then scaled back up, so its content lays out at screen-constant size. */
+  .stratum-hmap__fit {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    inline-size: calc(var(--_w) / var(--hm-k));
+    block-size: calc(var(--_h) / var(--hm-k));
+    min-inline-size: 0;
+    transform: scale(var(--hm-k));
+    transform-origin: 0 0;
+  }
+  .stratum-hmap__fit--centre {
+    justify-content: center;
+    white-space: nowrap;
+    gap: var(--stratum-space-3);
+    padding-inline: var(--stratum-space-6);
+  }
+
+  .stratum-hmap__scaled {
+    position: absolute;
+    z-index: 4;
+    transform: translate(-50%, -50%) scale(var(--hm-k));
+    white-space: nowrap;
+  }
+  .stratum-hmap__scaled--start {
+    transform: translate(0, -50%) scale(var(--hm-k));
+    transform-origin: 0 50%;
+  }
+
+  /* -- Tree connectors ----------------------------------------------------- */
+  .stratum-hmap__links,
+  .stratum-hmap__overlays {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .stratum-hmap__overlays {
+    z-index: 3;
+  }
+
+  .stratum-hmap__link {
+    fill: none;
+    stroke: var(--stratum-mesh-tree);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .stratum-hmap__link[data-dashed] {
+    stroke-dasharray: 5 5;
+  }
+
+  .stratum-hmap__cut path {
+    fill: none;
+    stroke: var(--stratum-mesh-tree);
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+  .stratum-hmap__cut-gap {
+    fill: var(--stratum-mesh-hier-canvas);
+  }
+  .stratum-hmap__cut-label {
+    z-index: 2;
+    padding: 1px var(--stratum-space-3);
+    font-size: var(--stratum-text-2xs);
+    font-weight: var(--stratum-weight-semibold);
+    line-height: 1.4;
+    color: var(--stratum-text-secondary);
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-sm);
+  }
+
+  /* -- Group frames --------------------------------------------------------- */
+  .stratum-hmap__group {
+    position: absolute;
+    z-index: 1;
+    box-sizing: border-box;
+    background: var(--_frame-bg);
+    border: calc(1px * var(--hm-k)) solid var(--_frame-border);
+    border-radius: var(--stratum-radius-2xl);
+    box-shadow: var(--stratum-shadow-sm);
+    margin: 0;
+  }
+
+  .stratum-hmap__header {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0;
+    box-sizing: border-box;
+    display: block;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font: inherit;
+    color: var(--stratum-text);
+    text-align: start;
+    background: var(--_header-bg);
+    border: 0;
+    border-block-end: calc(1px * var(--hm-k)) solid var(--stratum-divider);
+    border-start-start-radius: calc(var(--stratum-radius-2xl) - 1px);
+    border-start-end-radius: calc(var(--stratum-radius-2xl) - 1px);
+    transition: var(--stratum-transition-control);
+  }
+  .stratum-hmap__header > .stratum-hmap__fit {
+    padding-inline: var(--stratum-space-7) var(--stratum-space-6);
+    gap: var(--stratum-space-4);
+    container: stratum-hmap-header / inline-size;
+  }
+  .stratum-hmap__header[data-clickable] {
+    cursor: pointer;
+  }
+  .stratum-hmap__header[data-clickable]:hover {
+    background: var(--_header-hover);
+  }
+  .stratum-hmap__header:focus-visible {
+    outline: calc(2px * var(--hm-k)) solid var(--stratum-focus-ring);
+    outline-offset: calc(-2px * var(--hm-k));
+  }
+
+  /* The viewer's own group: an accent rule down the title bar's leading edge,
+   * and a tinted frame edge so it is findable at overview zoom too. */
+  .stratum-hmap__group[data-emphasis] {
+    border-color: var(--stratum-accent-border);
+  }
+  .stratum-hmap__group[data-emphasis] > .stratum-hmap__header::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    inline-size: calc(3px * var(--hm-k));
+    background: var(--stratum-accent);
+  }
+
+  /* Visible but not managed: the frame steps back. The content keeps its
+   * contrast — only chrome is lightened — so it still reads at AA. */
+  .stratum-hmap__group[data-muted] {
+    background: color-mix(in oklab, var(--_frame-bg) 45%, transparent);
+    border-style: dashed;
+    border-color: var(--stratum-border-strong);
+    box-shadow: none;
+  }
+  .stratum-hmap__group[data-muted] > .stratum-hmap__header {
+    background: transparent;
+    border-block-end-style: dashed;
+  }
+  .stratum-hmap__group[data-muted] .stratum-hmap__item:not(.stratum-hmap__overflow) {
+    background: color-mix(in oklab, var(--_card-bg) 55%, transparent);
+    box-shadow: none;
+  }
+
+  /* Overview density: the title is all there is, centred in the frame. */
+  .stratum-hmap__group[data-density='hidden'] > .stratum-hmap__header {
+    background: transparent;
+    border-block-end: 0;
+    border-radius: calc(var(--stratum-radius-2xl) - 1px);
+  }
+  .stratum-hmap__group[data-density='hidden'] > .stratum-hmap__header > .stratum-hmap__fit {
+    justify-content: center;
+    padding-inline: var(--stratum-space-4);
+  }
+
+  .stratum-hmap__title {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--stratum-text-sm);
+    font-weight: var(--stratum-weight-semibold);
+  }
+  .stratum-hmap__overview-title {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--stratum-text-md);
+    font-weight: var(--stratum-weight-semibold);
+    color: var(--stratum-text);
+  }
+
+  .stratum-hmap__group-empty {
+    padding-inline-start: var(--stratum-space-1);
+    font-size: var(--stratum-text-xs);
+    color: var(--stratum-text-muted);
+  }
+
+  /* -- Cards ---------------------------------------------------------------- */
+  .stratum-hmap__item {
+    position: absolute;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font: inherit;
+    color: var(--stratum-text);
+    text-align: start;
+    background: var(--_card-bg);
+    border: calc(1px * var(--hm-k)) solid var(--_card-border);
+    border-radius: var(--stratum-radius-lg);
+    box-shadow: var(--stratum-shadow-xs);
+    transition: var(--stratum-transition-control);
+  }
+  .stratum-hmap__item > .stratum-hmap__fit {
+    padding: var(--stratum-space-4) var(--stratum-space-6);
+  }
+  .stratum-hmap__item > .stratum-hmap__fit[data-density='compact'] {
+    padding-block: 0;
+    padding-inline: var(--stratum-space-4);
+  }
+  .stratum-hmap__item > .stratum-hmap__fit > * {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+  button.stratum-hmap__item {
+    cursor: pointer;
+  }
+  button.stratum-hmap__item:hover {
+    border-color: var(--stratum-border-strong);
+    box-shadow: var(--stratum-shadow-sm);
+  }
+  .stratum-hmap__item:focus-visible {
+    outline: calc(2px * var(--hm-k)) solid var(--stratum-focus-ring);
+    outline-offset: calc(2px * var(--hm-k));
+  }
+  .stratum-hmap__item[data-selected] {
+    border-color: var(--stratum-accent);
+    box-shadow:
+      0 0 0 calc(3px * var(--hm-k)) var(--stratum-accent-subtle),
+      var(--stratum-shadow-sm);
+  }
+  .stratum-hmap__item[data-muted] {
+    background: color-mix(in oklab, var(--_card-bg) 45%, var(--_frame-bg));
+    box-shadow: none;
+    color: var(--stratum-text-secondary);
+  }
+
+  .stratum-hmap__overflow {
+    color: var(--stratum-text-secondary);
+    font-size: var(--stratum-text-xs);
+    font-weight: var(--stratum-weight-medium);
+    background: transparent;
+    border-style: dashed;
+    border-color: var(--stratum-border-strong);
+    box-shadow: none;
+  }
+  button.stratum-hmap__overflow:hover {
+    color: var(--stratum-accent-fg);
+    background: var(--stratum-accent-subtle);
+    border-color: var(--stratum-accent-border);
+    box-shadow: none;
+  }
+
+  /* -- Collapsed subtree and collapse handle -------------------------------- */
+  .stratum-hmap__placeholder {
+    position: absolute;
+    z-index: 1;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font: inherit;
+    font-size: var(--stratum-text-xs);
+    font-weight: var(--stratum-weight-medium);
+    color: var(--stratum-text-secondary);
+    background: color-mix(in oklab, var(--_frame-bg) 70%, transparent);
+    border: calc(1px * var(--hm-k)) dashed var(--stratum-border-strong);
+    border-radius: var(--stratum-radius-2xl);
+    transition: var(--stratum-transition-control);
+  }
+  button.stratum-hmap__placeholder {
+    cursor: pointer;
+  }
+  button.stratum-hmap__placeholder:hover {
+    color: var(--stratum-accent-fg);
+    background: var(--stratum-accent-subtle);
+    border-color: var(--stratum-accent-border);
+  }
+  .stratum-hmap__placeholder:focus-visible,
+  .stratum-hmap__stem:focus-visible,
+  .stratum-hmap__overflow:focus-visible {
+    outline: calc(2px * var(--hm-k)) solid var(--stratum-focus-ring);
+    outline-offset: calc(2px * var(--hm-k));
+  }
+  .stratum-hmap__placeholder-text {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stratum-hmap__stem {
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--stratum-space-2);
+    block-size: 1.375rem;
+    margin: 0;
+    padding: 0 var(--stratum-space-4) 0 var(--stratum-space-3);
+    font: inherit;
+    font-size: var(--stratum-text-2xs);
+    font-weight: var(--stratum-weight-medium);
+    line-height: 1;
+    color: var(--stratum-text-secondary);
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-full);
+    box-shadow: var(--stratum-shadow-xs);
+    cursor: pointer;
+    transition: var(--stratum-transition-control);
+  }
+  .stratum-hmap__stem:hover {
+    color: var(--stratum-text);
+    border-color: var(--stratum-border-strong);
+  }
+
+  /* -- Overlay routes ------------------------------------------------------- */
+  .stratum-hmap__route {
+    --_c: var(--stratum-mesh-hop-unknown);
+  }
+  .stratum-hmap__route[data-status='ok']       { --_c: var(--stratum-mesh-hop-ok); }
+  .stratum-hmap__route[data-status='degraded'] { --_c: var(--stratum-mesh-hop-degraded); }
+  .stratum-hmap__route[data-status='broken']   { --_c: var(--stratum-mesh-hop-broken); }
+
+  .stratum-hmap__route-halo {
+    fill: none;
+    stroke: var(--stratum-mesh-hier-canvas);
+    stroke-width: 7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0.9;
+  }
+  .stratum-hmap__route-line {
+    fill: none;
+    stroke: var(--_c);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  /* Line pattern is the non-colour channel: solid ok, long dash degraded,
+   * dots (plus a ×) broken, short dash not observed. */
+  .stratum-hmap__route[data-status='degraded'] .stratum-hmap__route-line { stroke-dasharray: 9 6; }
+  .stratum-hmap__route[data-status='broken'] .stratum-hmap__route-line   { stroke-dasharray: 0.5 6; stroke-width: 3; }
+  .stratum-hmap__route[data-status='unknown'] .stratum-hmap__route-line  { stroke-dasharray: 3 5; }
+  .stratum-hmap__route[data-handoff] .stratum-hmap__route-line {
+    stroke-dasharray: 0.5 5;
+    stroke-width: 2.5;
+  }
+  .stratum-hmap__route[data-standby] .stratum-hmap__route-line {
+    stroke-width: 1.75;
+    opacity: 0.6;
+  }
+
+  .stratum-hmap__route-flow {
+    fill: none;
+    stroke: var(--stratum-mesh-hier-canvas);
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    stroke-dasharray: 2 22;
+    opacity: 0.85;
+    animation: stratum-hmap-flow 1.6s linear infinite;
+  }
+  @keyframes stratum-hmap-flow {
+    to { stroke-dashoffset: -24; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .stratum-hmap__route-flow {
+      animation: none;
+      display: none;
+    }
+    .stratum-hmap__plane[data-animating] {
+      transition: none;
+    }
+  }
+
+  .stratum-hmap__route-end {
+    fill: var(--stratum-mesh-hier-canvas);
+    stroke: var(--_c);
+    stroke-width: 2;
+  }
+
+  .stratum-hmap__route-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 14;
+    pointer-events: stroke;
+    cursor: pointer;
+  }
+  .stratum-hmap__route-hit:hover {
+    stroke: var(--_c);
+    stroke-opacity: 0.14;
+  }
+  .stratum-hmap__route-hit:focus-visible {
+    outline: none;
+    stroke: var(--stratum-focus-ring);
+    stroke-opacity: 0.35;
+  }
+
+  .stratum-hmap__route-label {
+    --_c: var(--stratum-mesh-hop-unknown);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--stratum-space-2);
+    padding: 1px var(--stratum-space-4);
+    font-size: var(--stratum-text-2xs);
+    font-weight: var(--stratum-weight-medium);
+    line-height: 1.4;
+    color: var(--_c);
+    background: var(--stratum-surface);
+    border: 1px solid currentColor;
+    border-radius: var(--stratum-radius-full);
+    box-shadow: var(--stratum-shadow-xs);
+    pointer-events: none;
+  }
+  .stratum-hmap__route-label[data-status='ok']       { --_c: var(--stratum-mesh-hop-ok); }
+  .stratum-hmap__route-label[data-status='degraded'] { --_c: var(--stratum-mesh-hop-degraded); }
+  .stratum-hmap__route-label[data-status='broken']   { --_c: var(--stratum-mesh-hop-broken); }
+  .stratum-hmap__route-label[data-standby] {
+    border-style: dashed;
+  }
+  .stratum-hmap__route-label[data-handoff] {
+    color: var(--stratum-text-secondary);
+    border-style: dashed;
+    border-color: var(--stratum-border-strong);
+    font-style: normal;
+  }
+  .stratum-hmap__route-x {
+    font-weight: var(--stratum-weight-bold);
+    font-size: var(--stratum-text-xs);
+    line-height: 1;
+  }
+  .stratum-hmap__tag {
+    font-weight: var(--stratum-weight-bold);
+    color: var(--stratum-text);
+  }
+  .stratum-hmap__tag + span::before {
+    content: '·';
+    margin-inline-end: var(--stratum-space-2);
+    color: var(--stratum-text-subtle);
+  }
+
+  .stratum-hmap__handoff-mark {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    font-size: var(--stratum-text-xs);
+    font-weight: var(--stratum-weight-bold);
+    line-height: 1;
+    color: var(--stratum-text);
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border-strong);
+    border-radius: var(--stratum-radius-full);
+    box-shadow: var(--stratum-shadow-xs);
+  }
+
+  /* -- Captions, empty, loading -------------------------------------------- */
+  .stratum-hmap__caption {
+    z-index: 4;
+    max-inline-size: 36rem;
+    white-space: normal;
+    text-align: center;
+    font-size: var(--stratum-text-sm);
+    line-height: var(--stratum-leading-snug);
+    color: var(--stratum-text-secondary);
+    transform: translate(-50%, 0) scale(var(--hm-k));
+    transform-origin: 50% 0;
+    inline-size: max-content;
+  }
+  .stratum-hmap__empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: var(--stratum-space-16);
+    font-size: var(--stratum-text-sm);
+    color: var(--stratum-text-secondary);
+    text-align: center;
+  }
+
+  .stratum-hmap__float-controls {
+    position: absolute;
+    z-index: 5;
+    inset-block-start: var(--stratum-space-6);
+    inset-inline-end: var(--stratum-space-6);
+    cursor: default;
+  }
+
+  .stratum-hmap__legend {
+    position: absolute;
+    z-index: 5;
+    inset-block-end: var(--stratum-space-6);
+    inset-inline-start: var(--stratum-space-6);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--stratum-space-3);
+    max-inline-size: min(22rem, calc(100% - 2 * var(--stratum-space-6)));
+    cursor: default;
+    user-select: text;
+  }
+  .stratum-hmap__legend-toggle.stratum-hmap__legend-toggle {
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border);
+    box-shadow: var(--stratum-shadow-xs);
+  }
+  .stratum-hmap__legend-toggle.stratum-hmap__legend-toggle:hover {
+    background: var(--stratum-surface-hover);
+  }
+  .stratum-hmap__legend-body {
+    padding: var(--stratum-space-6) var(--stratum-space-7);
+    background: var(--stratum-surface);
+    border: 1px solid var(--stratum-border);
+    border-radius: var(--stratum-radius-lg);
+    box-shadow: var(--stratum-shadow-md);
+  }
+
+  .stratum-hmap__skeleton {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .stratum-hmap__skeleton-frame {
+    display: grid;
+    gap: var(--stratum-space-6);
+    inline-size: 18rem;
+    padding: var(--stratum-space-7);
+    background: var(--_frame-bg);
+    border: 1px solid var(--_frame-border);
+    border-radius: var(--stratum-radius-2xl);
+  }
+  .stratum-hmap__skeleton-frame[data-root] {
+    inline-size: 24rem;
+  }
+  .stratum-hmap__skeleton-cards {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--stratum-space-4);
+  }
+  .stratum-hmap__skeleton-cards[data-two] {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .stratum-hmap__skeleton-stem {
+    inline-size: 1.5px;
+    block-size: var(--stratum-space-8);
+    background: var(--stratum-mesh-tree);
+    opacity: 0.6;
+  }
+  .stratum-hmap__skeleton-row {
+    position: relative;
+    display: flex;
+    gap: var(--stratum-space-16);
+    padding-block-start: var(--stratum-space-8);
+  }
+  /* The bus between the two child stems, and the stems themselves. */
+  .stratum-hmap__skeleton-row::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 9rem;
+    block-size: 1.5px;
+    background: var(--stratum-mesh-tree);
+    opacity: 0.6;
+  }
+  .stratum-hmap__skeleton-row > .stratum-hmap__skeleton-frame {
+    position: relative;
+  }
+  .stratum-hmap__skeleton-row > .stratum-hmap__skeleton-frame::before {
+    content: '';
+    position: absolute;
+    inset-block-end: 100%;
+    inset-inline-start: calc(50% - 0.75px);
+    inline-size: 1.5px;
+    block-size: var(--stratum-space-8);
+    background: var(--stratum-mesh-tree);
+    opacity: 0.6;
+  }
+
+  /* -- Parts: card, header, legend ----------------------------------------- */
+  .stratum-hmap-card {
+    display: grid;
+    gap: var(--stratum-space-2);
+    min-inline-size: 0;
+  }
+  .stratum-hmap-card__row {
+    display: flex;
+    align-items: center;
+    gap: var(--stratum-space-3);
+    min-inline-size: 0;
+  }
+  .stratum-hmap-card__dot {
+    flex-shrink: 0;
+  }
+  .stratum-hmap-card__title {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--stratum-text-xs);
+    font-weight: var(--stratum-weight-semibold);
+    line-height: var(--stratum-leading-tight);
+  }
+  .stratum-hmap-card__tag {
+    flex-shrink: 0;
+    display: inline-flex;
+  }
+  .stratum-hmap-card__meta-text {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .stratum-hmap-card__badges {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--stratum-space-2);
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    color: var(--stratum-text-muted);
+  }
+  .stratum-hmap-card__badges svg {
+    display: block;
+  }
+  .stratum-hmap-card__meta {
+    display: flex;
+    align-items: center;
+    gap: var(--stratum-space-3);
+    min-inline-size: 0;
+    white-space: nowrap;
+    /* Aligned under the title, past the dot. */
+    padding-inline-start: calc(8px + var(--stratum-space-3));
+    font-size: var(--stratum-text-2xs);
+    line-height: var(--stratum-leading-tight);
+    color: var(--stratum-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stratum-hmap-header {
+    display: flex;
+    align-items: center;
+    gap: var(--stratum-space-4);
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+  .stratum-hmap-header__title {
+    flex: 0 1 auto;
+    min-inline-size: 2.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--stratum-text-sm);
+    font-weight: var(--stratum-weight-semibold);
+  }
+  .stratum-hmap-header__badges {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--stratum-space-3);
+    flex-shrink: 0;
+  }
+  .stratum-hmap-header__meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--stratum-space-4);
+    /* The title keeps its room; the meta gives way first. */
+    flex-shrink: 50;
+    min-inline-size: 0;
+    margin-inline-start: auto;
+    overflow: hidden;
+    font-size: var(--stratum-text-2xs);
+    color: var(--stratum-text-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A narrow title bar (a small group, or any group zoomed out, where the
+   * text keeps its size and the bar does not) keeps the title and the first
+   * meta item, then the title alone. */
+  @container stratum-hmap-header (max-width: 22rem) {
+    .stratum-hmap-header__meta > :not(:first-child) {
+      display: none;
+    }
+  }
+  @container stratum-hmap-header (max-width: 15rem) {
+    .stratum-hmap-header__meta {
+      display: none;
+    }
+  }
+
+  .stratum-hmap-legend {
+    display: grid;
+    gap: var(--stratum-space-6);
+    font-size: var(--stratum-text-2xs);
+    color: var(--stratum-text-secondary);
+  }
+  .stratum-hmap-legend__title {
+    margin-block-end: var(--stratum-space-3);
+    font-weight: var(--stratum-weight-semibold);
+    color: var(--stratum-text);
+  }
+  .stratum-hmap-legend__list {
+    display: grid;
+    gap: var(--stratum-space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .stratum-hmap-legend__entry {
+    display: flex;
+    align-items: center;
+    gap: var(--stratum-space-4);
+  }
+  .stratum-hmap-legend__symbol {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 28px;
+    flex-shrink: 0;
+  }
+  .stratum-hmap-swatch {
+    overflow: visible;
+  }
+  .stratum-hmap-swatch__x {
+    fill: none;
+    stroke: var(--stratum-mesh-hop-broken);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+  }
+  .stratum-hmap-swatch .stratum-hmap__route-halo {
+    display: none;
+  }
+
+  /* -- Forced colours -------------------------------------------------------- */
+  @media (forced-colors: active) {
+    .stratum-hmap__viewport {
+      background: Canvas;
+      border-color: CanvasText;
+    }
+    .stratum-hmap__group,
+    .stratum-hmap__placeholder {
+      background: Canvas;
+      border-color: CanvasText;
+      box-shadow: none;
+    }
+    .stratum-hmap__header {
+      background: Canvas;
+      color: CanvasText;
+      border-block-end-color: CanvasText;
+    }
+    .stratum-hmap__group[data-emphasis] > .stratum-hmap__header::before {
+      background: Highlight;
+    }
+    .stratum-hmap__item {
+      background: Canvas;
+      color: CanvasText;
+      border-color: ButtonText;
+      box-shadow: none;
+    }
+    .stratum-hmap__item[data-selected] {
+      outline: calc(3px * var(--hm-k)) solid Highlight;
+      outline-offset: calc(1px * var(--hm-k));
+      box-shadow: none;
+    }
+    .stratum-hmap__route-line,
+    .stratum-hmap__route-end {
+      stroke: CanvasText;
+    }
+    .stratum-hmap__route-label,
+    .stratum-hmap__cut-label,
+    .stratum-hmap__stem,
+    .stratum-hmap__handoff-mark {
+      color: CanvasText;
+      background: Canvas;
+      border-color: CanvasText;
+    }
+    .stratum-hmap__route-flow {
+      display: none;
+    }
+  }
+}

@@ -98,6 +98,15 @@
     --stratum-mesh-hop-broken:  #d61d1d;
     --stratum-mesh-hop-unknown: #6f737c;
     --stratum-mesh-hop-sep:     #9fa3ab;
+
+    /* -- Hierarchy map ------------------------------------------------------
+     * `tree` is the parent-to-child connector: structure, so graphics-grade,
+     * measured 3.16:1 on the hierarchy canvas. The canvas sits one step below
+     * the group frames so the frames read as raised without heavy shadows.
+     */
+    --stratum-mesh-hier-canvas: #f2f3f7;
+    --stratum-mesh-hier-dot:    #d9dce2;
+    --stratum-mesh-tree:        #858991;
   }
 
   [data-theme="dark"] {
@@ -131,6 +140,12 @@
     --stratum-mesh-hop-broken:  #ff7266;
     --stratum-mesh-hop-unknown: #9fa3ab;
     --stratum-mesh-hop-sep:     #61656d;
+
+    /* Tree connector measured 3.3:1 on the dark hierarchy canvas. The canvas
+     * sits below the frames (surface) so they lift without shadows. */
+    --stratum-mesh-hier-canvas: #040506;
+    --stratum-mesh-hier-dot:    #191b20;
+    --stratum-mesh-tree:        #5d6169;
   }
 
   /* Under forced-colors the OS owns every colour. Keeping the graph on system
@@ -164,6 +179,9 @@
       --stratum-mesh-hop-broken:     CanvasText;
       --stratum-mesh-hop-unknown:    GrayText;
       --stratum-mesh-hop-sep:        GrayText;
+      --stratum-mesh-hier-canvas:    Canvas;
+      --stratum-mesh-hier-dot:       Canvas;
+      --stratum-mesh-tree:           CanvasText;
     }
   }
 }
