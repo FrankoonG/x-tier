@@ -30,6 +30,10 @@ type globals struct {
 	ownershipKey string
 	stateStore   *statestore.Store
 	ctx          context.Context
+	// target names another node for remote full control (14 WP2.10);
+	// targetSet is true whenever --target was given, even empty.
+	target    string
+	targetSet bool
 }
 
 type ExecutionResult struct {
@@ -131,6 +135,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, daemon bo
 	g.ownershipKey = ownershipKey
 	g.stateStore = store
 	g.ctx = WithScopedCommand(ctx, rest)
+	if g.targetSet {
+		// Nothing runs here for a command meant for another node.
+		return ExecutionResult{ExitCode: runTargetCommand(g, daemon, rest, os.Stdin, stdout, stderr)}
+	}
 	if len(rest) > 0 && rest[0] == "remote" {
 		if daemon {
 			return ExecutionResult{ExitCode: writeCommandError(g, stdout, stderr, commandError{"remote.local_process_required", errors.New("SSH execution requires the local CLI process")})}
@@ -314,9 +322,11 @@ func parseGlobals(args []string) (globals, []string, error) {
 	fs.BoolVar(&g.json, "json", false, "JSON output")
 	fs.BoolVar(&g.dryRun, "dry-run", false, "do not write changes")
 	fs.Int64Var(&g.revision, "revision", -1, "expected config revision")
+	fs.StringVar(&g.target, "target", "", "run the command on this node ID through remote full control")
 	if err := fs.Parse(args); err != nil {
 		return globals{}, nil, err
 	}
+	fs.Visit(func(f *flag.Flag) { g.targetSet = g.targetSet || f.Name == "target" })
 	return g, fs.Args(), nil
 }
 
