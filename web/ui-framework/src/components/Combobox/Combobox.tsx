@@ -49,13 +49,26 @@ const VIEWPORT_PADDING = 8;
 
 export type ComboboxOption = SelectOption;
 export type ComboboxSize = SelectSize;
+export type ComboboxTone = 'neutral' | 'accent' | 'danger';
 
 export interface ComboboxProps
   extends Omit<
     InputHTMLAttributes<HTMLInputElement>,
-    'value' | 'defaultValue' | 'onChange' | 'size' | 'type' | 'list'
+    'value' | 'defaultValue' | 'onChange' | 'size' | 'type' | 'list' | 'prefix'
   > {
   options: readonly ComboboxOption[];
+  /**
+   * Leading content inside the field, before the text: a short word that
+   * says what the value is ("Managing"). Left in the accessibility tree.
+   */
+  prefix?: ReactNode;
+  /**
+   * `accent` tints the field when its value changes what everything around
+   * it acts on (a scope switch away from its default); `danger` when that
+   * value is in trouble. Pair it with `prefix` text so the state does not
+   * rest on colour. Default `neutral`.
+   */
+  tone?: ComboboxTone;
   /** Committed value. `null` when nothing is chosen. */
   value?: string | null;
   defaultValue?: string | null;
@@ -213,6 +226,8 @@ export const Combobox = forwardRef<HTMLInputElement, ComboboxProps>(function Com
     name,
     className,
     inputClassName,
+    prefix,
+    tone = 'neutral',
     disabled = false,
     onKeyDown,
     onBlur,
@@ -441,8 +456,10 @@ export const Combobox = forwardRef<HTMLInputElement, ComboboxProps>(function Com
       data-disabled={disabled || undefined}
       data-invalid={invalid || undefined}
       data-full-width={fullWidth || undefined}
+      data-tone={tone === 'neutral' ? undefined : tone}
       className={clsx('stratum-combobox', className)}
     >
+      {prefix != null && prefix !== false && <span className="stratum-combobox__prefix">{prefix}</span>}
       {/* `rest` goes THROUGH the getter, not alongside it: `useClick` and
           `useListNavigation` return onClick/onKeyDown/onKeyUp/onFocus/
           onPointerDown/onMouseDown, so a sibling `{...rest}` spread is

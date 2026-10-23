@@ -49,6 +49,34 @@
     --_border: var(--stratum-danger);
   }
 
+  /* A toned field keeps its tint while open or focused: the tone says what
+   * the value is, and that does not change because the list is showing. */
+  .stratum-combobox[data-tone='accent'],
+  .stratum-combobox[data-tone='accent'][data-open],
+  .stratum-combobox[data-tone='accent']:focus-within {
+    --_bg: var(--stratum-accent-subtle);
+    --_border: var(--stratum-accent-border);
+  }
+  .stratum-combobox[data-tone='accent']:hover:not([data-disabled]) {
+    --_bg: var(--stratum-accent-subtle-hover);
+  }
+  .stratum-combobox[data-tone='danger'],
+  .stratum-combobox[data-tone='danger'][data-open],
+  .stratum-combobox[data-tone='danger']:focus-within {
+    --_bg: var(--stratum-danger-subtle);
+    --_border: var(--stratum-danger-border);
+  }
+
+  .stratum-combobox__prefix {
+    flex: 0 0 auto;
+    font-size: var(--_fs);
+    font-weight: var(--stratum-weight-semibold, 600);
+    color: var(--stratum-text-secondary);
+    white-space: nowrap;
+  }
+  .stratum-combobox[data-tone='accent'] .stratum-combobox__prefix { color: var(--stratum-accent-fg); }
+  .stratum-combobox[data-tone='danger'] .stratum-combobox__prefix { color: var(--stratum-danger-fg); }
+
   .stratum-combobox[data-disabled] {
     --_bg: var(--stratum-surface-disabled);
     cursor: not-allowed;
@@ -275,6 +303,15 @@
       border-color: GrayText;
     }
     .stratum-combobox__input {
+      color: FieldText;
+    }
+    /* Tints vanish here; a heavier frame keeps a toned field apart, and the
+     * prefix text carries what the tone meant. */
+    .stratum-combobox[data-tone] {
+      border-width: 2px;
+      border-color: Highlight;
+    }
+    .stratum-combobox__prefix {
       color: FieldText;
     }
     .stratum-combobox__popup {

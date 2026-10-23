@@ -73,7 +73,7 @@ export type { CheckboxProps, CheckboxSize } from './components/Checkbox/Checkbox
 export { Code } from './components/Code/Code';
 export type { CodeProps, CodeVariant } from './components/Code/Code';
 export { Combobox, highlightMatch } from './components/Combobox/Combobox';
-export type { ComboboxOption, ComboboxProps, ComboboxSize } from './components/Combobox/Combobox';
+export type { ComboboxOption, ComboboxProps, ComboboxSize, ComboboxTone } from './components/Combobox/Combobox';
 export { ContextMenu } from './components/ContextMenu/ContextMenu';
 export type { ContextMenuProps } from './components/ContextMenu/ContextMenu';
 export { CopyButton, copyTextToClipboard } from './components/CopyButton/CopyButton';
