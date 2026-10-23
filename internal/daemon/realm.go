@@ -220,6 +220,7 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 			return service.ServeConn(ctx, conn)
 		})
 	}
+	d.installTransitTargets(runtime)
 }
 
 // stopRealmRuntime removes the handler and closes the realm service.
@@ -234,6 +235,7 @@ func (d *Daemon) stopRealmRuntime() error {
 	if plane, ok := d.plane.(realmChannelPlane); ok {
 		plane.SetRealmHandler(nil)
 	}
+	d.removeTransitTargets()
 	return runtime.close()
 }
 
