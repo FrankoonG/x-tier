@@ -1,6 +1,17 @@
 /* Pure helpers for the realm pages: grouping realms into trees, which banner
  * a realm shows, and what an event says. No React, unit-tested. */
 import type { MessageKey } from '../../i18n/en.ts';
+
+const COUNTED: Record<'realms' | 'nodes' | 'trees', readonly [MessageKey, MessageKey]> = {
+  realms: ['map.words.realms.one', 'map.words.realms.other'],
+  nodes: ['map.words.nodes.one', 'map.words.nodes.other'],
+  trees: ['realm.words.trees.one', 'realm.words.trees.other'],
+};
+
+/** "1 realm", "3 realms": a count with its noun in the right number. */
+export function counted(t: (key: MessageKey, vars?: Record<string, string | number>) => string, noun: keyof typeof COUNTED, count: number): string {
+  return t(COUNTED[noun][count === 1 ? 0 : 1], { count });
+}
 import type { RealmEvent, RealmSummary, TreeList } from '../../api/realms.ts';
 
 /** `realm-` and the first 8 characters after it (16 §3.1, 11 §3.2). */

@@ -21,7 +21,7 @@ import { Absent } from '../components/Absent';
 import { TierBadge } from '../components/TierBadge';
 import { useNavigate } from '../shell/view';
 import { useT } from '../i18n';
-import { epochState, eventKindKey, realmTrees, shortRealmId, type RealmTreeRow } from './realms/realmView';
+import { counted, epochState, eventKindKey, realmTrees, shortRealmId, type RealmTreeRow } from './realms/realmView';
 import { CreateRealmDialog } from './realms/CreateRealmDialog';
 import { ImportTokenDialog } from './realms/ImportTokenDialog';
 
@@ -110,7 +110,7 @@ export function Realms() {
   return (
     <Screen header={<PageHeader title={t('nav.realms')} description={t('realm.overview.description')}
       meta={realms
-        ? <Badge size="sm">{t('realm.overview.count', { realms: count, trees })}</Badge>
+        ? <Badge size="sm">{t('realm.overview.count', { realms: counted(t, 'realms', count), trees: counted(t, 'trees', trees) })}</Badge>
         : <Badge size="sm" variant="unknown">{t('realm.notRead')}</Badge>}
       actions={<>
         <Button size="sm" disabled={!realms} onClick={() => setImporting(true)}>{t('realm.import')}</Button>

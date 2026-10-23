@@ -8,7 +8,7 @@ import { useT } from '../i18n';
 import { RealmMap } from './RealmMap';
 import { TierBadge } from './TierBadge';
 import { topRealm, treeCounts } from './realmMapView';
-import { eventKindKey, shortRealmId } from '../screens/realms/realmView';
+import { counted, eventKindKey, shortRealmId } from '../screens/realms/realmView';
 
 export function RealmTreeTile({ view, mapHeight = 168 }: { view: TreeView; mapHeight?: number }) {
   const { t } = useT();
@@ -28,7 +28,7 @@ export function RealmTreeTile({ view, mapHeight = 168 }: { view: TreeView; mapHe
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
           {self?.tier && <TierBadge fields={self} compact size="xs" />}
         </Row>}
-        description={t('realm.tile.counts', { realms: counts.realms, nodes: counts.nodes })} />
+        description={t('realm.tile.counts', { realms: counted(t, 'realms', counts.realms), nodes: counted(t, 'nodes', counts.nodes) })} />
       <div style={{ blockSize: mapHeight, paddingInline: 'var(--stratum-space-6)' }}>
         <RealmMap view={view} interactive={false} label={t('map.label', { name })} />
       </div>

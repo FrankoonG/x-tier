@@ -27,6 +27,7 @@ import { Word } from '../components/Word';
 import { getRealmTrees, type TreeList } from '../api/realms';
 import { RealmMap } from '../components/RealmMap';
 import { topRealm } from '../components/realmMapView';
+import { counted } from './realms/realmView';
 import { useTarget } from '../state/target';
 
 function identityStatus(state: IdentityState | undefined) {
@@ -204,7 +205,7 @@ export function Overview() {
       {realms?.available && (
         <Card variant="outlined" padding="sm" href="#/realms">
           <CardHeader headingLevel={2} divider={false} title={t('overview.realms')}
-            description={realms.realms === 0 ? t('overview.realmsNone') : t('overview.realmsSummary', { trees: realms.trees, realms: realms.realms,
+            description={realms.realms === 0 ? t('overview.realmsNone') : t('overview.realmsSummary', { trees: counted(t, 'trees', realms.trees), realms: counted(t, 'realms', realms.realms),
               state: realms.members_behind > 0 ? t('realm.epoch.behind', { count: realms.members_behind }) : t('realm.tile.consistent') })} />
           {(trees.data?.trees.length ?? 0) > 0 && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 18rem), 26rem))', gap: 'var(--stratum-space-6)',

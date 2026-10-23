@@ -31,7 +31,7 @@ import {
 } from '../components/realmMapView';
 import { replaceScreenQuery, useNavigate, useScreenQuery } from '../shell/view';
 import { useT } from '../i18n';
-import { shortNodeId, shortRealmId } from './realms/realmView';
+import { counted, shortNodeId, shortRealmId } from './realms/realmView';
 
 /** Below this frame width the drawer covers the map instead of docking beside it. */
 const DOCK_MIN = 960;
@@ -151,7 +151,7 @@ export function RealmMapScreen() {
   return (
     <Screen fill header={<PageHeader title={top ? t('map.title', { name: top.name || shortRealmId(top.realm_id) }) : t('map.titlePlain')}
       meta={counts
-        ? <Badge size="sm">{t('map.counts', counts)}</Badge>
+        ? <Badge size="sm">{t('map.counts', { realms: counted(t, 'realms', counts.realms), nodes: counted(t, 'nodes', counts.nodes), online: counts.online })}</Badge>
         : <Badge size="sm" variant="unknown">{t('realm.notRead')}</Badge>} />}>
       {read.failure && <FailureNotice failure={read.failure} actions={<Button size="sm" variant="default" onClick={() => void read.reload()}>{t('realm.tryAgain')}</Button>} />}
       <div ref={frame.ref} style={{ flex: 1, minBlockSize: 420, display: 'flex', gap: 'var(--stratum-space-6)', minInlineSize: 0 }}>
