@@ -64,6 +64,8 @@ test('the line to a node follows the daemon\'s link and never invents one', () =
   assert.equal(linkOverlay(view, 'p2'), null, 'an offline node gets no line');
   assert.equal(linkOverlay(view, 'd1'), null, 'this node gets no line');
   assert.deepEqual(linkOverlay(view, 's1')!.segments, [{ status: 'unknown', kind: 'none' }], 'no link is unknown, not idle');
+  const fresh = { ...view, nodes: [...view.nodes, node('s2', id('s'), { display_name: 'fresh', link: { shape: 'unobserved' } })] };
+  assert.equal(linkOverlay(fresh, 's2'), null, 'a link nobody has measured gets no line');
 });
 
 test('relays, search, counts and the top realm', () => {

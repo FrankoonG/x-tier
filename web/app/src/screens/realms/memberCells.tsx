@@ -45,6 +45,7 @@ const LINK: Record<string, { key: MessageKey; variant: BadgeVariant }> = {
 export function LinkCell({ link, self, viaName }: { link: LinkView; self?: boolean; viaName?: string }) {
   const { t } = useT();
   if (self) return <Absent />;
+  if (link.shape === 'unobserved') return <Absent>{t('realm.notObserved')}</Absent>;
   const known = LINK[link.shape];
   if (!known) return <span style={{ color: 'var(--stratum-text-muted)' }}>{t('realm.link.none')}</span>;
   return (

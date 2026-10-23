@@ -145,7 +145,8 @@ export interface TransitOffer {
   port_mapping: boolean;
 }
 
-export type LinkShape = 'direct' | 'mapped' | 'nested' | 'handoff' | 'none';
+/** `none`: there is no current link. `unobserved`: nobody has measured it yet. */
+export type LinkShape = 'direct' | 'mapped' | 'nested' | 'handoff' | 'none' | 'unobserved';
 
 export interface LinkView {
   shape: LinkShape | string;
@@ -291,7 +292,7 @@ function summary(value: unknown): RealmSummary {
 
 function link(value: unknown): LinkView {
   const item = (value ?? {}) as Partial<LinkView>;
-  return { ...item, shape: typeof item.shape === 'string' && item.shape ? item.shape : 'none' };
+  return { ...item, shape: typeof item.shape === 'string' && item.shape ? item.shape : 'unobserved' };
 }
 
 /* -- reads -------------------------------------------------------------- */

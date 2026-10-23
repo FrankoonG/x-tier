@@ -122,7 +122,8 @@ function linkStatus(link: LinkView): OverlayStatus {
  * The line from this node to `target` (16 §4.5), from the daemon's current
  * link to it. Offline targets and this node get none. A node with no current
  * link gets a line marked unknown and "not connected": the absence is a
- * fact, but it is not drawn as idle or as broken.
+ * fact, but it is not drawn as idle or as broken. A link nobody has measured
+ * yet gets no line: there is no path to draw (16 §4.4).
  */
 export function linkOverlay(view: TreeView, target: string): OverlaySpec | null {
   const nodes = nodeIndex(view);
@@ -153,6 +154,8 @@ export function linkOverlay(view: TreeView, target: string): OverlaySpec | null 
       }
       return null;
     }
+    case 'unobserved':
+      return null;
     default:
       return { id: 'link', through: [self.node_id, node.node_id], segments: [{ status: 'unknown', kind: 'none' }] };
   }

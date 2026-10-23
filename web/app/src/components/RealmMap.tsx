@@ -8,8 +8,9 @@
  * lines of a member card, and the line from this node to a chosen node.
  *
  * Every tier and every link is the daemon's (16 §1.4). Unobserved is never
- * drawn as idle: a node with no current link says "Not connected", and an
- * offline node's card is faded but still readable.
+ * drawn as idle: a node with no current link says "Not connected", one whose
+ * link nobody has measured yet says "Not observed", and an offline node's
+ * card is faded but still readable.
  *
  * `interactive={false}` gives the static miniature for the realm overview
  * and the overview page: the same tree, no controls, no tab stops.
@@ -113,6 +114,7 @@ export function RealmMap(props: RealmMapProps) {
         case 'direct': return node.link.latency_ms !== undefined ? t('map.direct', { ms: formatMs(node.link.latency_ms) }) : t('realm.link.direct');
         case 'mapped': return t('realm.link.mapped', { via });
         case 'nested': return t('realm.link.nested', { via });
+        case 'unobserved': return t('realm.notObserved');
         case 'handoff': return t('map.handoffAt', { realm: realmName.get(view.realms.find((realm) => realm.realm_id === node.realm_id)?.first_hop_realm ?? '') ?? via });
         default: return t('realm.link.none');
       }
