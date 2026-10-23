@@ -299,6 +299,28 @@ func TestServeControlRefusesEveryOtherPrincipal(t *testing.T) {
 	}
 }
 
+func TestServeControlRefusesTheRealmATargetIsLeaving(t *testing.T) {
+	_, id, _, b, _ := threeMembers(t)
+	info := b.info(t, id)
+	member := realm.Principal{Class: realm.ClassRealm, Tree: realm.TreeOf(id), Realm: id, Epoch: info.Epoch, Tier: realm.TierFullControl}
+	handler := &recordingHandler{}
+	if status := serveRaw(t, b, func() (realm.Principal, bool) { return member, true }, handler.serve).send(t, http.MethodGet, "/v1/domain/local", nil); status != http.StatusAccepted {
+		t.Fatalf("before leaving: %d", status)
+	}
+	// The leave is sent but no member has rotated yet: the realm's account
+	// still authenticates, and the leaving node no longer obeys it.
+	result, err := b.store.Leave(id, false)
+	if err != nil || result.Request == nil || !b.info(t, id).Leaving {
+		t.Fatalf("leave: %+v %v", result, err)
+	}
+	if status := serveRaw(t, b, func() (realm.Principal, bool) { return member, true }, handler.serve).send(t, http.MethodGet, "/v1/domain/local", nil); status != http.StatusForbidden {
+		t.Fatalf("while leaving: %d", status)
+	}
+	if len(handler.recorded()) != 1 {
+		t.Fatalf("handler ran %d times", len(handler.recorded()))
+	}
+}
+
 func TestServeControlBoundsRequests(t *testing.T) {
 	_, id, _, b, _ := threeMembers(t)
 	current := realm.Principal{Class: realm.ClassRealm, Tree: realm.TreeOf(id), Realm: id, Epoch: realm.FirstEpoch, Tier: realm.TierFullControl}

@@ -114,13 +114,15 @@ type ControlResponse struct {
 // epoch this node holds now, while this node is a current member. The data
 // plane demotes a replaced epoch only when it applies the next generation,
 // and a node that is itself behind cannot tell a kicked caller from a
-// member, so both states refuse.
+// member, so both states refuse. A node leaving the realm no longer takes
+// orders from it: its operator has withdrawn the trust, and the realm keeps
+// its accounts only until a member rotates.
 func (s *Service) controlAllowed(p realm.Principal) bool {
 	if p.Class != realm.ClassRealm || p.Tier != realm.TierFullControl || p.Validate() != nil {
 		return false
 	}
 	info, ok := s.store.Realm(p.Realm)
-	if !ok || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusCurrent || info.Epoch != p.Epoch {
+	if !ok || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusCurrent || info.Leaving || info.Epoch != p.Epoch {
 		return false
 	}
 	dir, held := s.directory(p.Tree)
