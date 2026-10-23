@@ -24,7 +24,15 @@ func nftMatch(left any, op string, right any) any {
 func nftSet(key, value any) any     { return nftObject{"mangle": nftObject{"key": key, "value": value}} }
 func nftVerdict(verdict string) any { return nftObject{verdict: nil} }
 
-func buildNFTInstall(k KernelLease) ([]byte, error) {
+// buildNFTInstall is the whole install as one JSON batch, table included,
+// as Check validates it.
+func buildNFTInstall(k KernelLease) ([]byte, error) { return buildNFTRules(k, true) }
+
+// buildNFTBody is the install without creating the table, which Install
+// creates first in the text syntax (it keeps the comment).
+func buildNFTBody(k KernelLease) ([]byte, error) { return buildNFTRules(k, false) }
+
+func buildNFTRules(k KernelLease, withTable bool) ([]byte, error) {
 	if err := validateKernelLease(k); err != nil {
 		return nil, err
 	}
@@ -41,7 +49,9 @@ func buildNFTInstall(k KernelLease) ([]byte, error) {
 		properties["family"], properties["table"] = k.Family, k.Table
 		commands = append(commands, nftObject{"add": nftObject{kind: properties}})
 	}
-	commands = append(commands, nftObject{"create": nftObject{"table": nftObject{"family": k.Family, "name": k.Table, "comment": k.Ownership}}})
+	if withTable {
+		commands = append(commands, nftObject{"create": nftObject{"table": nftObject{"family": k.Family, "name": k.Table, "comment": k.Ownership}}})
+	}
 	for _, chain := range []struct {
 		name, kind, hook string
 		priority         int

@@ -182,3 +182,101 @@ func TestNFTLegacyRemovalFlushesDeletesConntrackAndVerifies(t *testing.T) {
 		}
 	}
 }
+
+// nftables before 1.0.6 (Ubuntu 22.04 ships 1.0.2) leaves table comments
+// out of its JSON. The owner is then read from the table's own comment line
+// in the text listing; a rule's trailing comment never stands in for it.
+func TestNFTOwnershipFallsBackToTheTextListing(t *testing.T) {
+	table := "xtier_fwd_" + strings.Repeat("3c", 16)
+	ownership := "xtier-forward-" + strings.Repeat("3c", 16)
+	for name, test := range map[string]struct {
+		text string
+		ok   bool
+	}{
+		"table comment":      {"table ip " + table + " {\n\tcomment \"" + ownership + "\"\n\tset active {\n\t}\n}\n", true},
+		"crlf":               {"table ip " + table + " {\r\n\tcomment \"" + ownership + "\"\r\n}\r\n", true},
+		"rule comment only":  {"table ip " + table + " {\n\tchain raw {\n\t\tip daddr 1.2.3.4 jump ingress comment \"" + ownership + "\"\n\t}\n}\n", false},
+		"other owner":        {"table ip " + table + " {\n\tcomment \"someone\"\n}\n", false},
+		"another table text": {"table ip other {\n\tcomment \"" + ownership + "\"\n}\n", false},
+	} {
+		d := &nftDriver{nft: "nft", conntrack: "conntrack"}
+		d.run = func(_ context.Context, _ string, args []string, _ []byte) commandResult {
+			if args[0] == "--json" {
+				return commandResult{output: []byte(`{"nftables":[{"metainfo":{"version":"1.0.2"}},{"table":{"family":"ip","name":"` + table + `","handle":12}}]}`)}
+			}
+			return commandResult{output: []byte(test.text)}
+		}
+		_, exists, err := d.inspect(context.Background(), KernelLease{Family: "ip", Table: table, Ownership: ownership})
+		if !exists || (err == nil) != test.ok || !test.ok && !errors.Is(err, ErrOwnership) {
+			t.Errorf("%s: exists %v, err %v", name, exists, err)
+		}
+	}
+}
+
+// Install creates the table in the text syntax, which keeps its owner
+// comment on every nftables version, and fills it with a JSON batch that
+// does not create it again.
+func TestNFTInstallCreatesTheOwnedTableInText(t *testing.T) {
+	k := testKernelLease(t)
+	var calls []string
+	created := false
+	d := &nftDriver{nft: "nft", conntrack: "conntrack"}
+	d.run = func(_ context.Context, _ string, args []string, input []byte) commandResult {
+		switch {
+		case len(args) == 2 && args[0] == "--file":
+			calls = append(calls, "text:"+string(input))
+			created = true
+		case args[0] == "--json" && args[1] == "--file":
+			if bytes.Contains(input, []byte(`"create"`)) {
+				t.Fatal("the JSON batch creates the table again")
+			}
+			calls = append(calls, "json")
+		case args[0] == "--json" && args[1] == "list":
+			objects := []any{}
+			if created {
+				objects = append(objects, nftObject{"table": nftObject{"family": k.Family, "name": k.Table, "handle": 4}})
+			}
+			raw, _ := json.Marshal(nftObject{"nftables": objects})
+			return commandResult{output: raw}
+		case args[0] == "list":
+			return commandResult{output: []byte("table " + k.Family + " " + k.Table + " {\n\tcomment \"" + k.Ownership + "\"\n}\n")}
+		}
+		return commandResult{}
+	}
+	if err := d.Install(context.Background(), k); err != nil {
+		t.Fatal(err)
+	}
+	want := "text:create table " + k.Family + " " + k.Table + " { comment \"" + k.Ownership + "\"; }\n"
+	if len(calls) != 2 || calls[0] != want || calls[1] != "json" {
+		t.Fatalf("install calls = %q", calls)
+	}
+}
+
+// A version 1 table without any comment (nftables before 1.0.6 dropped
+// it) is removed: its name is the journal's random one. One with another
+// owner's comment is not.
+func TestNFTLegacyRemovalTakesACommentlessTable(t *testing.T) {
+	table := LegacyKernelTable{Family: "ip", Table: "xtier_fwd_" + strings.Repeat("5e", 16), Ownership: "xtier-forward-" + strings.Repeat("5e", 16),
+		Protocol: TCP, ConntrackZone: 9, FlowMark: 9}
+	exists := true
+	d := &nftDriver{nft: "nft", conntrack: "conntrack"}
+	d.run = func(_ context.Context, _ string, args []string, input []byte) commandResult {
+		switch {
+		case args[0] == "--json" && args[1] == "list":
+			objects := []any{}
+			if exists {
+				objects = append(objects, nftObject{"table": nftObject{"family": "ip", "name": table.Table, "handle": 8}})
+			}
+			raw, _ := json.Marshal(nftObject{"nftables": objects})
+			return commandResult{output: raw}
+		case args[0] == "list":
+			return commandResult{output: []byte("table ip " + table.Table + " {\n}\n")}
+		case bytes.Contains(input, []byte(`"delete"`)):
+			exists = false
+		}
+		return commandResult{}
+	}
+	if err := d.RemoveLegacyTable(context.Background(), table); err != nil || exists {
+		t.Fatalf("a commentless legacy table: %v, still there %v", err, exists)
+	}
+}
