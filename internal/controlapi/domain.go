@@ -15,6 +15,9 @@ const (
 	DomainIdentityPath         = "/v1/domain/identity"
 	DomainIdentityInitPath     = "/v1/domain/identity/init"
 	DomainSettingsPath         = "/v1/domain/settings"
+	// DomainStatusPath is the daemon status (GET /v1/status) as a domain
+	// read, so remote full control can read a node's runtime.
+	DomainStatusPath = "/v1/domain/status"
 	DomainInboundsPath         = "/v1/domain/inbounds"
 	DomainInboundStatePath     = "/v1/domain/inbounds/state"
 	DomainInboundProtocolsPath = "/v1/domain/inbound-protocols"
@@ -159,6 +162,7 @@ func init() {
 	// (11 §14.2). Status reads, settings, inbounds and reload are remote.
 	registerDomainRoutes(
 		DomainRoute{Path: DomainLocalPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainStatusPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 		DomainRoute{Path: DomainIdentityPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
 		DomainRoute{Path: DomainIdentityInitPath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
 		DomainRoute{Path: DomainIdentityPath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},

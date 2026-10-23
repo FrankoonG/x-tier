@@ -1612,3 +1612,42 @@ func TestDomainSettingsReadAndReplaceTransit(t *testing.T) {
 		t.Fatalf("a refused patch changed the configuration: %+v %v", again.Transit, err)
 	}
 }
+
+// The daemon status is a domain read, so remote full control reads another
+// node's runtime with it (`xtierctl --target <node> daemon status`, 14
+// §11.3); an invalid or missing status is refused, not passed on.
+func TestDomainStatusReadsTheDaemonStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := configstore.Save(path, configstore.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	server := startTestServer(t, path)
+	server.status = nil
+	if status, body := requestDomain(t, server, http.MethodGet, controlapi.DomainStatusPath, nil); status != http.StatusServiceUnavailable ||
+		!bytes.Contains(body, []byte("control.status_unavailable")) {
+		t.Fatalf("no provider: %d %s", status, body)
+	}
+	daemon := controlapi.DaemonStatus{
+		APIVersion: controlapi.APIVersion, State: controlapi.DaemonStateDegraded, BootID: "0123456789abcdef0123456789abcdef",
+		Idempotency: controlapi.IdempotencyStatus{Scope: controlapi.IdempotencyScopeProcessMemory, Provisional: true},
+		Configuration: controlapi.ConfigurationStatus{SchemaVersion: 3, LastKnownGoodRevision: 2,
+			LastKnownGoodError: controlapi.LastKnownGoodRevisionAheadOfApplied},
+		Rendr: controlapi.RuntimeStatus{State: controlapi.RuntimeStateUnavailable},
+		Xray:  controlapi.XrayStatus{State: controlapi.RuntimeStateUnavailable},
+	}
+	if err := validateStatus(daemon); err != nil {
+		t.Fatal(err)
+	}
+	server.status = fixedStatusProvider{status: daemon}
+	status, body := requestDomain(t, server, http.MethodGet, controlapi.DomainStatusPath, nil)
+	var read struct {
+		Daemon controlapi.DaemonStatus `json:"daemon"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &read) != nil || read.Daemon.BootID != daemon.BootID {
+		t.Fatalf("status read %d %s", status, body)
+	}
+	server.status = fixedStatusProvider{}
+	if status, body := requestDomain(t, server, http.MethodGet, controlapi.DomainStatusPath, nil); status != http.StatusServiceUnavailable {
+		t.Fatalf("invalid status passed on: %d %s", status, body)
+	}
+}

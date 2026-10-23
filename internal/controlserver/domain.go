@@ -197,6 +197,22 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "identity": identityStatus, "node": domainNodeView(cfg.Node)}
 	case controlapi.DomainSettingsPath:
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "settings": cfg.System, "transit": configstore.EffectiveTransit(cfg)}
+	case controlapi.DomainStatusPath:
+		// The daemon status, as `xtierctl daemon status` prints it: what a
+		// full-control caller reads of another node's runtime (11 §14.2).
+		if s.status == nil {
+			writeDomainResult(w, domainErrorResult(domainFailure{code: "control.status_unavailable", err: errors.New("the daemon status is unavailable")}, http.StatusServiceUnavailable))
+			return
+		}
+		status, err := s.status.Status(r.Context())
+		if err == nil {
+			err = validateStatus(status)
+		}
+		if err != nil {
+			writeDomainResult(w, domainErrorResult(domainFailure{code: "control.status_unavailable", err: err}, http.StatusServiceUnavailable))
+			return
+		}
+		payload = map[string]any{"ok": true, "revision": cfg.Revision, "daemon": status}
 	case controlapi.DomainInboundsPath:
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.Inbounds)}
 	case controlapi.DomainInboundProtocolsPath:
