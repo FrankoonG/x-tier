@@ -297,6 +297,13 @@ func (p *Plane) DirectRouteStatus(id string) DirectRouteStatus {
 				result.ActiveSessions += life.count.Load()
 			}
 		}
+		// A route chosen only by users or rules is bound to no inbound; its
+		// compiled binding (state, plan, error) is still what explain shows.
+		if binding, ok := routes.choices[id]; ok && !seen[binding.DescriptorDigest] {
+			binding.Networks = append([]string(nil), binding.Networks...)
+			binding.SecurityDigest = ""
+			result.PublishedBindings = append(result.PublishedBindings, binding)
+		}
 	}
 	sort.Slice(result.PublishedBindings, func(i, j int) bool {
 		return result.PublishedBindings[i].DescriptorDigest < result.PublishedBindings[j].DescriptorDigest

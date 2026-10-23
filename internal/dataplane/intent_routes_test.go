@@ -110,3 +110,34 @@ func TestStoredRouteWaitsForRealmAndNeverExitsLocally(t *testing.T) {
 		t.Fatalf("route status = %+v", status)
 	}
 }
+
+// A route chosen only by a managed user is bound to no inbound; explain
+// still shows its compiled binding, so an operator (and the regress
+// harness) can see why it does not carry.
+func TestRouteChosenByAUserIsExplained(t *testing.T) {
+	plane, _, cfg := managedPlaneFixture(t)
+	cfg = withTestRouteIdentity(t, cfg)
+	terminal := testRouteNode(t, 82)
+	intent := configstore.RouteIntent{ID: "user-route", Name: "User route", Enabled: true, TerminalNodeID: terminal, Networks: []string{"tcp"}, Strategy: route.StrategySelector,
+		Paths: []configstore.RoutePath{{ID: "direct", Hops: []configstore.RouteHop{{NodeID: terminal}}}}}
+	next, err := configstore.PutRouteIntent(cfg, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := next.Users["alice"]
+	alice.RouteIntentID = intent.ID
+	if next, err = configstore.PutUser(next, alice); err != nil {
+		t.Fatal(err)
+	}
+	next.Revision = cfg.Revision + 1
+	if err := plane.Apply(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	status := plane.DirectRouteStatus(intent.ID)
+	if len(status.PublishedBindings) != 1 || status.PublishedBindings[0].State != "waiting_for_realm" || status.PublishedBindings[0].SecurityDigest != "" {
+		t.Fatalf("route status = %+v", status)
+	}
+	if other := plane.DirectRouteStatus("no-such-route"); len(other.PublishedBindings) != 0 {
+		t.Fatalf("an unknown route has bindings: %+v", other)
+	}
+}
