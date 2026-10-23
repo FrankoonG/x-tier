@@ -188,10 +188,13 @@ export function RealmMapScreen() {
               onSelect={(node) => {
                 // Opening the docked drawer narrows the map. Taking the view
                 // over first keeps the zoom the operator was reading at, and
-                // the chosen card is centred again once the map has narrowed.
+                // the chosen card is centred again once the map has narrowed:
+                // with the path to it from this node when both fit.
                 if (node && !selected && docked) {
-                  api.current?.centerOn(node);
-                  window.setTimeout(() => api.current?.centerOn(node), 180);
+                  const path = view ? (linkOverlay(view, node)?.through ?? []).filter((id) => id !== node) : [];
+                  const keep = [...path, node];
+                  api.current?.centerOn(keep);
+                  window.setTimeout(() => api.current?.centerOn(keep), 180);
                 }
                 select(node);
               }}
