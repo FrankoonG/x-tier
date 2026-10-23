@@ -10,6 +10,8 @@ import { useTarget } from '../state/target';
 import { useT } from '../i18n';
 import { TierBadge } from '../components/TierBadge';
 import { treeEntries } from '../screens/realms/realmView';
+import { getRealms, type RealmList } from '../api/realms';
+import { useDomainRead } from '../state/useDomainRead';
 import type { ReactNode } from 'react';
 
 export type EntryTone = 'ok' | 'warning' | 'danger' | 'inactive';
@@ -45,7 +47,7 @@ export interface RailPage {
 
 export function useRailPages(): RailPage[] {
   const { t } = useT();
-  const { local, daemon, daemonError } = useControl();
+  const { local, daemon, daemonError, revision, epoch } = useControl();
   // Identity and certificates stay with this node's panel (16 §2.3).
   const remote = useTarget().target !== null;
   const e = (key: string, label: string, screen: string, icon: ConsoleEntry['icon'], extra?: Partial<ConsoleEntry>): ConsoleEntry =>
@@ -53,7 +55,12 @@ export function useRailPages(): RailPage[] {
   const identityTone = local ? (local.identity.state === 'backed' ? undefined : 'warning') : undefined;
   // One entry per tree this node is in (16 §2.2); a realm opened from the
   // overview highlights the tree it belongs to.
-  const held = local?.realms?.items ?? [];
+  // The realm pages are this node's view whichever node is managed (16 §2.3),
+  // so the trees come from the realm list, which always answers for this
+  // node, not from the status of the node being managed. It also names a
+  // tree after its top realm when that realm is only seen, not held.
+  const realmList = useDomainRead<RealmList>('rail-realms', getRealms, [revision, epoch]);
+  const held = realmList.data?.realms ?? [];
   // A tree's entry opens its map; the map and any realm page of that tree
   // highlight it.
   const trees = treeEntries(held).map((entry): ConsoleEntry => {
