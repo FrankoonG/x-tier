@@ -115,6 +115,7 @@ func BuildInbound(p Profile, options InboundOptions) (result *Inbound, err error
 	if e != nil {
 		return nil, e
 	}
+	carrierQUICIdle(p, stream.Config)
 	if e = serverCertificate(p, &stream, options.Certificates); e != nil {
 		return nil, e
 	}
@@ -171,6 +172,7 @@ func BuildOutbound(p Profile, options OutboundOptions) (result *core.OutboundHan
 	if e != nil {
 		return nil, e
 	}
+	carrierQUICIdle(p, stream.Config)
 	if p.Protocol == "hysteria" {
 		if stream.Config.HysteriaSettings == nil {
 			return nil, ErrProfile
@@ -195,6 +197,22 @@ func BuildOutbound(p Profile, options OutboundOptions) (result *core.OutboundHan
 		return nil, ErrProfile
 	}
 	return result, nil
+}
+
+// QUICIdleTimeoutSeconds is the QUIC idle timeout of a Hysteria 2 inbound
+// or outbound. QUIC uses the smaller of both ends' values, and Xray's own
+// default of 30 s is shorter than rendr keeps a session waiting for a
+// carrier (34 s): a carrier through an outage must outlive that (13 §9.5).
+const QUICIdleTimeoutSeconds = 120
+
+// carrierQUICIdle sets the QUIC idle timeout of a Hysteria 2 stream.
+// Profiles cannot carry their own QUIC parameters (parseStream refuses
+// finalmask), so nothing is overridden.
+func carrierQUICIdle(p Profile, stream *conf.StreamConfig) {
+	if p.Protocol != "hysteria" || stream == nil {
+		return
+	}
+	stream.FinalMask = &conf.FinalMask{QuicParams: &conf.QuicParamsConfig{MaxIdleTimeout: QUICIdleTimeoutSeconds}}
 }
 
 func accountSettings(protocol string, a Account) map[string]any {
