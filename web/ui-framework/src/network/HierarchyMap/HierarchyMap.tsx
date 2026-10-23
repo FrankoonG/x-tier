@@ -114,8 +114,12 @@ export interface HierarchyMapOverlay {
 export interface HierarchyMapApi {
   /** Fits the whole tree in view, never zooming past 100 %. */
   fitToContent: () => void;
-  /** Centres an item, group or placeholder (by group id) without changing zoom. */
-  centerOn: (id: string) => void;
+  /**
+   * Centres an item, group or placeholder (by group id) without changing
+   * zoom. Given several, centres them all together when they fit in view at
+   * this zoom (a card and the path to it), else the last one alone.
+   */
+  centerOn: (id: string | readonly string[]) => void;
   zoomBy: (factor: number) => void;
   zoomTo: (zoom: number) => void;
   getZoom: () => number;
@@ -493,14 +497,23 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   itemsRef.current = itemsByGroup;
 
   const centerOn = useCallback(
-    (id: string) => {
-      const r = rectOfId(id);
+    (id: string | readonly string[]) => {
+      const ids = typeof id === 'string' ? [id] : id;
+      const rects = ids.map(rectOfId).filter((r): r is NonNullable<typeof r> => r !== null);
+      const last = ids.length ? rectOfId(ids[ids.length - 1]!) : null;
       const s = sizeRef.current;
-      if (!r || !s) return;
+      if (!last || !s) return;
+      const x0 = Math.min(...rects.map((r) => r.x));
+      const y0 = Math.min(...rects.map((r) => r.y));
+      const union = { x: x0, y: y0,
+        width: Math.max(...rects.map((r) => r.x + r.width)) - x0,
+        height: Math.max(...rects.map((r) => r.y + r.height)) - y0 };
       animate();
       userMovedRef.current = true;
       setView((prev) => {
         const zoom = prev?.zoom ?? 1;
+        const together = union.width * zoom <= s.width - FIT_MARGIN * 2 && union.height * zoom <= s.height - FIT_MARGIN * 2;
+        const r = together ? union : last;
         return {
           zoom,
           x: Math.round(s.width / 2 - (r.x + r.width / 2) * zoom),
