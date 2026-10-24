@@ -96,6 +96,28 @@ func TestAMarkRightAfterAnAdoptionBelowItConverges(t *testing.T) {
 	}
 	epochAgree(t, x.E, "E", holders...)
 	epochAgree(t, x.D, "D", x.c1, x.c2, x.d1, x.d2)
+	// Past the grace only one holder of each realm below writes a cascade
+	// it was not handed: two members of D rotating E at once forked it
+	// (15 tier/matrix).
+	for _, id := range []realm.RealmID{x.D, x.E} {
+		writers := map[realm.Epoch][]string{}
+		for _, node := range holders {
+			events, err := node.store.Events(id)
+			if err != nil {
+				continue
+			}
+			for _, e := range events {
+				if e.Kind == realmstate.EventRotated && e.Actor == node.id() {
+					writers[e.FromEpoch] = append(writers[e.FromEpoch], node.name)
+				}
+			}
+		}
+		for from, names := range writers {
+			if len(names) > 1 {
+				t.Errorf("%s rotated from epoch %d by %v", id, from, names)
+			}
+		}
+	}
 }
 
 // An ancestor member that missed a descendant's rotation, and cannot reach
