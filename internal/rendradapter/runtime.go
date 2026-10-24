@@ -48,6 +48,14 @@ const (
 	// sessionLinger bounds the background delivery of a gracefully closed
 	// session before Rendr resets it.
 	sessionLinger = 10 * time.Second
+	// sessionNoPathGrace is how long a session waits for a carrier after
+	// its last one died. A carrier dies DeadMax (4 s) into an outage, so
+	// Rendr's 15 s default ends a session 19 s into one; a 30 s outage
+	// must not (13 §9.5, 15 fault/outage-30s), with room for the redial
+	// backoff and handshake after it. The passive side then keeps a
+	// session NoPathGrace + PingIdle + DeadMax + 5 s = 59 s, still under
+	// every tunnel's idle timeout (xrayconfig.MinCarrierIdle, 60 s).
+	sessionNoPathGrace = 40 * time.Second
 
 	// The OPEN metadata names X-Tier's in-band session protocol. It carries
 	// no destination: the business OPEN is written in-band only after Rendr
@@ -104,6 +112,7 @@ func rejectMessage(code uint32) string {
 // plus X-Tier's one-byte frame type.
 func runtimeConfig() rendr.Config {
 	return rendr.Config{
+		NoPathGrace:           sessionNoPathGrace,
 		DialTimeout:           carrierDialTimeout,
 		Linger:                sessionLinger,
 		MaxCarriersPerSession: MaxGroupLeaves,
