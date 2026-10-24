@@ -3560,6 +3560,8 @@ export const en = {
   'realm.event.adopted': 'Adopted a realm',
   'realm.event.adopted_by': 'Adopted by a realm',
   'realm.event.released': 'Released a realm',
+  'realm.event.released_from': 'Released by the parent realm',
+  'realm.event.detached': 'Detached',
   'realm.event.handed_over': 'Key handed over',
   'realm.event.position_changed': 'Position changed',
   'realm.event.under': 'Under {realm}',

@@ -85,7 +85,7 @@ export interface RealmEvent {
   from_epoch?: number;
   to_epoch?: number;
   code?: string;
-  /** The other realm of a tree event (adopted, released, position_changed: the new parent). */
+  /** The other realm of a tree event (adopted, released, released_from and detached: the parent left, position_changed: the new parent). */
   realm?: string;
   /** The mark a position_changed event reports. */
   last_layer?: boolean;

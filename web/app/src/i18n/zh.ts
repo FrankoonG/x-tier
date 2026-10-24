@@ -3560,6 +3560,8 @@ export const zh: Dictionary = {
   'realm.event.adopted': '收养了子域',
   'realm.event.adopted_by': '被收养',
   'realm.event.released': '释放了子域',
+  'realm.event.released_from': '被父域释放',
+  'realm.event.detached': '脱离',
   'realm.event.handed_over': '密钥已交接',
   'realm.event.position_changed': '位置变化',
   'realm.event.under': '父域 {realm}',

@@ -3560,6 +3560,8 @@ export const ko: Dictionary = {
   'realm.event.adopted': '영역 입양',
   'realm.event.adopted_by': '입양됨',
   'realm.event.released': '하위 영역 입양 해제',
+  'realm.event.released_from': '상위 영역이 해제함',
+  'realm.event.detached': '분리됨',
   'realm.event.handed_over': '키 인계됨',
   'realm.event.position_changed': '위치 변경',
   'realm.event.under': '상위 영역 {realm}',

@@ -132,7 +132,7 @@ export function epochState(realm: RealmSummary): { key: MessageKey; vars?: Recor
 const EVENT_KINDS = new Set([
   'created', 'joined', 'member_joined', 'kicked', 'left', 'reset', 'rotated', 'resolved', 'removed_self',
   'restored', 'behind', 'caught_up', 'leave_requested', 'security', 'removal_undone',
-  'split', 'adopted', 'adopted_by', 'released', 'handed_over', 'position_changed',
+  'split', 'adopted', 'adopted_by', 'released', 'released_from', 'detached', 'handed_over', 'position_changed',
 ]);
 
 /** The words for an event kind; an unknown kind keeps its token. */
