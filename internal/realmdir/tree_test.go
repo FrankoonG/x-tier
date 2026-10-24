@@ -398,3 +398,42 @@ func TestDoubleParentAndCycleAreTrimmedTheSameEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// 11 §10.5: when the convergence rule replaces the record a node first took
+// for an epoch, the directory follows that epoch again for the chosen one.
+// The records of the members the first removed are gone by then; what the
+// first rotation carried from them stays.
+func TestFollowingAnEpochAgainKeepsWhatTheFirstCarried(t *testing.T) {
+	x := exampleTree(t)
+	unmark, err := x.p1.dir.Sign(x.p1.env(), x.p1.signer, x.C, ChildLink{ParentRealmID: x.P, ChildRealmID: x.C, ChildDisplayName: "Cut", LastLayer: false, Version: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark, err := x.p2.dir.Sign(x.p2.env(), x.p2.signer, x.C, ChildLink{ParentRealmID: x.P, ChildRealmID: x.C, ChildDisplayName: "Cut", LastLayer: true, Version: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.c1.ingest(t, FromServedPeer(realmPrincipal(x.C)), bundleOf(unmark, mark))
+	follow := func(removed ...identity.NodeID) {
+		next, err := x.c1.dir.ApplyRotations(x.c1.env(), []Rotation{{Realm: x.C, From: 1, To: 2, Removed: removed}}, testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.c1.dir = next
+		x.c1.keys.held[x.C] = 2
+	}
+	follow(x.p2.id)
+	follow(x.p2.id, x.p1.id)
+	cv, _ := x.c1.view(t).Realm(x.C)
+	if !cv.LastLayer || cv.Parent != x.P {
+		t.Fatalf("following the epoch again dropped the carried mark: %+v", cv)
+	}
+	for _, id := range x.c1.dir.Realms() {
+		state, _ := x.c1.dir.State(id)
+		for _, record := range state.Records(testNow) {
+			if record.Header.SignerNodeID == string(x.p1.id) {
+				t.Fatal("the chosen record's removed member kept its records")
+			}
+		}
+	}
+}

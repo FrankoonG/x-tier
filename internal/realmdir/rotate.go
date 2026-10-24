@@ -43,6 +43,10 @@ type Rotation struct {
 //     not deleted: a mark that cut the ancestor but reaches this node after
 //     the rotation is a newer version of it and takes effect.
 //   - Removal and cut events are logged on each rotated realm.
+//
+// The same epoch may be followed twice, when the convergence rule replaces
+// the record first taken with another (11 §10.5): the values first carried
+// are kept where newer than those read now.
 func (d Directory) ApplyRotations(env Env, rotations []Rotation, at time.Time) (Directory, error) {
 	if !d.valid() || !env.valid() || len(rotations) == 0 {
 		return d, ErrInvalid
@@ -96,6 +100,20 @@ func (d Directory) ApplyRotations(env Env, rotations []Rotation, at time.Time) (
 		if link := ended.link[r.Realm]; link != nil && !cut[link.ParentRealmID] {
 			copy := *link
 			value.Link = &copy
+		}
+		if prior, ok := d.carry[r.Realm]; ok && prior.Epoch == r.To {
+			// The same epoch followed again, now for the record the
+			// convergence rule chose over the one first taken (11 §10.5):
+			// what the first carried stays where it is newer, as the
+			// records of the members it removed are gone by now.
+			if prior.Info != nil && (value.Info == nil || prior.Info.Version > value.Info.Version) {
+				copy := *prior.Info
+				value.Info = &copy
+			}
+			if prior.Link != nil && !cut[prior.Link.ParentRealmID] && (value.Link == nil || prior.Link.Version > value.Link.Version) {
+				copy := *prior.Link
+				value.Link = &copy
+			}
 		}
 		next.carry[r.Realm] = value
 	}
