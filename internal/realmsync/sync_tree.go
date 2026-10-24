@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
@@ -129,12 +130,37 @@ func (s *Service) pruneTree(tree realm.TreeID) {
 	s.refreshRoutes()
 }
 
-// linkPeers lists the current members of id with a stream inbound in view,
-// in random order.
+// linkPeers lists the members of id with a stream inbound, in random order,
+// those whose card is at the realm's epoch first. Members still behind are
+// kept, as in memberPeers, with the inbounds they last published: right
+// after a rotation every member of the realm looks behind until its
+// republished card comes up, and that card comes up only with the grant a
+// push down carries. A grant pushed while their listeners still ran the old
+// epoch was refused; skipping them after that left both directions shut for
+// good (15 last/direct-refused: C never saw D's new cards, nor E below).
 func (s *Service) linkPeers(view realmdir.View, id realm.RealmID) []peer {
-	peers := viewPeers(view, id, s.Self())
-	rand.Shuffle(len(peers), func(i, j int) { peers[i], peers[j] = peers[j], peers[i] })
-	return peers
+	self := s.Self()
+	current := viewPeers(view, id, self)
+	rand.Shuffle(len(current), func(i, j int) { current[i], current[j] = current[j], current[i] })
+	rv, ok := view.Realm(id)
+	dir, held := s.directory(realm.TreeOf(view.Self))
+	if !ok || !held {
+		return current
+	}
+	behind := map[identity.NodeID]bool{}
+	for _, m := range rv.Members {
+		if m.Behind {
+			behind[m.Node] = true
+		}
+	}
+	var late []peer
+	for _, p := range rawPeers(dir, s.now(), id, self) {
+		if behind[p.node] {
+			late = append(late, p)
+		}
+	}
+	rand.Shuffle(len(late), func(i, j int) { late[i], late[j] = late[j], late[i] })
+	return append(current, late...)
 }
 
 // parentGrant returns the parent of this node's realm in view and the
