@@ -52,6 +52,10 @@ type network struct {
 	nodes   map[string]*testNode
 	next    int
 	keyHits int
+	// serving counts the ServeConn goroutines DialService runs: a node's
+	// state closes only after the requests in flight ended (or a bound
+	// passed), as a daemon stops its listeners before its store.
+	serving atomic.Int64
 }
 
 type testNode struct {
@@ -92,7 +96,18 @@ func (n *network) node(name string) *testNode {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	n.t.Cleanup(func() { _ = state.Close() })
+	var node *testNode
+	n.t.Cleanup(func() {
+		// Take no new connections, then let those in flight end: another
+		// node's background work may still be dialling this one.
+		if node != nil {
+			node.offline.Store(true)
+		}
+		for deadline := time.Now().Add(5 * time.Second); n.serving.Load() > 0 && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = state.Close()
+	})
 	seed, err := identity.CreateStoreSeed(state)
 	if err != nil {
 		n.t.Fatal(err)
@@ -109,7 +124,7 @@ func (n *network) node(name string) *testNode {
 	n.next++
 	address := "10.0.0." + strconv.Itoa(n.next) + ":443"
 	n.mu.Unlock()
-	node := &testNode{name: name, net: n, address: address, state: state, ident: ident, recv: recv}
+	node = &testNode{name: name, net: n, address: address, state: state, ident: ident, recv: recv}
 	node.open()
 	n.mu.Lock()
 	n.nodes[address] = node
@@ -363,7 +378,11 @@ func (n *network) DialService(ctx context.Context, target Target, service string
 	// harness connection shares one source, so the handle is the account's.
 	handle, _ := principal.Handle()
 	conn := &fakeConn{Conn: peer, service: service, server: server, credential: target.Credential, handle: handle}
-	go func() { _ = server.svc.ServeConn(context.Background(), conn) }()
+	n.serving.Add(1)
+	go func() {
+		defer n.serving.Add(-1)
+		_ = server.svc.ServeConn(context.Background(), conn)
+	}()
 	return client, nil
 }
 
