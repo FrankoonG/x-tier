@@ -411,10 +411,23 @@ func (s *Service) NodeRealms() *xrayconfig.NodeRealms {
 	return &xrayconfig.NodeRealms{Node: s.Self(), Keys: s.store.KeyRing(), Realms: s.currentRealms()}
 }
 
-// RouteRealms is the realm input of a route compile (13 §3).
+// RouteRealms is the realm input of a route compile (13 §3): the trees in
+// which this node is still a member of its realm. A node kicked from its
+// realm keeps the directory to show it, but routes through that tree stop
+// at once: their sessions end with the kick on this side too (11 §10.7, 15
+// fault/kick-mid-session), not only when the other side's refusals run out
+// Rendr's NoPathGrace.
 func (s *Service) RouteRealms() *xrayconfig.RouteRealms {
 	routes := &xrayconfig.RouteRealms{Self: s.Self(), Keys: s.store.KeyRing()}
 	for _, tree := range s.Trees() {
+		dir, ok := s.directory(tree)
+		if !ok {
+			continue
+		}
+		info, ok := s.store.Realm(dir.Self())
+		if !ok || info.Role != realmstate.RoleMember || (info.Status != realmstate.StatusCurrent && info.Status != realmstate.StatusBehind) {
+			continue
+		}
 		if view, err := s.View(tree); err == nil {
 			routes.Trees = append(routes.Trees, view)
 		}
