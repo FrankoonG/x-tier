@@ -239,7 +239,12 @@ func (node *treeNode) quiet() {
 	}
 	s.pushPending = map[realm.TreeID]bool{}
 	s.pushMu.Unlock()
-	s.workers.Wait()
+	// Not workers.Wait: another node's request may start work here while
+	// the count is zero, which a WaitGroup forbids during a Wait (the race
+	// detector reports it).
+	for s.active.Load() > 0 {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (n *treeNet) node(name string) *treeNode { return n.byName[name] }
