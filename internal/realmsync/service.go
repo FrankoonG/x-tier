@@ -417,6 +417,9 @@ func (s *Service) RouteRealms() *xrayconfig.RouteRealms {
 	for _, tree := range s.Trees() {
 		if view, err := s.View(tree); err == nil {
 			routes.Trees = append(routes.Trees, view)
+			if info, ok := s.store.Realm(view.Self); ok && info.Role == realmstate.RoleMember && info.Status == realmstate.StatusKicked {
+				routes.Removed = append(routes.Removed, tree)
+			}
 		}
 	}
 	return routes

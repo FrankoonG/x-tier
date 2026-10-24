@@ -43,7 +43,13 @@ import (
 type RouteRealms struct {
 	Self  identity.NodeID
 	Trees []realmdir.View
-	Keys  *realmkey.KeyRing
+	// Removed lists the trees in which this node was removed from its
+	// realm (kicked). Their routes still compile with what it holds, so a
+	// new connection reaches the exit and is refused there, but a route
+	// through one of them is a new authority: the sessions it carried end
+	// with the removal (11 §10.7, 15 fault/kick-mid-session).
+	Removed []realm.TreeID
+	Keys    *realmkey.KeyRing
 	// Transit is the transit planner (13 §4): how automatic paths reach
 	// their terminal and whether a hand-written path's first relay maps a
 	// port. Nil compiles every automatic path direct and every later hop of

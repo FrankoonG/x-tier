@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
 	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/settings"
@@ -166,7 +167,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 	refuse := func(state string, failure *RouteError, plan *route.Plan) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
 		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, explained(plan, realms, failure), nil
 		outbound := &core.OutboundHandlerConfig{Tag: binding.OutboundTag, ProxySettings: serial.ToTypedMessage(&blackhole.Config{})}
-		if err := sealRouteBinding(&binding, intent, plan, nil, nil); err != nil {
+		if err := sealRouteBinding(&binding, intent, plan, nil, nil, nil); err != nil {
 			return nil, DirectRouteBinding{}, err
 		}
 		return []*core.OutboundHandlerConfig{outbound}, binding, nil
@@ -264,7 +265,14 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 			FateGroup: path.FateGroup, Observer: observers[index]})
 	}
 	binding.State, binding.Plan, binding.Lanes = RouteStateReady, &realised, lanes
-	if err := sealRouteBinding(&binding, intent, &security, credentials, locators); err != nil {
+	var removed []realm.TreeID
+	for _, path := range realised.Paths {
+		if slices.Contains(realms.Removed, path.Tree) && !slices.Contains(removed, path.Tree) {
+			removed = append(removed, path.Tree)
+		}
+	}
+	slices.Sort(removed)
+	if err := sealRouteBinding(&binding, intent, &security, credentials, locators, removed); err != nil {
 		return nil, DirectRouteBinding{}, err
 	}
 	return outbounds, binding, nil
@@ -371,7 +379,11 @@ func clonePlan(plan route.Plan) route.Plan {
 // sessions. It binds the effective lanes only (securityPlan,
 // securityLocators), so a recompile that changes nothing a lane dials keeps
 // them. The descriptor digest is its public counterpart.
-func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteIntent, plan *route.Plan, credentials []routeCredential, locators []realmdir.InboundLocator) error {
+//
+// removed names the trees of the route's paths this node was removed from:
+// the binding's authority changes with a removal, so the sessions it
+// carried end (RouteRealms.Removed).
+func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteIntent, plan *route.Plan, credentials []routeCredential, locators []realmdir.InboundLocator, removed []realm.TreeID) error {
 	security, err := json.Marshal(struct {
 		Intent      configstore.RouteIntent
 		State       string
@@ -379,7 +391,8 @@ func sealRouteBinding(binding *DirectRouteBinding, intent configstore.RouteInten
 		Plan        *route.Plan
 		Credentials []routeCredential
 		Locators    []realmdir.InboundLocator
-	}{intent, binding.State, binding.Error, securityPlan(plan), credentials, securityLocators(locators)})
+		Removed     []realm.TreeID `json:",omitempty"`
+	}{intent, binding.State, binding.Error, securityPlan(plan), credentials, securityLocators(locators), removed})
 	if err != nil {
 		return err
 	}

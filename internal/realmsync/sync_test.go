@@ -181,6 +181,14 @@ func TestKickPushesTheRotationAndTheKickedNodeLearnsIt(t *testing.T) {
 	if slices.Contains(c.svc.NodeRealms().Realms, id) {
 		t.Fatal("the kicked node still compiles accounts for the realm")
 	}
+	// Its routes through the tree change authority, so the sessions they
+	// carried end with the kick (15 fault/kick-mid-session).
+	if removed := c.svc.RouteRealms().Removed; !slices.Equal(removed, []realm.TreeID{realm.TreeOf(id)}) {
+		t.Fatalf("the kicked node's routes do not know it was removed: %v", removed)
+	}
+	if removed := b.svc.RouteRealms().Removed; len(removed) != 0 {
+		t.Fatalf("a remaining member's routes count it removed: %v", removed)
+	}
 }
 
 func TestOfflineMemberCatchesUpAndRepublishes(t *testing.T) {
