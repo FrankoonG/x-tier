@@ -52,9 +52,13 @@ const (
 	NoPathHold = 60 * time.Second
 	// MaxRelays is how many transit nodes one evaluation tries.
 	MaxRelays = 3
-	// MappingIdle lapses a mapping no lane carried for this long; the
-	// transit node reclaims its lease after as long (13 §5.5).
-	MappingIdle = 2 * time.Minute
+	// MappingIdle lapses a mapping no lane carried for this long (13 §5.5:
+	// about 2 min). It is 20 s shorter than the transit node's reclaim
+	// (realmsync.TransitIdleReclaim, 2 min), whose clock starts when its
+	// last flow ends, no earlier than this side's: a session never takes a
+	// mapping the relay may already have reclaimed (15
+	// transit/mapping-cleanup).
+	MappingIdle = 100 * time.Second
 	// demandTTL forgets a target or mapping no compile or lane asked about
 	// for this long.
 	demandTTL = 24 * time.Hour
