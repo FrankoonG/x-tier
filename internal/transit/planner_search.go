@@ -358,6 +358,18 @@ func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked boo
 		p.mu.Unlock()
 		return
 	}
+	if choice.Shape != route.ShapeNone {
+		t.noPathSince = time.Time{}
+	} else if t.decided && t.current.Shape != route.ShapeNone {
+		if t.noPathSince.IsZero() {
+			t.noPathSince = now
+		}
+		if hold := t.noPathSince.Add(NoPathHold); now.Before(hold) {
+			later(hold)
+			p.mu.Unlock()
+			return
+		}
+	}
 	moved := false
 	switch {
 	case t.decided && t.current == choice:

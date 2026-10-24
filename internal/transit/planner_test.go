@@ -472,6 +472,35 @@ func TestPlannerForgetsAFailedRelaysTrials(t *testing.T) {
 	}
 }
 
+// A target that worked keeps its realisation while every way to it fails
+// for less than NoPathHold: an outage rendr carries its sessions through
+// must not turn the route into no path and retire them (13 §4.1, 15
+// fault/outage-30s). A failure that lasts longer is a no path.
+func TestPlannerHoldsAWorkingWayThroughAShortOutage(t *testing.T) {
+	f := newPlanFixture(t)
+	f.allow("direct t@203.0.113.2:443")
+	direct := f.realise(f.tn)
+	if direct.Shape != route.ShapeDirect {
+		t.Fatalf("realisation %+v", direct)
+	}
+	f.advance(MinRealisationInterval)
+	f.deny("direct t@203.0.113.2:443")
+	lane := f.observe(route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeDirect})
+	lane.LaneFailed(errors.New("outage"))
+	f.run()
+	if got := f.current(f.tn); got != direct {
+		t.Fatalf("realisation %+v during the outage, want %+v kept", got, direct)
+	}
+	f.advance(NoPathHold / 2)
+	if got := f.current(f.tn); got != direct {
+		t.Fatalf("realisation %+v half way through the hold", got)
+	}
+	f.advance(NoPathHold)
+	if got := f.current(f.tn); got.Shape != route.ShapeNone {
+		t.Fatalf("realisation %+v after the hold, want no path", got)
+	}
+}
+
 func TestPlannerReportsNoPathAndRetries(t *testing.T) {
 	f := newPlanFixture(t)
 	if got := f.realise(f.tn); got.Shape != route.ShapeNone {

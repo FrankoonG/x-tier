@@ -43,6 +43,13 @@ const (
 	// MinRealisationInterval is the least time between two changes of one
 	// target's realisation, so Xray is not recompiled back and forth.
 	MinRealisationInterval = 30 * time.Second
+	// NoPathHold is how long a target that had a working realisation keeps
+	// it after every candidate failed. Rendr carries a session through an
+	// outage until NoPathGrace runs out (rendradapter, 13 §9.5); a route
+	// that turned into no path at once would retire the very sessions the
+	// outage should not end (13 §4.1: existing sessions keep their way; 15
+	// fault/outage-30s). A failure that lasts longer is a no path.
+	NoPathHold = 60 * time.Second
 	// MaxRelays is how many transit nodes one evaluation tries.
 	MaxRelays = 3
 	// MappingIdle lapses a mapping no lane carried for this long; the
@@ -162,6 +169,9 @@ type targetState struct {
 	// replaces it at once: a failover must not wait out the minimum
 	// interval (15 fault/relay-kill-*: a new session within 30 s).
 	failed bool
+	// noPathSince is when an evaluation first found no way to the target
+	// while it still had a working realisation (NoPathHold).
+	noPathSince time.Time
 }
 
 type mappingState struct {
@@ -457,6 +467,7 @@ func (o *laneObserver) LaneOpened() {
 	p.trials[o.trial] = trialResult{ok: true, at: now, latency: r.latency}
 	if o.target != nil {
 		t := p.target(*o.target, now)
+		t.noPathSince = time.Time{}
 		if o.relay != "" {
 			t.lastRelay = o.relay
 		}
