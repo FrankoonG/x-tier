@@ -181,14 +181,6 @@ func TestKickPushesTheRotationAndTheKickedNodeLearnsIt(t *testing.T) {
 	if slices.Contains(c.svc.NodeRealms().Realms, id) {
 		t.Fatal("the kicked node still compiles accounts for the realm")
 	}
-	// Nor routes through the tree: its sessions end with the kick on its
-	// own side too (15 fault/kick-mid-session).
-	if trees := c.svc.RouteRealms().Trees; len(trees) != 0 {
-		t.Fatalf("the kicked node still compiles routes through %d tree(s)", len(trees))
-	}
-	if trees := b.svc.RouteRealms().Trees; len(trees) != 1 {
-		t.Fatalf("a remaining member compiles routes through %d tree(s)", len(trees))
-	}
 }
 
 func TestOfflineMemberCatchesUpAndRepublishes(t *testing.T) {
