@@ -190,6 +190,13 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 	}
 	holders := holderSet(value, s.membersAt(value, from), from == value.Epoch, view)
 	if _, holds := holders[header.Initiator.NodeID]; !holds {
+		// Under a parent the view may not reach every ancestor yet (an
+		// adoption just made): a writer it does not place at all is not
+		// judged now. A top-level realm's holders are all known here.
+		listed, inView := view.Tree.Realm(value.ID)
+		if _, placed := view.Tree.RealmOf(header.Initiator.NodeID); !placed && inView && listed.Parent != "" {
+			return false, ErrWriterNotPlaced
+		}
 		return reject("not_a_holder")
 	}
 	if tip := value.tip(from); header.Prev != "" && tip != "" && header.Prev != tip {
@@ -501,7 +508,7 @@ func (s *Store) Catchup(id realm.RealmID, sources map[identity.NodeID][]Rotation
 		for _, record := range batch {
 			ok, err := s.addRecordLocked(value, record, view, true)
 			added = added || ok
-			if err != nil && !errors.Is(err, errSecurityEvent) && !errors.Is(err, ErrRejected) {
+			if err != nil && !errors.Is(err, errSecurityEvent) && !errors.Is(err, ErrRejected) && !errors.Is(err, ErrWriterNotPlaced) {
 				return Applied{}, err
 			}
 		}

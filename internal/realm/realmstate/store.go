@@ -48,7 +48,13 @@ var (
 	ErrStaleRecord      = errors.New("realmstate: rotation record is older than this node's history")
 	ErrCatchupSources   = errors.New("realmstate: catch-up needs the chain from two former members")
 	ErrRotationPending  = errors.New("realmstate: a concurrent rotation is still being settled")
-	ErrInvalidArgument  = errors.New("realmstate: invalid argument")
+	// ErrWriterNotPlaced: a rotation record verified under the realm's key
+	// was written by a node the view does not place in any realm yet, so it
+	// cannot be checked to be a holder. Right after an adoption the view
+	// may not reach the ancestor realm whose member wrote a cascade; the
+	// caller keeps the record and offers it again once the view grows.
+	ErrWriterNotPlaced = errors.New("realmstate: the rotation's writer is not placed in this node's view yet")
+	ErrInvalidArgument = errors.New("realmstate: invalid argument")
 )
 
 const (
