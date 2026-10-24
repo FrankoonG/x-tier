@@ -272,6 +272,10 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 			var refusal *MapRefusal
 			if errors.As(err, &refusal) {
 				why = route.FallbackMappingRefused
+			} else if ctx.Err() == nil {
+				// The relay did not answer at all: a relay that rotated past
+				// this node drops its old account unanswered (12 §10.3).
+				p.trouble(key.tree)
 			}
 			if targetRefusal(err) && ctx.Err() == nil {
 				continue

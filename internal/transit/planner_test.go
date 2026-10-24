@@ -472,6 +472,41 @@ func TestPlannerForgetsAFailedRelaysTrials(t *testing.T) {
 	}
 }
 
+// A failed lane, and a transit node that does not answer a mapping request
+// at all, tell the realm service the tree may have rotated past this node
+// (OnTrouble); a refusal with a code is an answer and does not.
+func TestPlannerReportsTroubleToTheRealmService(t *testing.T) {
+	f := newPlanFixture(t)
+	var trouble []realm.TreeID
+	f.planner.cfg.OnTrouble = func(tree realm.TreeID) { trouble = append(trouble, tree) }
+	f.refuse[f.relays[0]] = "transit.capacity"
+	f.allow("direct r", "mapped r1@", "nested r1>")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNested {
+		t.Fatalf("realisation %+v", got)
+	}
+	if len(trouble) != 0 {
+		t.Fatalf("a refusal was reported as trouble: %v", trouble)
+	}
+	f.observe(route.HopPlan{Node: route.NodeID(f.relays[0]), InboundID: "r1-main", Address: "198.51.100.10:443", Shape: route.ShapeDirect},
+		route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeNested}).LaneFailed(errors.New("gone"))
+	if !slices.Equal(trouble, []realm.TreeID{f.tree()}) {
+		t.Fatalf("a failed lane reported %v", trouble)
+	}
+	g := newPlanFixture(t)
+	trouble = nil
+	g.planner.cfg.OnTrouble = func(tree realm.TreeID) { trouble = append(trouble, tree) }
+	g.planner.cfg.Mapper = MapperFunc(func(context.Context, realm.TreeID, identity.NodeID, MapTarget) (string, error) {
+		return "", errors.New("connection closed")
+	})
+	g.allow("direct r", "nested r1>")
+	if got := g.realise(g.tn); got.Shape != route.ShapeNested {
+		t.Fatalf("realisation %+v", got)
+	}
+	if len(trouble) == 0 || trouble[0] != g.tree() {
+		t.Fatalf("an unanswered mapping request reported %v", trouble)
+	}
+}
+
 // A target that worked keeps its realisation while every way to it fails
 // for less than NoPathHold: an outage rendr carries its sessions through
 // must not turn the route into no path and retire them (13 §4.1, 15

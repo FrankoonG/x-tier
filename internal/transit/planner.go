@@ -129,6 +129,11 @@ type PlannerConfig struct {
 	// OnChange is called after a realisation or mapping changed, so routes
 	// are compiled again. It must not block.
 	OnChange func()
+	// OnTrouble, when set, is called when a lane of tree failed or a
+	// transit node did not answer a mapping request: the realm may have
+	// rotated past this node, and only an exchange tells (11 §10.6). It must
+	// not block.
+	OnTrouble func(tree realm.TreeID)
 	// Now is the clock; nil uses time.Now.
 	Now func() time.Time
 }
@@ -262,6 +267,13 @@ func (p *Planner) poke() {
 	select {
 	case p.wake <- struct{}{}:
 	default:
+	}
+}
+
+// trouble reports a failure on tree (PlannerConfig.OnTrouble).
+func (p *Planner) trouble(tree realm.TreeID) {
+	if p.cfg.OnTrouble != nil {
+		p.cfg.OnTrouble(tree)
 	}
 }
 
@@ -553,6 +565,7 @@ func (o *laneObserver) LaneFailed(error) {
 		}
 	}
 	p.mu.Unlock()
+	p.trouble(o.tree)
 	if moved {
 		p.changed()
 	}

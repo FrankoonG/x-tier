@@ -108,6 +108,9 @@ const (
 	// attempts in all; after them the periodic exchange takes over.
 	announceRetry    = 200 * time.Millisecond
 	announceAttempts = 6
+	// ExpediteInterval is the least time between two exchanges of one tree
+	// that Expedite brings forward.
+	ExpediteInterval = 15 * time.Second
 )
 
 // Config opens a Service.
@@ -188,6 +191,10 @@ type Service struct {
 	// links tracks the pushes down the tree (sync_tree.go).
 	links linkState
 
+	// expedite carries the trees whose exchange Expedite asked to bring
+	// forward to the background loop (Run).
+	expedite chan realm.TreeID
+
 	lifeMu sync.Mutex
 	closed bool
 	// active counts the background workers running now. Unlike workers,
@@ -227,7 +234,7 @@ func Open(config Config) (*Service, error) {
 		dialer: config.Dialer, onKeys: config.OnKeysChanged, awaitKeys: config.AwaitKeys, onRoutes: config.OnRoutesChanged,
 		now: now, installWait: installWait, announceRetry: announceRetry, dirs: dirs,
 		summaries: map[streamKey]time.Time{}, streams: map[streamKey]int{}, pushPending: map[realm.TreeID]bool{},
-		ctx: ctx, cancel: cancel,
+		expedite: make(chan realm.TreeID, 16), ctx: ctx, cancel: cancel,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
