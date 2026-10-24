@@ -68,15 +68,36 @@ func heldBy(list []delivery, node identity.NodeID, as realm.RealmID) bool {
 	return slices.ContainsFunc(list, func(d delivery) bool { return d.Node == node && d.As == as })
 }
 
+// UnconfirmedGrace is how long a member sealed a copy of the current key
+// (by a rotation, or by a hand-over this node only saw) is given to take it
+// that way before the holders hand it the key themselves. A member that
+// applies the rotation follows it in its directory (the carried values it
+// rewrites, the cascades it owes); one handed the key first would skip
+// that, so the hand-over stays the repair it is meant to be.
+const UnconfirmedGrace = 90 * time.Second
+
 // noteSeen records, on a realm whose key this node holds, a copy of a
 // hand-over it only saw: node was sealed the key as a member of as, but
 // whether it took it is unknown. A member already confirmed stays so.
-func (e *entry) noteSeen(node identity.NodeID, as realm.RealmID) {
+func (e *entry) noteSeen(node identity.NodeID, as realm.RealmID, now time.Time) {
 	if heldBy(e.Delivered, node, as) && !slices.ContainsFunc(e.Unconfirmed, func(d delivery) bool { return d.Node == node }) {
 		return
 	}
 	e.Delivered = addDelivered(e.Delivered, node, as)
-	e.Unconfirmed = addDelivered(e.Unconfirmed, node, as)
+	if !slices.ContainsFunc(e.Unconfirmed, func(d delivery) bool { return d.Node == node && d.As == as }) {
+		e.Unconfirmed = append(withoutNode(e.Unconfirmed, node), delivery{Node: node, As: as, Since: now})
+	}
+}
+
+// awaitsHandover reports whether node, sealed the current key as a member of
+// as, has gone unconfirmed for UnconfirmedGrace.
+func (e *entry) awaitsHandover(node identity.NodeID, as realm.RealmID, now time.Time) bool {
+	for _, d := range e.Unconfirmed {
+		if d.Node == node && d.As == as {
+			return !now.Before(d.Since.Add(UnconfirmedGrace))
+		}
+	}
+	return false
 }
 
 func addDelivered(list []delivery, node identity.NodeID, as realm.RealmID) []delivery {
@@ -383,12 +404,13 @@ func (s *Store) Missing(tree realm.TreeID, view View) map[realm.RealmID][]Handov
 	if s.usable() != nil || s.ownRealmLocked(tree) == nil {
 		return out
 	}
+	now := s.now()
 	for _, value := range s.realms {
 		if value.Tree != tree || value.Status != StatusCurrent || value.Leaving {
 			continue
 		}
 		for _, h := range ancestorHolders(value.ID, view) {
-			if h.Node == s.self() || heldBy(value.Delivered, h.Node, h.As) && !heldBy(value.Unconfirmed, h.Node, h.As) {
+			if h.Node == s.self() || heldBy(value.Delivered, h.Node, h.As) && !value.awaitsHandover(h.Node, h.As, now) {
 				continue
 			}
 			if _, known := view.Recipients[h.Node]; !known {
@@ -641,7 +663,7 @@ func (s *Store) ApplyHandover(tree realm.TreeID, record HandoverRecord, view Vie
 			// learn whether they took it; the writer does (RecordDelivered).
 			for _, c := range record.Sealed {
 				if c.Realm == key.Realm && slices.Contains(holders, c.As) {
-					value.noteSeen(c.Recipient, c.As)
+					value.noteSeen(c.Recipient, c.As, now)
 					ledger = true
 				}
 			}
@@ -707,7 +729,7 @@ func (s *Store) ApplyHandover(tree realm.TreeID, record HandoverRecord, view Vie
 		slices.SortFunc(next.Members, func(a, b member) int { return cmp.Compare(a.Node, b.Node) })
 		for _, c := range record.Sealed {
 			if c.Realm == key.Realm && slices.Contains(holders, c.As) {
-				next.noteSeen(c.Recipient, c.As)
+				next.noteSeen(c.Recipient, c.As, now)
 			}
 		}
 		next.event(Event{At: now, Kind: EventHandedOver, Actor: initiator, ToEpoch: key.Epoch})
