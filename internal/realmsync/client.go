@@ -676,6 +676,7 @@ func (s *Service) applyRotations(ctx context.Context, tree realm.TreeID, records
 		before, _ := s.store.Realm(id)
 		applied, err := s.store.ApplyRotation(record, s.stateView(tree))
 		if err != nil {
+			s.park(tree, record, err)
 			continue
 		}
 		taken++
@@ -697,6 +698,7 @@ func (s *Service) applyRotation(ctx context.Context, record realmstate.RotationR
 	before, _ := s.store.Realm(id)
 	applied, err := s.store.ApplyRotation(record, s.stateView(tree))
 	if err != nil {
+		s.park(tree, record, err)
 		return applied, err
 	}
 	if applied.KeysChanged {
