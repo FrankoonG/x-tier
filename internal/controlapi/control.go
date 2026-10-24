@@ -139,7 +139,16 @@ type XrayStatus struct {
 	// since start, by inbound and principal (12 §9.4, 15 §10): realm,
 	// class, grantee and tier, never a node, address or account handle.
 	NodePrincipals []NodePrincipalCount `json:"node_principals"`
-	Inbounds       []XrayInboundStatus  `json:"inbounds"`
+	// AuthFailures count the connections Xray refused since start because
+	// the credential presented matched no account, by protocol (15 §10).
+	AuthFailures []XrayAuthFailure   `json:"auth_failures"`
+	Inbounds     []XrayInboundStatus `json:"inbounds"`
+}
+
+// XrayAuthFailure is one protocol's count of refused credentials.
+type XrayAuthFailure struct {
+	Protocol string `json:"protocol"`
+	Count    uint64 `json:"count"`
 }
 
 // NodePrincipalCount is one inbound's counts for one principal: the rendr

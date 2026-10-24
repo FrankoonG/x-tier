@@ -826,10 +826,22 @@ func (d *Daemon) xrayStatus() controlapi.XrayStatus {
 	if d.plane == nil {
 		return controlapi.XrayStatus{
 			State: controlapi.RuntimeStateUnavailable, Draining: []controlapi.XrayGenerationStatus{}, Inbounds: []controlapi.XrayInboundStatus{}, NodeRefusals: []controlapi.NodeRefusal{},
-			NodePrincipals: []controlapi.NodePrincipalCount{},
+			NodePrincipals: []controlapi.NodePrincipalCount{}, AuthFailures: xrayAuthFailures(),
 		}
 	}
-	return xrayStatusFrom(d.plane.Status())
+	status := xrayStatusFrom(d.plane.Status())
+	status.AuthFailures = xrayAuthFailures()
+	return status
+}
+
+// xrayAuthFailures is the process's count of credentials Xray refused.
+func xrayAuthFailures() []controlapi.XrayAuthFailure {
+	rows := xrayrt.AuthFailures()
+	out := make([]controlapi.XrayAuthFailure, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, controlapi.XrayAuthFailure{Protocol: row.Protocol, Count: row.Count})
+	}
+	return out
 }
 
 func xrayStatusFrom(planeStatus dataplane.Status) controlapi.XrayStatus {
