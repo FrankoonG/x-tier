@@ -28,11 +28,12 @@ func startTransitPlanner(ctx context.Context, service *realmsync.Service, change
 		return nil, nil, nil
 	}
 	planner, err := transit.NewPlanner(transit.PlannerConfig{
-		Realms:   service.RouteRealms,
-		Trial:    trial,
-		Mapper:    transit.MapperFunc(mapThrough(service)),
-		OnChange:  changed,
-		OnTrouble: service.Expedite,
+		Realms:     service.RouteRealms,
+		Trial:      trial,
+		Mapper:     transit.MapperFunc(mapThrough(service)),
+		OnChange:   changed,
+		Generation: service.KeyGeneration,
+		OnTrouble:  service.Expedite,
 	})
 	if err != nil {
 		_ = trial.Close()

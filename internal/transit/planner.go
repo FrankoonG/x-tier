@@ -129,6 +129,13 @@ type PlannerConfig struct {
 	// OnChange is called after a realisation or mapping changed, so routes
 	// are compiled again. It must not block.
 	OnChange func()
+	// Generation, when set, is the realm generation the Realms input is at
+	// (the realm key generation). A search that ran across a change is
+	// discarded and run again, and a trial result is reused only within the
+	// generation it was tried at: a trial built from keys that were replaced
+	// meanwhile proves nothing about the new ones (15 fault/relay-kicked: a
+	// member that caught up mid-search decided "no path" for a minute).
+	Generation func() uint64
 	// OnTrouble, when set, is called when a lane of tree failed or a
 	// transit node did not answer a mapping request: the realm may have
 	// rotated past this node, and only an exchange tells (11 §10.6). It must
@@ -207,6 +214,8 @@ type trialResult struct {
 	ok      bool
 	at      time.Time
 	latency time.Duration
+	// gen is the realm generation the trial was built at.
+	gen uint64
 }
 
 // Planner is the transit planner. Its route.Realiser methods never block
@@ -268,6 +277,14 @@ func (p *Planner) poke() {
 	case p.wake <- struct{}{}:
 	default:
 	}
+}
+
+// generation is the realm generation now (PlannerConfig.Generation).
+func (p *Planner) generation() uint64 {
+	if p.cfg.Generation == nil {
+		return 0
+	}
+	return p.cfg.Generation()
 }
 
 // trouble reports a failure on tree (PlannerConfig.OnTrouble).
@@ -480,7 +497,7 @@ func (o *laneObserver) LaneOpened() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.trials[o.trial]
-	p.trials[o.trial] = trialResult{ok: true, at: now, latency: r.latency}
+	p.trials[o.trial] = trialResult{ok: true, at: now, latency: r.latency, gen: p.generation()}
 	if o.target != nil {
 		t := p.target(*o.target, now)
 		t.noPathSince = time.Time{}
@@ -540,7 +557,7 @@ func (o *laneObserver) LaneFailed(error) {
 	now := p.cfg.Now()
 	moved := false
 	p.mu.Lock()
-	p.trials[o.trial] = trialResult{ok: false, at: now}
+	p.trials[o.trial] = trialResult{ok: false, at: now, gen: p.generation()}
 	relay := o.relay
 	if relay == "" && o.mapping != nil {
 		relay = o.mapping.relay

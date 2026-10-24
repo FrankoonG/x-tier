@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -504,6 +505,52 @@ func TestPlannerReportsTroubleToTheRealmService(t *testing.T) {
 	}
 	if len(trouble) == 0 || trouble[0] != g.tree() {
 		t.Fatalf("an unanswered mapping request reported %v", trouble)
+	}
+}
+
+// A search during which the realm keys changed is not decided: its trials
+// were built from the replaced keys. It runs again at once, and a trial
+// result of the old generation is not reused (15 fault/relay-kicked: a member
+// that caught up while it searched decided "no path" for a minute).
+func TestPlannerSearchesAgainWhenTheKeysChangeWhileItSearches(t *testing.T) {
+	f := newPlanFixture(t)
+	var gen atomic.Uint64
+	f.planner.cfg.Generation = gen.Load
+	// The first mapping request comes while the node catches up: its trial
+	// fails, as one built from the old keys does.
+	first := true
+	f.planner.cfg.Trial = TrialFunc(func(ctx context.Context, planning *xrayconfig.RoutePlanning, tree realm.TreeID, hops []route.HopPlan) error {
+		if first && len(hops) == 2 && hops[0].Shape == route.ShapeRelay {
+			first = false
+			gen.Add(1)
+			return errors.New("built from replaced keys")
+		}
+		return f.try(ctx, planning, tree, hops)
+	})
+	f.allow("direct r", "mapped r1@")
+	f.planner.Realise(f.tree(), route.NodeID(f.tn))
+	f.run()
+	if _, ok := f.planner.Realise(f.tree(), route.NodeID(f.tn)); ok {
+		t.Fatal("a search that ran across a key change was decided")
+	}
+	if f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {
+		t.Fatal("a trial built from replaced keys marked the relay's port unreachable")
+	}
+	f.run()
+	got, ok := f.planner.Realise(f.tree(), route.NodeID(f.tn))
+	if !ok || got.Shape != route.ShapeMapped || got.Relay != route.NodeID(f.relays[0]) {
+		t.Fatalf("realisation %+v %v after the search ran again", got, ok)
+	}
+	// Results of the old generation are tried again, not reused.
+	tried, _ := f.log()
+	direct := 0
+	for _, key := range tried {
+		if strings.HasPrefix(key, "direct t@") {
+			direct++
+		}
+	}
+	if direct < 4 {
+		t.Fatalf("the direct addresses were not tried again at the new generation: %v", tried)
 	}
 }
 
