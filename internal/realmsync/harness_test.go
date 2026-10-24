@@ -279,7 +279,30 @@ func (node *testNode) account(credential realmkey.InboundCredential) (realm.Prin
 	node.net.mu.Unlock()
 	for _, id := range ring.Realms() {
 		info, ok := node.store.Realm(id)
-		if !ok || info.Role != realmstate.RoleMember || (info.Status != realmstate.StatusCurrent && info.Status != realmstate.StatusBehind) {
+		if !ok || info.Role != realmstate.RoleMember {
+			continue
+		}
+		if info.Status == realmstate.StatusKicked {
+			// A realm this node was removed from serves its held epochs as
+			// stale accounts only (xrayconfig NodeRealms.Removed).
+			for _, held := range ring.Epochs(id) {
+				root, err := realmkey.DeriveRoot(held.Key, id, held.Epoch)
+				if err != nil {
+					continue
+				}
+				mine, err := realmkey.DeriveInboundCredential(root, target)
+				if err != nil {
+					continue
+				}
+				match := false
+				_ = mine.WithAccount(func(account string) error { match = account == presented; return nil })
+				if match {
+					return realm.Principal{Class: realm.ClassStale, Tree: realm.TreeOf(id), Realm: id, Epoch: held.Epoch}, true
+				}
+			}
+			continue
+		}
+		if info.Status != realmstate.StatusCurrent && info.Status != realmstate.StatusBehind {
 			continue
 		}
 		current, _ := ring.Current(id)

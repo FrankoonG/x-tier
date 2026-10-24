@@ -35,6 +35,15 @@ type NodeRealms struct {
 	// one per tree. A realm this node left, was kicked from or is still
 	// leaving must not be listed; its keys are forgotten anyway.
 	Realms []realm.RealmID
+	// Removed names the realms a rotation removed this node from while it
+	// still holds their keys (the fork window, 11 §10.5). Their realm
+	// accounts are compiled stale only, so they reach catchup and nothing
+	// else: a member that missed the rotation takes the chain from two
+	// former members, and the removed node is one of them (11 §10.5 "离线
+	// 回来的成员"); a member behind a NAT that reaches only this node and one
+	// other would otherwise stay behind. A realm also listed in Realms, or
+	// of a tree a listed realm is in, is not served here.
+	Removed []realm.RealmID
 	// Trees holds the snapshot of each listed realm's tree, keyed by
 	// TreeSnapshot.Tree == realm.TreeOf(realm), as the directory views
 	// carry them (realmdir.View.Tree). realm.Evaluate over it decides which
@@ -118,13 +127,16 @@ func nodeProtocol(protocol string) (realmkey.Protocol, bool) {
 //     accounts of earlier epoch pairs still in the window, re-classed stale
 //     (12 §9.1, §12.1; see grantEpochPairs).
 //
+// For every realm in Removed, outside the trees above: the realm accounts of
+// every epoch still held, all stale (catchup only).
+//
 // A stale account keeps the handle it had while current; only its principal
 // changes, so there is no grace period: the moment a rotation is compiled
 // the old handle can reach catchup only. A descendant behind a last layer is
 // not recognised and gets no account at all, so Xray itself refuses it
 // (owner decision 5, 11 §12). Siblings and ancestors get none either.
 func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.Protocol, now time.Time) ([]nodeAccount, error) {
-	if realms == nil || len(realms.Realms) == 0 {
+	if realms == nil || len(realms.Realms)+len(realms.Removed) == 0 {
 		return nil, nil
 	}
 	if realms.Keys == nil {
@@ -197,6 +209,44 @@ func deriveNodeAccounts(realms *NodeRealms, inboundID string, protocol realmkey.
 				if err := add(credential, pair.own > 0 || pair.grantee > 0, prints[pair.own]); err != nil {
 					return nil, err
 				}
+			}
+		}
+	}
+	trees := map[realm.TreeID]bool{}
+	for _, id := range ids {
+		trees[realm.TreeOf(id)] = true
+	}
+	removed := slices.Clone(realms.Removed)
+	slices.Sort(removed)
+	for _, id := range slices.Compact(removed) {
+		if !id.Valid() {
+			return nil, fmt.Errorf("%w: realm ID", ErrNodeRealms)
+		}
+		if trees[realm.TreeOf(id)] {
+			continue
+		}
+		// Every epoch held, the last one included, is stale: this node is no
+		// member of any of them now. No grant account: a removed member
+		// grants nothing.
+		epochs := realms.Keys.Epochs(id)
+		for index, held := range epochs {
+			if !retainedEpoch(epochs, index, now) {
+				continue
+			}
+			root, err := realmkey.DeriveRoot(held.Key, id, held.Epoch)
+			if err != nil {
+				return nil, fmt.Errorf("%w: realm root", ErrNodeRealms)
+			}
+			fingerprint, err := root.Fingerprint()
+			if err != nil {
+				return nil, fmt.Errorf("%w: realm key fingerprint", ErrNodeRealms)
+			}
+			credential, err := realmkey.DeriveInboundCredential(root, target)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrNodeRealms, err)
+			}
+			if err := add(credential, true, fingerprint.String()); err != nil {
+				return nil, err
 			}
 		}
 	}

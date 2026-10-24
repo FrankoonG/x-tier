@@ -34,7 +34,14 @@ const SuspectGrace = 2 * time.Minute
 // stateView is the realm state's view of tree: the directory's tree and the
 // recipient keys its verified cards publish.
 func (s *Service) stateView(tree realm.TreeID) realmstate.View {
-	dir, ok := s.directory(tree)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stateViewLocked(tree)
+}
+
+// stateViewLocked is stateView for a caller that holds mu.
+func (s *Service) stateViewLocked(tree realm.TreeID) realmstate.View {
+	dir, ok := s.dirs[tree]
 	if !ok {
 		return realmstate.View{}
 	}
@@ -137,7 +144,14 @@ type pushJob struct {
 // to its members, on the old epoch's account they still accept; the other
 // records go first on the same connection.
 func (s *Service) rotationJobs(tree realm.TreeID, records []realmstate.RotationRecord, view realmstate.View) []pushJob {
-	dir, ok := s.directory(tree)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rotationJobsLocked(tree, records, view)
+}
+
+// rotationJobsLocked is rotationJobs for a caller that holds mu.
+func (s *Service) rotationJobsLocked(tree realm.TreeID, records []realmstate.RotationRecord, view realmstate.View) []pushJob {
+	dir, ok := s.dirs[tree]
 	if !ok {
 		return nil
 	}
@@ -286,23 +300,44 @@ func rotatesOwnRealm(batch []pushJob) bool {
 // inbounds, and in the background pushes the records to every holder,
 // announces this node's republished card and reconciles the tree.
 func (s *Service) writeBatch(tree realm.TreeID, first func(view realmstate.View) (realmstate.RotationRecord, error)) (realmstate.RotationRecord, error) {
-	view := s.stateView(tree)
+	written, _, err := s.writeBatchCount(tree, first)
+	return written, err
+}
+
+// writeBatchCount is writeBatch that also says how many records it wrote.
+//
+// The directory is held from the view the records are written against until
+// it follows them. The records change the realms' keys and rosters at once,
+// and any directory operation in between (an exchange served, a pass of the
+// tree) would read the tree with them: a link written by a node a record
+// removes no longer counts there, so the realm it placed, and everything
+// below, left the directory before its values were carried and before the
+// records' peers were read (TestKickCascadesDownTheTree: the cascade of a
+// kick in P reached no member of C, D or E).
+func (s *Service) writeBatchCount(tree realm.TreeID, first func(view realmstate.View) (realmstate.RotationRecord, error)) (realmstate.RotationRecord, int, error) {
+	s.mu.Lock()
+	view := s.stateViewLocked(tree)
 	var records []realmstate.RotationRecord
 	var written realmstate.RotationRecord
 	if first != nil {
 		record, err := first(view)
 		if err != nil {
-			return realmstate.RotationRecord{}, err
+			s.mu.Unlock()
+			return realmstate.RotationRecord{}, 0, err
 		}
 		written = record
 		records = append(records, record)
 	}
 	records = append(records, s.cascade(tree, view)...)
 	if len(records) == 0 {
-		return written, nil
+		s.mu.Unlock()
+		return written, 0, nil
 	}
-	s.finishRecords(tree, records, view)
-	return written, nil
+	jobs, after := s.settleRecordsLocked(tree, records, view)
+	s.mu.Unlock()
+	after()
+	s.sendRecords(tree, jobs)
+	return written, len(records), nil
 }
 
 // cascade writes every due tree rotation of tree (TreeTasks), looping while
@@ -342,11 +377,28 @@ func (s *Service) cascade(tree realm.TreeID, view realmstate.View) []realmstate.
 // that applies one announces its card at once with the new account, and a
 // listener still on the old epoch would refuse that.
 func (s *Service) finishRecords(tree realm.TreeID, records []realmstate.RotationRecord, view realmstate.View) {
-	jobs := s.rotationJobs(tree, records, view)
+	s.mu.Lock()
+	jobs, after := s.settleRecordsLocked(tree, records, view)
+	s.mu.Unlock()
+	after()
+	s.sendRecords(tree, jobs)
+}
+
+// settleRecordsLocked reads the peers of records this node wrote and makes
+// the directory follow them. It returns the pushes and what to run once mu
+// is released. The caller holds mu.
+func (s *Service) settleRecordsLocked(tree realm.TreeID, records []realmstate.RotationRecord, view realmstate.View) ([]pushJob, func()) {
+	jobs := s.rotationJobsLocked(tree, records, view)
 	for _, record := range records {
 		s.markRotated(record.Header.Realm)
 	}
-	s.followRecords(tree, records, false)
+	_, after := s.followAdoptedLocked(tree, beforesOf(records), false)
+	return jobs, after
+}
+
+// sendRecords rebuilds the inbounds and, in the background, pushes the
+// records of jobs (finishRecords).
+func (s *Service) sendRecords(tree realm.TreeID, jobs []pushJob) {
 	generation := s.store.KeyGeneration()
 	s.keysChanged()
 	s.goWork(func(ctx context.Context) {
@@ -371,13 +423,19 @@ func (s *Service) finishRecords(tree realm.TreeID, records []realmstate.Rotation
 // that this node adopted (followAdopted). It reports whether any record of
 // this node was republished.
 func (s *Service) followRecords(tree realm.TreeID, records []realmstate.RotationRecord, publish bool) bool {
+	return s.followAdopted(tree, beforesOf(records), publish)
+}
+
+// beforesOf maps every realm records rotate to the epoch its first record
+// leaves.
+func beforesOf(records []realmstate.RotationRecord) map[realm.RealmID]realm.Epoch {
 	befores := map[realm.RealmID]realm.Epoch{}
 	for _, record := range records {
 		if _, seen := befores[record.Header.Realm]; !seen {
 			befores[record.Header.Realm] = record.Header.FromEpoch
 		}
 	}
-	return s.followAdopted(tree, befores, publish)
+	return befores
 }
 
 // followAdopted makes tree's directory follow the last rotation each realm
@@ -390,6 +448,16 @@ func (s *Service) followRecords(tree realm.TreeID, records []realmstate.Rotation
 // ancestors and, with publish, republishes this node's own records. It
 // reports whether any of those was republished.
 func (s *Service) followAdopted(tree realm.TreeID, befores map[realm.RealmID]realm.Epoch, publish bool) bool {
+	s.mu.Lock()
+	changed, after := s.followAdoptedLocked(tree, befores, publish)
+	s.mu.Unlock()
+	after()
+	return changed
+}
+
+// followAdoptedLocked is followAdopted for a caller that holds mu; it returns
+// what to run once mu is released (the grants of cut ancestors, the routes).
+func (s *Service) followAdoptedLocked(tree realm.TreeID, befores map[realm.RealmID]realm.Epoch, publish bool) (bool, func()) {
 	type group struct {
 		rotations []realmdir.Rotation
 	}
@@ -413,7 +481,6 @@ func (s *Service) followAdopted(tree realm.TreeID, befores map[realm.RealmID]rea
 		rotated = append(rotated, id)
 		cuts[id] = last.Cut
 	}
-	s.mu.Lock()
 	if dir, held := s.dirs[tree]; held && len(rotated) > 0 {
 		// The values in force at the end of the old epochs are read with
 		// the old keys and rosters of every realm that rotated: read with
@@ -442,12 +509,12 @@ func (s *Service) followAdopted(tree realm.TreeID, befores map[realm.RealmID]rea
 	if publish {
 		changed = s.publishLocked(tree)
 	}
-	s.mu.Unlock()
-	for _, id := range rotated {
-		s.dropCutGrants(tree, id, cuts[id])
+	return changed, func() {
+		for _, id := range rotated {
+			s.dropCutGrants(tree, id, cuts[id])
+		}
+		s.refreshRoutes()
 	}
-	s.refreshRoutes()
-	return changed
 }
 
 // priorKeys is the key state of the directory as it was before a batch of
@@ -590,9 +657,8 @@ func (s *Service) reconcileTree(ctx context.Context, tree realm.TreeID) {
 		s.keysChanged()
 		s.refreshRoutes()
 	}
-	if records := s.cascade(tree, s.stateView(tree)); len(records) > 0 {
-		s.finishRecords(tree, records, s.stateView(tree))
-		return // finishRecords reconciles again once they are out
+	if _, n, err := s.writeBatchCount(tree, nil); err == nil && n > 0 {
+		return // the batch reconciles again once its records are out
 	}
 	s.handOver(ctx, tree)
 	s.resetSuspects(tree)
@@ -983,7 +1049,7 @@ func (s *Service) catchupHeld(ctx context.Context, tree realm.TreeID) {
 			sources := map[identity.NodeID][]realmstate.RotationRecord{}
 			for _, p := range peers {
 				chain, err := s.fetchChain(ctx, info.ID, info.Epoch, p)
-				if err != nil || chain.Epoch <= info.Epoch {
+				if err != nil || !movedPast(chain, info.Epoch) {
 					continue
 				}
 				sources[p.node] = chain.Records

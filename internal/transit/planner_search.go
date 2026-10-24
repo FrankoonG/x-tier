@@ -15,6 +15,13 @@ import (
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
 
+// plan is the route planning one search builds its hops from, with the realm
+// generation it was built at.
+type plan struct {
+	*xrayconfig.RoutePlanning
+	gen uint64
+}
+
 // treeFacts are the parts of one tree's directory the planner reads beyond
 // the route topology: the tree for realm.Evaluate between two other nodes,
 // and each member's transit offer and mapping capacity.
@@ -79,7 +86,18 @@ func (p *Planner) evaluate(ctx context.Context, key targetKey) {
 		parked = t.parked
 	}
 	p.mu.Unlock()
-	choice, ok := p.search(ctx, key)
+	choice, ok, gen := p.search(ctx, key)
+	if ctx.Err() == nil && gen != p.generation() {
+		// The realm keys changed while it ran: every trial was built from
+		// the keys it started with. Search again at once.
+		p.mu.Lock()
+		if t := p.targets[key]; t != nil {
+			t.running = false
+			p.schedule(t, p.cfg.Now())
+		}
+		p.mu.Unlock()
+		return
+	}
 	p.decide(key, choice, ok && ctx.Err() == nil, parked)
 }
 
@@ -89,32 +107,34 @@ func (p *Planner) evaluate(ctx context.Context, key targetKey) {
 // refused the target with when one did (13 §5.2: the route says the relays
 // would not vouch for the target rather than only that nothing worked).
 // False when the target cannot be planned at all (no realm state, not
-// usable from here).
-func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation, bool) {
+// usable from here). It also returns the realm generation it planned at.
+func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation, bool, uint64) {
+	gen := p.generation()
 	realms := p.cfg.Realms()
 	if realms == nil {
-		return route.Realisation{}, false
+		return route.Realisation{}, false, gen
 	}
-	planning, err := xrayconfig.NewRoutePlanning(realms)
+	built, err := xrayconfig.NewRoutePlanning(realms)
 	if err != nil {
-		return route.Realisation{}, false
+		return route.Realisation{}, false, gen
 	}
+	planning := plan{RoutePlanning: built, gen: gen}
 	facts, ok := factsOf(realms, key.tree)
 	if !ok {
-		return route.Realisation{}, false
+		return route.Realisation{}, false, gen
 	}
 	topology := planning.Topology()
 	node, ok := topology.Node(key.node)
 	if !ok {
-		return route.Realisation{}, false
+		return route.Realisation{}, false, gen
 	}
 	m, ok := membershipIn(node, key.tree)
 	if !ok || !usable(m.Decision) {
-		return route.Realisation{}, false
+		return route.Realisation{}, false, gen
 	}
 	direct := route.Candidates(key.tree, key.node, m, planning.Accept)
 	if len(direct) == 0 {
-		return route.Realisation{}, false
+		return route.Realisation{}, false, gen
 	}
 	p.mu.Lock()
 	var lastRelay route.NodeID
@@ -129,7 +149,7 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 		tries[index] = []route.HopPlan{hopOf(c, route.ShapeDirect)}
 	}
 	if index, _, ok := p.firstWorking(ctx, planning, key.tree, tries); ok {
-		return route.Realisation{Shape: route.ShapeDirect, Inbound: direct[index].Inbound.ID, Address: direct[index].Address}, true
+		return route.Realisation{Shape: route.ShapeDirect, Inbound: direct[index].Inbound.ID, Address: direct[index].Address}, true, gen
 	}
 	var refused refusals
 	for _, relay := range p.relays(ctx, planning, facts, key, m, lastRelay) {
@@ -143,17 +163,17 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 			} else {
 				choice, ok, why := p.tryMapping(ctx, planning, key, relay, direct, &refused)
 				if ok {
-					return choice, true
+					return choice, true, gen
 				}
 				fallback = why
 			}
 		}
 		if choice, ok := p.tryNested(ctx, planning, key, relay, direct); ok {
 			choice.Fallback = fallback
-			return choice, true
+			return choice, true, gen
 		}
 	}
-	return route.Realisation{Shape: route.ShapeNone, Reason: refused.reason()}, true
+	return route.Realisation{Shape: route.ShapeNone, Reason: refused.reason()}, true, gen
 }
 
 // refusals collects the codes transit nodes refused mappings with during
@@ -198,7 +218,7 @@ type relayChoice struct {
 // 13 §5.4) and reached directly from here. The one that last carried a
 // lane to the target comes first, then by the latency of this node's
 // trial; at most MaxRelays.
-func (p *Planner) relays(ctx context.Context, planning *xrayconfig.RoutePlanning, facts treeFacts, key targetKey, target route.Membership, lastRelay route.NodeID) []relayChoice {
+func (p *Planner) relays(ctx context.Context, planning plan, facts treeFacts, key targetKey, target route.Membership, lastRelay route.NodeID) []relayChoice {
 	topology := planning.Topology()
 	var candidates []relayChoice
 	for id, n := range topology.Nodes {
@@ -263,7 +283,7 @@ func (p *Planner) relays(ctx context.Context, planning *xrayconfig.RoutePlanning
 // on this relay. A mapped port that does not answer marks the relay
 // unmappable for MappingUnreachableFor. Without a mapping it says why, as a
 // route fallback code: refused, or unreachable.
-func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate, refused *refusals) (route.Realisation, bool, string) {
+func (p *Planner) tryMapping(ctx context.Context, planning plan, key targetKey, relay relayChoice, direct []route.Candidate, refused *refusals) (route.Realisation, bool, string) {
 	why := ""
 	for _, c := range direct {
 		listen, err := p.cfg.Mapper.Map(ctx, key.tree, identity.NodeID(relay.node), MapTarget{Node: identity.NodeID(key.node), Inbound: c.Inbound.ID, Address: c.Address, UDP: quic(c)})
@@ -272,6 +292,10 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 			var refusal *MapRefusal
 			if errors.As(err, &refusal) {
 				why = route.FallbackMappingRefused
+			} else if ctx.Err() == nil {
+				// The relay did not answer at all: a relay that rotated past
+				// this node drops its old account unanswered (12 §10.3).
+				p.trouble(key.tree)
 			}
 			if targetRefusal(err) && ctx.Err() == nil {
 				continue
@@ -293,7 +317,7 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 		}
 		p.mu.Lock()
 		state.listen, state.granted = "", time.Time{}
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && planning.gen == p.generation() {
 			p.unmappable[relayKey{tree: key.tree, node: relay.node}] = p.cfg.Now().Add(MappingUnreachableFor)
 		}
 		p.mu.Unlock()
@@ -308,7 +332,7 @@ const maxNestedTries = 2
 // tryNested tries the target nested inside a stream to relay (13 §6):
 // only over an inbound that can be nested (13 §6.3), in the order a hop is
 // derived.
-func (p *Planner) tryNested(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate) (route.Realisation, bool) {
+func (p *Planner) tryNested(ctx context.Context, planning plan, key targetKey, relay relayChoice, direct []route.Candidate) (route.Realisation, bool) {
 	tried := 0
 	for _, c := range direct {
 		if tried >= maxNestedTries || ctx.Err() != nil {
@@ -431,14 +455,16 @@ func (p *Planner) evaluateMapping(ctx context.Context, key mappingKey) {
 // the target it maps to, or why not with when to ask again.
 func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (string, route.MappingTarget, time.Duration) {
 	none := func(retry time.Duration) (string, route.MappingTarget, time.Duration) { return "", route.MappingTarget{}, retry }
+	gen := p.generation()
 	realms := p.cfg.Realms()
 	if realms == nil || p.cfg.Mapper == nil {
 		return none(TrialFailureTTL)
 	}
-	planning, err := xrayconfig.NewRoutePlanning(realms)
+	built, err := xrayconfig.NewRoutePlanning(realms)
 	if err != nil {
 		return none(TrialFailureTTL)
 	}
+	planning := plan{RoutePlanning: built, gen: gen}
 	facts, ok := factsOf(realms, key.tree)
 	if !ok || !facts.offersMapping(key.relay) || p.isUnmappable(key.tree, key.relay) {
 		return none(TrialFailureTTL)
@@ -476,6 +502,10 @@ func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (strin
 		}
 		hops := []route.HopPlan{relayHop(key.relay, relay, listen), hopOf(c, route.ShapeMapped)}
 		if _, ok := p.trial(ctx, planning, key.tree, hops); !ok {
+			if planning.gen != p.generation() {
+				// Tried with keys that were replaced meanwhile: ask again.
+				return none(time.Second)
+			}
 			if ctx.Err() == nil {
 				p.mu.Lock()
 				p.unmappable[relayKey{tree: key.tree, node: key.relay}] = p.cfg.Now().Add(MappingUnreachableFor)
@@ -490,7 +520,7 @@ func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (strin
 
 // firstWorking tries every hop list, at most MaxConcurrentTrials at once,
 // and returns the first in order that got through, with its latency.
-func (p *Planner) firstWorking(ctx context.Context, planning *xrayconfig.RoutePlanning, tree realm.TreeID, tries [][]route.HopPlan) (int, time.Duration, bool) {
+func (p *Planner) firstWorking(ctx context.Context, planning plan, tree realm.TreeID, tries [][]route.HopPlan) (int, time.Duration, bool) {
 	ok := make([]bool, len(tries))
 	latency := make([]time.Duration, len(tries))
 	var wg sync.WaitGroup
@@ -511,11 +541,11 @@ func (p *Planner) firstWorking(ctx context.Context, planning *xrayconfig.RoutePl
 }
 
 // trial tries hops once, or reuses a recent result (13 §4.4).
-func (p *Planner) trial(ctx context.Context, planning *xrayconfig.RoutePlanning, tree realm.TreeID, hops []route.HopPlan) (time.Duration, bool) {
+func (p *Planner) trial(ctx context.Context, planning plan, tree realm.TreeID, hops []route.HopPlan) (time.Duration, bool) {
 	key := trialKey(tree, hops)
 	now := p.cfg.Now()
 	p.mu.Lock()
-	if r, cached := p.trials[key]; cached {
+	if r, cached := p.trials[key]; cached && r.gen == planning.gen {
 		ttl := TrialFailureTTL
 		if r.ok {
 			ttl = TrialSuccessTTL
@@ -533,7 +563,7 @@ func (p *Planner) trial(ctx context.Context, planning *xrayconfig.RoutePlanning,
 	}
 	attempt, cancel := context.WithTimeout(ctx, TrialTimeout)
 	start := time.Now()
-	err := p.cfg.Trial.Try(attempt, planning, tree, hops)
+	err := p.cfg.Trial.Try(attempt, planning.RoutePlanning, tree, hops)
 	latency := p.elapsed(start, hops)
 	cancel()
 	<-p.sem
@@ -541,7 +571,7 @@ func (p *Planner) trial(ctx context.Context, planning *xrayconfig.RoutePlanning,
 		return 0, false
 	}
 	p.mu.Lock()
-	p.trials[key] = trialResult{ok: err == nil, at: p.cfg.Now(), latency: latency}
+	p.trials[key] = trialResult{ok: err == nil, at: p.cfg.Now(), latency: latency, gen: planning.gen}
 	p.mu.Unlock()
 	return latency, err == nil
 }

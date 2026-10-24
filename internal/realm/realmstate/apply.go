@@ -329,6 +329,9 @@ func (s *Store) adoptLocked(value *entry, current *level, decided outcome, now t
 	current.Chosen = decided.chosen
 	value.Leaving = false
 	value.Delivered = deliveredBy(record, value.ID)
+	// None of them told this node it took the new key yet: the copy opens
+	// only for a holder of the epoch before that receives the record.
+	value.Unconfirmed = slices.Clone(value.Delivered)
 	value.Debts = slices.DeleteFunc(value.Debts, func(d debt) bool { return settles(record.Header, d) })
 	value.event(rotationEvent(record, decided, now, value.Parent))
 	return true, nil

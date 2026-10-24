@@ -166,6 +166,16 @@ type entry struct {
 	// them that no longer recognises this one must be cut (10 §6), and a
 	// recognising member missing from it is handed the key.
 	Delivered []delivery `json:"delivered,omitempty"`
+	// Unconfirmed lists the members in Delivered not known to have taken
+	// the current key: they were sealed a copy (by the record that moved the
+	// realm to its epoch, or by a hand-over this node only saw), but none
+	// told this node it took it. A copy in a rotation opens only for a
+	// holder of the epoch before, and an ancestor member that did not hold
+	// it, or never received the record, would otherwise never be handed the
+	// key (15 last/*: C kept E's old epoch, or none). Missing lists them;
+	// RecordDelivered, on the recipient's answer, confirms them. Delivered
+	// still counts them, as the members a cut must rotate away from.
+	Unconfirmed []delivery `json:"unconfirmed,omitempty"`
 	// Debts lists rotations of ancestor realms that removed nodes or cut
 	// realms: this realm must rotate likewise (10 §3.5, 11 §10.4).
 	Debts []debt `json:"debts,omitempty"`
@@ -342,10 +352,10 @@ func validateEntry(e *entry) error {
 		return ErrCorruptState
 	case len(e.Members) > realm.MaxRealmMembers, len(e.PrevMembers) > realm.MaxRealmMembers, len(e.Events) > MaxEvents:
 		return ErrCorruptState
-	case len(e.Delivered) > MaxSealedCopies, len(e.Debts) > realm.MaxTreeRealms:
+	case len(e.Delivered) > MaxSealedCopies, len(e.Unconfirmed) > MaxSealedCopies, len(e.Debts) > realm.MaxTreeRealms:
 		return ErrCorruptState
 	}
-	for _, d := range e.Delivered {
+	for _, d := range slices.Concat(e.Delivered, e.Unconfirmed) {
 		if _, err := identity.ParseNodeID(string(d.Node)); err != nil || !d.As.Valid() || d.As == e.ID {
 			return ErrCorruptState
 		}
@@ -401,6 +411,7 @@ func cloneEntry(e *entry) *entry {
 	copied.RemovedBy = slices.Clone(e.RemovedBy)
 	copied.Events = slices.Clone(e.Events)
 	copied.Delivered = slices.Clone(e.Delivered)
+	copied.Unconfirmed = slices.Clone(e.Unconfirmed)
 	copied.Debts = slices.Clone(e.Debts)
 	return &copied
 }

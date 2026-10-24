@@ -155,7 +155,7 @@ func (c *meteredConn) Write(p []byte) (int, error) {
 		if err := c.clock.wait(c.lease.Context(), c.lease.policy.upload, want, true); err != nil {
 			return total, err
 		}
-		id, allowed, err := c.lease.reserve(true, want, false)
+		allowed, err := c.lease.meter(true, want, false)
 		if err != nil {
 			return total, err
 		}
@@ -163,11 +163,11 @@ func (c *meteredConn) Write(p []byte) (int, error) {
 		if n < 0 || n > allowed {
 			return total, ErrLedger
 		}
-		settleErr := c.lease.settle(id, n)
+		c.lease.refund(true, allowed-n)
 		total += n
 		p = p[n:]
-		if writeErr != nil || settleErr != nil {
-			return total, errors.Join(writeErr, settleErr)
+		if writeErr != nil {
+			return total, writeErr
 		}
 		if n != allowed {
 			return total, io.ErrShortWrite
@@ -200,11 +200,8 @@ func (c *meteredConn) Read(p []byte) (int, error) {
 	if err := c.clock.wait(c.lease.Context(), c.lease.policy.download, n, false); err != nil {
 		return 0, err
 	}
-	id, allowed, err := c.lease.reserve(false, n, false)
+	allowed, err := c.lease.meter(false, n, false)
 	if err != nil {
-		return 0, err
-	}
-	if err = c.lease.settle(id, allowed); err != nil {
 		return 0, err
 	}
 	copy(p, c.pending[:allowed])
@@ -279,12 +276,15 @@ func (c *meteredPacket) WriteTo(p []byte, to net.Addr) (int, error) {
 	if err := c.clock.wait(c.lease.Context(), c.lease.policy.upload, len(p), true); err != nil {
 		return 0, err
 	}
-	id, _, err := c.lease.reserve(true, len(p), true)
-	if err != nil {
+	if _, err := c.lease.meter(true, len(p), true); err != nil {
 		return 0, err
 	}
 	n, writeErr := c.PacketConn.WriteTo(p, to)
-	return n, errors.Join(writeErr, c.lease.settle(id, n))
+	if n < 0 || n > len(p) {
+		return 0, ErrLedger
+	}
+	c.lease.refund(true, len(p)-n)
+	return n, writeErr
 }
 func (c *meteredPacket) ReadFrom(p []byte) (int, net.Addr, error) {
 	if err := c.lease.beginIO(); err != nil {
@@ -311,12 +311,8 @@ func (c *meteredPacket) ReadFrom(p []byte) (int, net.Addr, error) {
 	if waitErr := c.clock.wait(c.lease.Context(), c.lease.policy.download, n, false); waitErr != nil {
 		return 0, from, waitErr
 	}
-	id, _, reserveErr := c.lease.reserve(false, n, true)
-	if reserveErr != nil {
-		return 0, from, reserveErr
-	}
-	if settleErr := c.lease.settle(id, n); settleErr != nil {
-		return 0, from, settleErr
+	if _, meterErr := c.lease.meter(false, n, true); meterErr != nil {
+		return 0, from, meterErr
 	}
 	copy(p, c.pending)
 	err := c.pendingErr

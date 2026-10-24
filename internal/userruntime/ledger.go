@@ -16,7 +16,10 @@ import (
 
 const maxLedgerBytes = 8 << 20
 const maxUsers = 16384
-const maxReservations = 4096
+
+// maxReservations allows every session a held credit in both directions
+// (credit.go).
+const maxReservations = 2 * maxSessions
 const maxCounter = uint64(1<<53 - 1)
 
 type Usage struct {
@@ -100,7 +103,7 @@ func validateLedger(l ledger, storeID string) error {
 	}
 	reserved := map[string]uint64{}
 	for id, r := range l.Reservations {
-		if !validID(id) || !validID(r.UserID) || r.Bytes == 0 || r.Bytes > maxPacket {
+		if !validID(id) || !validID(r.UserID) || r.Bytes == 0 || r.Bytes > max(maxPacket, maxCreditBlock) {
 			return ErrLedger
 		}
 		if _, ok := l.Users[r.UserID]; !ok {

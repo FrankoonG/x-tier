@@ -20,6 +20,7 @@ func (s *Service) Run(ctx context.Context) {
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
 	nextPull := map[realm.TreeID]time.Time{}
+	expedited := map[realm.TreeID]time.Time{}
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for {
@@ -28,7 +29,28 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case tree := <-s.expedite:
+			now := s.now()
+			if at, ok := expedited[tree]; ok && now.Sub(at) < ExpediteInterval {
+				continue
+			}
+			expedited[tree] = now
+			delete(nextPull, tree)
 		}
+	}
+}
+
+// Expedite brings tree's next exchange forward (at most once per
+// ExpediteInterval): a caller that sees its paths to members fail tells the
+// loop the realm may have rotated past this node. A member behind a NAT
+// learns of a rotation only by pulling (11 §10.6), and until it does every
+// connection it makes with the old epoch's accounts reaches catchup only, so
+// waiting for the next periodic pull would leave it without any path for up
+// to PullInterval (15 fault/relay-kicked). It never blocks.
+func (s *Service) Expedite(tree realm.TreeID) {
+	select {
+	case s.expedite <- tree:
+	default:
 	}
 }
 

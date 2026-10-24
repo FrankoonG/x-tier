@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -469,6 +470,87 @@ func TestPlannerForgetsAFailedRelaysTrials(t *testing.T) {
 	got := f.current(f.tn)
 	if got.Relay == route.NodeID(f.relays[0]) || got.Shape == route.ShapeNone {
 		t.Fatalf("realisation %+v after r1 died", got)
+	}
+}
+
+// A failed lane, and a transit node that does not answer a mapping request
+// at all, tell the realm service the tree may have rotated past this node
+// (OnTrouble); a refusal with a code is an answer and does not.
+func TestPlannerReportsTroubleToTheRealmService(t *testing.T) {
+	f := newPlanFixture(t)
+	var trouble []realm.TreeID
+	f.planner.cfg.OnTrouble = func(tree realm.TreeID) { trouble = append(trouble, tree) }
+	f.refuse[f.relays[0]] = "transit.capacity"
+	f.allow("direct r", "mapped r1@", "nested r1>")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNested {
+		t.Fatalf("realisation %+v", got)
+	}
+	if len(trouble) != 0 {
+		t.Fatalf("a refusal was reported as trouble: %v", trouble)
+	}
+	f.observe(route.HopPlan{Node: route.NodeID(f.relays[0]), InboundID: "r1-main", Address: "198.51.100.10:443", Shape: route.ShapeDirect},
+		route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeNested}).LaneFailed(errors.New("gone"))
+	if !slices.Equal(trouble, []realm.TreeID{f.tree()}) {
+		t.Fatalf("a failed lane reported %v", trouble)
+	}
+	g := newPlanFixture(t)
+	trouble = nil
+	g.planner.cfg.OnTrouble = func(tree realm.TreeID) { trouble = append(trouble, tree) }
+	g.planner.cfg.Mapper = MapperFunc(func(context.Context, realm.TreeID, identity.NodeID, MapTarget) (string, error) {
+		return "", errors.New("connection closed")
+	})
+	g.allow("direct r", "nested r1>")
+	if got := g.realise(g.tn); got.Shape != route.ShapeNested {
+		t.Fatalf("realisation %+v", got)
+	}
+	if len(trouble) == 0 || trouble[0] != g.tree() {
+		t.Fatalf("an unanswered mapping request reported %v", trouble)
+	}
+}
+
+// A search during which the realm keys changed is not decided: its trials
+// were built from the replaced keys. It runs again at once, and a trial
+// result of the old generation is not reused (15 fault/relay-kicked: a member
+// that caught up while it searched decided "no path" for a minute).
+func TestPlannerSearchesAgainWhenTheKeysChangeWhileItSearches(t *testing.T) {
+	f := newPlanFixture(t)
+	var gen atomic.Uint64
+	f.planner.cfg.Generation = gen.Load
+	// The first mapping request comes while the node catches up: its trial
+	// fails, as one built from the old keys does.
+	first := true
+	f.planner.cfg.Trial = TrialFunc(func(ctx context.Context, planning *xrayconfig.RoutePlanning, tree realm.TreeID, hops []route.HopPlan) error {
+		if first && len(hops) == 2 && hops[0].Shape == route.ShapeRelay {
+			first = false
+			gen.Add(1)
+			return errors.New("built from replaced keys")
+		}
+		return f.try(ctx, planning, tree, hops)
+	})
+	f.allow("direct r", "mapped r1@")
+	f.planner.Realise(f.tree(), route.NodeID(f.tn))
+	f.run()
+	if _, ok := f.planner.Realise(f.tree(), route.NodeID(f.tn)); ok {
+		t.Fatal("a search that ran across a key change was decided")
+	}
+	if f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {
+		t.Fatal("a trial built from replaced keys marked the relay's port unreachable")
+	}
+	f.run()
+	got, ok := f.planner.Realise(f.tree(), route.NodeID(f.tn))
+	if !ok || got.Shape != route.ShapeMapped || got.Relay != route.NodeID(f.relays[0]) {
+		t.Fatalf("realisation %+v %v after the search ran again", got, ok)
+	}
+	// Results of the old generation are tried again, not reused.
+	tried, _ := f.log()
+	direct := 0
+	for _, key := range tried {
+		if strings.HasPrefix(key, "direct t@") {
+			direct++
+		}
+	}
+	if direct < 4 {
+		t.Fatalf("the direct addresses were not tried again at the new generation: %v", tried)
 	}
 }
 

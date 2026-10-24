@@ -494,12 +494,13 @@ func (s *Service) catchupTree(ctx context.Context, tree realm.TreeID) {
 	if !ok || info.Role != realmstate.RoleMember || info.Status != realmstate.StatusBehind {
 		return
 	}
-	// Only members that moved past this node's epoch count as sources: one
-	// still at it has nothing to tell and must not end the catch-up.
+	// Only members that know of a rotation past this node's epoch count as
+	// sources: one still at it has nothing to tell and must not end the
+	// catch-up.
 	sources := map[identity.NodeID][]realmstate.RotationRecord{}
 	for _, p := range rawPeers(dir, s.now(), home, s.Self()) {
 		chain, err := s.fetchChain(ctx, home, info.Epoch, p)
-		if err != nil || chain.Epoch <= info.Epoch {
+		if err != nil || !movedPast(chain, info.Epoch) {
 			continue
 		}
 		sources[p.node] = chain.Records
@@ -513,6 +514,23 @@ func (s *Service) catchupTree(ctx context.Context, tree realm.TreeID) {
 		return
 	}
 	s.afterApplied(ctx, home, before, applied)
+}
+
+// movedPast reports whether a catch-up answer tells of a rotation past
+// epoch: the answering node holds a later epoch, or its chain has a record
+// leaving epoch or a later one. A node the rotation removed answers at the
+// epoch it was removed from, with the record that removed it (11 §10.5:
+// the removed node is one of the former members a catch-up asks).
+func movedPast(chain CatchupResponse, epoch realm.Epoch) bool {
+	if chain.Epoch > epoch {
+		return true
+	}
+	for _, record := range chain.Records {
+		if record.Header.FromEpoch >= epoch {
+			return true
+		}
+	}
+	return false
 }
 
 // fetchChain calls catchup on a peer with the key of id at epoch.

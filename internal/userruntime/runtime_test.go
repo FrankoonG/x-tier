@@ -132,16 +132,26 @@ func TestUserStreamQuotaCountsBothDirectionsAndAcceptedBytes(t *testing.T) {
 	if n != 5 || !errors.Is(err, ErrQuota) || string(response[:n]) != "reply" {
 		t.Fatal(n, err)
 	}
-	if view := m.Snapshot("alice"); view[0].UploadBytes != 4 || view[0].DownloadBytes != 5 || view[0].ChargedBytes != 9 {
+	// Every byte that moved is charged; the lease settles what it reserved
+	// later (credit.go).
+	if view := m.Snapshot("alice"); view[0].ChargedBytes != 9 || view[0].UploadBytes+view[0].DownloadBytes+view[0].ReservedBytes != 9 {
 		t.Fatal(view)
 	}
-	if sessions := m.Sessions("alice"); len(sessions) != 1 || sessions[0].MeteredUploadBytes != 4 || sessions[0].MeteredDownloadBytes != 5 || !sessions[0].MeteringHealthy {
-		t.Fatal("live flow counters differ from settled application bytes", sessions)
+	if sessions := m.Sessions("alice"); len(sessions) != 1 || sessions[0].MeteredUploadBytes > 4 || sessions[0].MeteredDownloadBytes > 5 || !sessions[0].MeteringHealthy {
+		t.Fatal("live flow counters count more than the settled application bytes", sessions)
 	}
 	if _, err = conn.Write([]byte("x")); !errors.Is(err, ErrQuota) {
 		t.Fatal(err)
 	}
+	// The refused write settled the upload credit: the live counter has it.
+	if sessions := m.Sessions("alice"); len(sessions) != 1 || sessions[0].MeteredUploadBytes != 4 {
+		t.Fatal("the settled upload is not counted", sessions)
+	}
 	_ = conn.Close()
+	// Closing settles the rest exactly.
+	if view := m.Snapshot("alice"); view[0].UploadBytes != 4 || view[0].DownloadBytes != 5 || view[0].ReservedBytes != 0 || view[0].ChargedBytes != 9 {
+		t.Fatal("close did not settle exactly", view)
+	}
 	select {
 	case <-server:
 	case <-time.After(time.Second):
