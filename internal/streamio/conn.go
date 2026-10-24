@@ -107,6 +107,9 @@ type Conn struct {
 	ioDone      chan struct{}
 	closed      chan struct{}
 
+	// ctx is the owner's context; its end closes the stream (New).
+	ctx context.Context
+
 	mu            sync.Mutex
 	changed       chan struct{}
 	closing       bool
@@ -142,7 +145,7 @@ func New(ctx context.Context, raw net.Conn, options Options) (*Conn, error) {
 		return nil, err
 	}
 	c := &Conn{
-		raw: raw, local: raw.LocalAddr(), remote: raw.RemoteAddr(), closeBudget: o.CloseBudget,
+		ctx: ctx, raw: raw, local: raw.LocalAddr(), remote: raw.RemoteAddr(), closeBudget: o.CloseBudget,
 		readBuffer: make([]byte, o.ReadBufferBytes), readScratch: make([]byte, o.ReadChunkBytes), writeBuffer: make([]byte, o.WriteChunkBytes),
 		writeGate: make(chan struct{}, 1), requests: make(chan writeRequest), changed: make(chan struct{}), closed: make(chan struct{}), done: make(chan struct{}), ioDone: make(chan struct{}),
 		readDone: make(chan struct{}), readIODone: make(chan struct{}),
@@ -277,6 +280,18 @@ func (c *Conn) readPump() {
 		n, err := c.raw.Read(buffer)
 		if n < 0 || n > len(buffer) {
 			n, err = 0, ErrInvalidIO
+		}
+		if err != nil {
+			if cause := c.ctx.Err(); cause != nil {
+				// The owner's context ended, and the raw stream with it (a
+				// carrier dialled under that context ends when it does).
+				// That is the close New promises, not the remote's EOF:
+				// readers must not see EOF only because this pump got there
+				// before the context's callback (TestCancelClosesAPending
+				// ReadEvenWhenRawEndsWithEOF).
+				c.startClose(cause)
+				return
+			}
 		}
 		if n == 0 && err == nil {
 			noProgress++
