@@ -15,6 +15,9 @@ const (
 	DomainIdentityPath         = "/v1/domain/identity"
 	DomainIdentityInitPath     = "/v1/domain/identity/init"
 	DomainSettingsPath         = "/v1/domain/settings"
+	// DomainStatusPath is the daemon status (GET /v1/status) as a domain
+	// read, so remote full control can read a node's runtime.
+	DomainStatusPath = "/v1/domain/status"
 	DomainInboundsPath         = "/v1/domain/inbounds"
 	DomainInboundStatePath     = "/v1/domain/inbounds/state"
 	DomainInboundProtocolsPath = "/v1/domain/inbound-protocols"
@@ -159,6 +162,7 @@ func init() {
 	// (11 §14.2). Status reads, settings, inbounds and reload are remote.
 	registerDomainRoutes(
 		DomainRoute{Path: DomainLocalPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
+		DomainRoute{Path: DomainStatusPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteAllowed},
 		DomainRoute{Path: DomainIdentityPath, Method: http.MethodGet, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
 		DomainRoute{Path: DomainIdentityInitPath, Method: http.MethodPost, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
 		DomainRoute{Path: DomainIdentityPath, Method: http.MethodPatch, Mutating: true, Secret: SecretNone, Reauth: ReauthNone, Remote: RemoteDenied},
@@ -219,6 +223,9 @@ type DomainError struct {
 	Preparations []MutationPreparation `json:"preparations,omitempty"`
 	// Operation is the 1-based position of the batch operation that failed.
 	Operation int `json:"operation,omitempty"`
+	// Nodes are the nodes a refusal names, when it names any: the nodes an
+	// adoption would put in two realms of one tree (10 §3.3).
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 type MutationPreparation struct {
@@ -244,6 +251,9 @@ type SettingsPatch struct {
 	MaxResponseBytes *int    `json:"max_response_bytes,omitempty"`
 	MaxCacheEntries  *int    `json:"max_cache_entries,omitempty"`
 	MaxFetchFanOut   *int    `json:"max_fetch_fan_out,omitempty"`
+	// Transit replaces the whole node-local transit setting (13 §5.9):
+	// {"serve", "port_mapping": {"enabled", "port_range"}, "kernel"}.
+	Transit json.RawMessage `json:"transit,omitempty"`
 }
 
 type SettingsUpdateRequest struct {

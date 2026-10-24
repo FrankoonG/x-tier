@@ -76,6 +76,16 @@ func Classify(args []string) (Operation, error) {
 		default:
 			return op, ErrCommand
 		}
+	case "transit":
+		switch action {
+		case "show":
+			op.Scope = "node.read"
+		case "set":
+			op.Scope = "node.write"
+			op.Mutation = true
+		default:
+			return op, ErrCommand
+		}
 	case "inbound":
 		switch action {
 		case "list", "protocols":

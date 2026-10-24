@@ -826,9 +826,20 @@ func (d *Daemon) xrayStatus() controlapi.XrayStatus {
 	if d.plane == nil {
 		return controlapi.XrayStatus{
 			State: controlapi.RuntimeStateUnavailable, Draining: []controlapi.XrayGenerationStatus{}, Inbounds: []controlapi.XrayInboundStatus{}, NodeRefusals: []controlapi.NodeRefusal{},
+			NodePrincipals: []controlapi.NodePrincipalCount{}, AuthFailures: xrayAuthFailures(),
 		}
 	}
 	return xrayStatusFrom(d.plane.Status())
+}
+
+// xrayAuthFailures is the process's count of credentials Xray refused.
+func xrayAuthFailures() []controlapi.XrayAuthFailure {
+	rows := xrayrt.AuthFailures()
+	out := make([]controlapi.XrayAuthFailure, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, controlapi.XrayAuthFailure{Protocol: row.Protocol, Count: row.Count})
+	}
+	return out
 }
 
 func xrayStatusFrom(planeStatus dataplane.Status) controlapi.XrayStatus {
@@ -858,6 +869,13 @@ func xrayStatusFrom(planeStatus dataplane.Status) controlapi.XrayStatus {
 		EgressAuthorizationSources:  planeStatus.EgressAuthorizationSources,
 		EgressAuthorizationDenials:  planeStatus.EgressAuthorizationDenials,
 		NodeRefusals:                make([]controlapi.NodeRefusal, 0, len(planeStatus.NodeRefusals)),
+		NodePrincipals:              make([]controlapi.NodePrincipalCount, 0, len(planeStatus.PrincipalCounts)),
+		AuthFailures:                xrayAuthFailures(),
+	}
+	for _, count := range planeStatus.PrincipalCounts {
+		result.NodePrincipals = append(result.NodePrincipals, controlapi.NodePrincipalCount{Inbound: count.InboundTag,
+			Tree: string(count.Tree), Realm: string(count.Realm), Class: string(count.Class), Grantee: string(count.Grantee),
+			Tier: string(count.Tier), Carriers: count.Carriers, Connections: count.Connections, Refused: count.Refused})
 	}
 	for _, refusal := range planeStatus.NodeRefusals {
 		result.NodeRefusals = append(result.NodeRefusals, controlapi.NodeRefusal{Inbound: refusal.InboundTag, Reason: refusal.Reason, Count: refusal.Count})

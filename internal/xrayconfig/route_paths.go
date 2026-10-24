@@ -52,9 +52,10 @@ type RouteRealms struct {
 }
 
 // Idle timeouts of a carrier's tunnel (13 §9.5). Rendr keeps a passive
-// session for NoPathGrace + PingIdle + DeadMax + 5 s (34 s by default) while
-// it waits for a carrier; a tunnel that times out first ends the session it
-// should have carried through the outage.
+// session for NoPathGrace + PingIdle + DeadMax + 5 s (59 s with X-Tier's
+// 40 s NoPathGrace, rendradapter.runtimeConfig) while it waits for a
+// carrier; a tunnel that times out first ends the session it should have
+// carried through the outage.
 const (
 	// MinCarrierIdle is the least idle timeout any tunnel under a carrier
 	// may have: Xray's connIdle and a QUIC connection's idle timeout.

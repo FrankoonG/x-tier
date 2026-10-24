@@ -85,7 +85,7 @@ func TestDomainRouteIntentsCRUDBindingAndExplain(t *testing.T) {
 	expectDomainError(t, "peak strategy", status, body, http.StatusUnprocessableEntity, "config.route_strategy_unsupported")
 	badPaths := controlapi.RouteIntentPutRequest{DomainMutationRequest: domainMutationRequest(1, "95000000000000000000000000000005"), Create: true, RouteIntent: controlapi.RouteIntentInput{ID: "laned", Name: "Laned", TerminalNodeID: terminal, Networks: []string{"tcp"}, Strategy: "race", Paths: []controlapi.RoutePathInput{{ID: "lane-a", Hops: []controlapi.RouteHopInput{{NodeID: cfg.Node.NodeID}, {NodeID: terminal}}}}}}
 	status, body = requestDomain(t, server, http.MethodPut, controlapi.DomainRouteIntentsPath, badPaths)
-	expectDomainError(t, "path through the local node", status, body, http.StatusUnprocessableEntity, "config.route_paths_invalid")
+	expectDomainError(t, "path through the local node", status, body, http.StatusUnprocessableEntity, "route.path_cycle")
 
 	// Binding: stale refused, then applied; unbinding needs DELETE.
 	bind := controlapi.RouteBindRequest{DomainMutationRequest: domainMutationRequest(0, "95000000000000000000000000000006"), InboundID: "user-entry", RouteIntentID: "office"}

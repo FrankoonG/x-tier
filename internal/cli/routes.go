@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 )
@@ -18,6 +19,30 @@ type RouteRuntime interface {
 	DirectRouteStatus(context.Context, string) (any, error)
 }
 type routeRuntimeKey struct{}
+
+// RouteChecker is a route runtime that checks a route intent against the
+// realm tree before it is saved (xrayconfig.CheckRouteIntent) and plans it
+// for route explain (xrayconfig.PlanRouteIntent).
+type RouteChecker interface {
+	CheckRouteIntent(cfg configstore.Config, id string) error
+	PlanRouteIntent(cfg configstore.Config, id string) error
+}
+
+// ExplainPlanning adds the refusal of planning the route against the realm
+// trees to explain's payload: configured_error is its code and
+// planning_error says which path and hop (13 §7.2).
+func ExplainPlanning(payload map[string]any, runtime any, cfg configstore.Config, id string) {
+	checker, ok := runtime.(RouteChecker)
+	if !ok {
+		return
+	}
+	var compile *route.CompileError
+	if err := checker.PlanRouteIntent(cfg, id); errors.As(err, &compile) {
+		payload["configured_candidate_available"] = false
+		payload["configured_error"] = compile.Code
+		payload["planning_error"] = map[string]any{"code": compile.Code, "path_id": compile.Path, "node_id": string(compile.Node)}
+	}
+}
 
 func WithRouteRuntime(ctx context.Context, runtime RouteRuntime) context.Context {
 	return context.WithValue(ctx, routeRuntimeKey{}, runtime)
@@ -72,6 +97,9 @@ func localRoute(g globals, args []string, out io.Writer) error {
 			payload["bound_inbounds"] = bound
 			payload["runtime"] = nil
 			if g.ctx != nil {
+				if resolveErr == nil {
+					ExplainPlanning(payload, g.ctx.Value(routeRuntimeKey{}), cfg, args[1])
+				}
 				if runtime, ok := g.ctx.Value(routeRuntimeKey{}).(RouteRuntime); ok {
 					view, err := runtime.DirectRouteStatus(g.ctx, args[1])
 					if err != nil {
@@ -144,6 +172,13 @@ func localRoute(g globals, args []string, out io.Writer) error {
 		}
 		if err = compileRouteDraft(g, next); err != nil {
 			return nil, err
+		}
+		if action == "put" && g.ctx != nil {
+			if checker, ok := g.ctx.Value(routeRuntimeKey{}).(RouteChecker); ok {
+				if err = checker.CheckRouteIntent(next, id); err != nil {
+					return nil, err
+				}
+			}
 		}
 		*cfg = next
 		return map[string]any{"action": "route-" + action, "id": id, "inbound_id": inboundID}, nil

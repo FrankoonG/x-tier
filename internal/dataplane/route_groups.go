@@ -2,12 +2,18 @@ package dataplane
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 	"github.com/FrankoonG/x-tier/internal/xrayrt"
 )
+
+// ErrRouteNotReady refuses a session on a route that has no way to its
+// terminal yet, or none at all.
+var ErrRouteNotReady = errors.New("dataplane: route is not ready")
 
 func releaseCarrierTree(b *rendradapter.CarrierBinding) {
 	if b == nil {
@@ -26,7 +32,18 @@ func releaseCarrierTree(b *rendradapter.CarrierBinding) {
 // A lane through intermediate hops dials the last outbound of its nested
 // chain (xrayconfig, 13 §6.1), which reaches the path's terminal itself.
 // Lanes through a common intermediate node share a fate group (13 §9.4).
+//
+// A route with no path to its terminal, or whose way the transit planner
+// has not decided yet, refuses the session at once: its outbound only
+// drops bytes, and a session through it would wait out Rendr's
+// NoPathGrace before failing (15 transit/no-path: an explicit failure,
+// not a timeout).
 func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, binding xrayconfig.DirectRouteBinding, network string, first *xrayrt.StreamLease, release func() error) (*rendradapter.CarrierBinding, error) {
+	switch binding.State {
+	case xrayconfig.RouteStateUnavailable, xrayconfig.RouteStateWaitingForTransit:
+		_ = release()
+		return nil, fmt.Errorf("%w: %s", ErrRouteNotReady, binding.State)
+	}
 	if len(binding.Lanes) == 0 {
 		raw := &rendradapter.CarrierBinding{Dial: func(attempt context.Context) (net.Conn, error) {
 			if ctx.Err() != nil {

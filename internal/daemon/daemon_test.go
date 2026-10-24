@@ -1669,6 +1669,10 @@ func TestXrayStatusReflectsObservedRuntimeAndFailStop(t *testing.T) {
 		running.EgressAuthorizationDigest != hex.EncodeToString(authorizationDigest[:]) {
 		t.Fatalf("running Xray status = %+v", running)
 	}
+	// Every status names the credentials Xray refused, by protocol (15 §10).
+	if len(running.AuthFailures) == 0 {
+		t.Fatalf("running Xray status has no auth_failures rows: %+v", running)
+	}
 	failStopped := xrayStatusFrom(dataplane.Status{State: "running", FailStopped: true, Xray: observed})
 	if failStopped.State != controlapi.RuntimeStateFailed || !failStopped.FailStopped || failStopped.Current == nil {
 		t.Fatalf("fail-stopped Xray status = %+v", failStopped)

@@ -242,6 +242,7 @@ func (s *Service) runJobs(ctx context.Context, tree realm.TreeID, jobs []pushJob
 				return
 			}
 			defer sess.Close()
+			missed := false
 			for _, job := range batch {
 				var response PushResponse
 				if sess.call(ctx, PathPush, job.request, &response) != nil {
@@ -250,10 +251,37 @@ func (s *Service) runJobs(ctx context.Context, tree realm.TreeID, jobs []pushJob
 				if ack != nil {
 					ack(job, response)
 				}
+				if rotatesOwnRealm([]pushJob{job}) && response.Rotations < len(job.request.Rotations) {
+					missed = true
+				}
+			}
+			if missed {
+				// A member of the rotated realm did not take every record:
+				// one that could not place the writer yet (an adoption just
+				// before the cascade) keeps it parked. The view follows on
+				// the same session, at the old epoch it still runs, and the
+				// record is taken once the view places the writer (15
+				// last/*: e1 stuck at E's old epoch, seeing only D). After
+				// the records, not before: a holder that saw the new rosters
+				// before the cascade could no longer place the realm.
+				_ = s.pushDirectory(ctx, tree, sess, nil)
 			}
 		}()
 	}
 	wg.Wait()
+}
+
+// rotatesOwnRealm reports whether a job of batch delivers a rotation of the
+// realm its peer is a member of.
+func rotatesOwnRealm(batch []pushJob) bool {
+	for _, job := range batch {
+		for _, record := range job.request.Rotations {
+			if record.Header.Realm == job.realm {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // writeBatch writes a rotation with first, if given, then every cascade the

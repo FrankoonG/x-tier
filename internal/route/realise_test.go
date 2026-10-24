@@ -1,7 +1,9 @@
 package route
 
 import (
+	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,6 +14,8 @@ import (
 type fakeRealiser struct {
 	realisations map[NodeID]Realisation
 	mappings     map[NodeID]string
+	// targets answers a mapping with another target than asked for.
+	targets map[NodeID]MappingTarget
 	stale        []NodeID
 	asked        []MappingTarget
 	observed     []PathPlan
@@ -22,10 +26,13 @@ func (f *fakeRealiser) Realise(_ realm.TreeID, target NodeID) (Realisation, bool
 	return r, ok
 }
 
-func (f *fakeRealiser) Mapping(_ realm.TreeID, relay NodeID, next MappingTarget) (string, bool) {
+func (f *fakeRealiser) Mapping(_ realm.TreeID, relay NodeID, next MappingTarget) (string, MappingTarget, bool) {
 	f.asked = append(f.asked, next)
 	listen, ok := f.mappings[relay]
-	return listen, ok
+	if target, moved := f.targets[relay]; moved {
+		return listen, target, ok
+	}
+	return listen, next, ok
 }
 
 func (f *fakeRealiser) Stale(_ realm.TreeID, target NodeID) { f.stale = append(f.stale, target) }
@@ -61,14 +68,16 @@ func exampleTransit() (exampleTree, Topology) {
 	return x, topo
 }
 
-func TestRealiseLeavesAnUndecidedTargetAsPlanned(t *testing.T) {
+// An undecided target holds the route: it stays as planned, is observed,
+// and the route waits for the planner (13 §4.1).
+func TestRealiseWaitsForAnUndecidedTarget(t *testing.T) {
 	_, topo := exampleTransit()
 	plan := planFor(t, topo, single("D2", path("auto", "D2")))
 	before := plan.Paths[0].Hops[0]
 	r := &fakeRealiser{}
 	observers, err := Realise(topo, &plan, r, nil)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrRealisationPending) {
+		t.Fatalf("err=%v, want pending", err)
 	}
 	if len(plan.Paths[0].Hops) != 1 || !reflect.DeepEqual(plan.Paths[0].Hops[0], before) || len(observers) != 1 || observers[0] == nil {
 		t.Fatalf("plan=%+v observers=%v", plan, observers)
@@ -95,7 +104,8 @@ func TestRealiseAutomaticShapes(t *testing.T) {
 			[]HopPlan{{Node: "C2", Address: "203.0.113.10:41234", Shape: ShapeRelay}, {Node: "D2", InboundID: "node-main", Address: "10.0.0.20:443", Shape: ShapeMapped}},
 		},
 		"nested through C2": {
-			Realisation{Shape: ShapeNested, Relay: "C2", RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-quic", Address: "203.0.113.10:8443"},
+			Realisation{Shape: ShapeNested, Relay: "C2", RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-quic", Address: "203.0.113.10:8443",
+				Fallback: FallbackMappingUnreachable},
 			[]HopPlan{{Node: "C2", InboundID: "node-main", Address: "203.0.113.10:443", Shape: ShapeDirect}, {Node: "D2", InboundID: "node-quic", Address: "203.0.113.10:8443", Shape: ShapeNested}},
 		},
 	} {
@@ -121,12 +131,17 @@ func TestRealiseAutomaticShapes(t *testing.T) {
 			if plan.Paths[0].RendrTerminal != "D2" || len(r.observed) != 1 || len(r.observed[0].Hops) != len(tc.want) {
 				t.Fatalf("terminal %q observed %+v", plan.Paths[0].RendrTerminal, r.observed)
 			}
+			// A nesting that falls back from the relay's mapping says so.
+			if plan.Paths[0].Fallback != tc.choice.Fallback {
+				t.Fatalf("fallback %q, want %q", plan.Paths[0].Fallback, tc.choice.Fallback)
+			}
 		})
 	}
 }
 
 // A realisation the directory no longer supports is not used: the path
-// stays as planned and the planner hears about it.
+// stays as planned, the planner hears about it and the route waits for its
+// next choice.
 func TestRealiseRefusesAStaleChoice(t *testing.T) {
 	_, topo := exampleTransit()
 	quiet := topo.Nodes["C2"]
@@ -149,8 +164,8 @@ func TestRealiseRefusesAStaleChoice(t *testing.T) {
 			before := plan.Paths[0].Hops[0]
 			r := &fakeRealiser{realisations: map[NodeID]Realisation{"D2": choice}}
 			accept := func(c Candidate) bool { return c.Node != "P1" }
-			if _, err := Realise(topo, &plan, r, accept); err != nil {
-				t.Fatal(err)
+			if _, err := Realise(topo, &plan, r, accept); !errors.Is(err, ErrRealisationPending) {
+				t.Fatalf("err=%v, want pending", err)
 			}
 			if len(plan.Paths[0].Hops) != 1 || !reflect.DeepEqual(plan.Paths[0].Hops[0], before) || len(r.stale) != 1 || r.stale[0] != "D2" {
 				t.Fatalf("hops=%+v stale=%v", plan.Paths[0].Hops, r.stale)
@@ -261,10 +276,57 @@ func TestFateGroupsJoinPathsThroughACommonNode(t *testing.T) {
 	if name := FateGroupName(long); len(name) != 18 || name != FateGroupName(long) {
 		t.Fatalf("name %q", name)
 	}
+	// Under a selector nothing warns; under a bond every path whose group
+	// another path shares does (13 §9.4).
+	for _, p := range plan.Paths {
+		if len(p.Warnings) != 0 {
+			t.Fatalf("selector path %s warns %v", p.ID, p.Warnings)
+		}
+	}
+	plan.Strategy = StrategyBond
+	AssignFateGroups(&plan)
+	for _, p := range plan.Paths {
+		shared := p.ID == "via-r2" || p.ID == "via-r2-r3" || p.ID == "via-r3"
+		if got := slices.Contains(p.Warnings, WarningFateGroupShared); got != shared {
+			t.Fatalf("bond path %s warnings %v, shared %v", p.ID, p.Warnings, shared)
+		}
+	}
 	// Recomputing on a changed plan drops a group that no longer applies.
 	plan.Paths[1].Hops = []HopPlan{hop("T")}
 	AssignFateGroups(&plan)
 	if plan.Paths[1].FateGroup != "" {
 		t.Fatalf("stale group %q", plan.Paths[1].FateGroup)
+	}
+	if again := plan.Paths[2].Warnings; len(again) != 1 {
+		t.Fatalf("recomputing repeated a warning: %v", again)
+	}
+}
+
+// A hand-written path's relay may map to another published address of the
+// hop after it than the one derived, when it could not verify that one
+// (13 §5.4, §7.2): the hop then speaks to the inbound at that address.
+func TestRealiseTakesTheAddressTheRelayMapsTo(t *testing.T) {
+	_, topo := exampleTransit()
+	plan := planFor(t, topo, single("D2", path("hand", "C2", "D2")))
+	if plan.Paths[0].Hops[1].Address != "203.0.113.10:443" {
+		t.Fatalf("derived %+v", plan.Paths[0].Hops[1])
+	}
+	r := &fakeRealiser{mappings: map[NodeID]string{"C2": "203.0.113.10:41234"},
+		targets: map[NodeID]MappingTarget{"C2": {Node: "D2", Inbound: "node-main", Address: "10.0.0.20:443"}}}
+	if _, err := Realise(topo, &plan, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	hops := plan.Paths[0].Hops
+	if hops[0].Shape != ShapeRelay || hops[1].Shape != ShapeMapped || hops[1].Address != "10.0.0.20:443" || hops[1].InboundID != "node-main" || hops[1].Node != "D2" {
+		t.Fatalf("hops=%+v", hops)
+	}
+	// An address the node never published is not taken.
+	plan = planFor(t, topo, single("D2", path("hand", "C2", "D2")))
+	r.targets["C2"] = MappingTarget{Node: "D2", Inbound: "node-main", Address: "192.0.2.9:443"}
+	if _, err := Realise(topo, &plan, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	if hops := plan.Paths[0].Hops; hops[0].Shape == ShapeRelay || hops[1].Address != "203.0.113.10:443" {
+		t.Fatalf("a foreign target was used: %+v", hops)
 	}
 }

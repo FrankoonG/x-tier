@@ -190,6 +190,13 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 	}
 	holders := holderSet(value, s.membersAt(value, from), from == value.Epoch, view)
 	if _, holds := holders[header.Initiator.NodeID]; !holds {
+		// Under a parent the view may not reach every ancestor yet (an
+		// adoption just made): a writer it does not place at all is not
+		// judged now. A top-level realm's holders are all known here.
+		listed, inView := view.Tree.Realm(value.ID)
+		if _, placed := view.Tree.RealmOf(header.Initiator.NodeID); !placed && inView && listed.Parent != "" {
+			return false, ErrWriterNotPlaced
+		}
 		return reject("not_a_holder")
 	}
 	if tip := value.tip(from); header.Prev != "" && tip != "" && header.Prev != tip {
@@ -323,11 +330,14 @@ func (s *Store) adoptLocked(value *entry, current *level, decided outcome, now t
 	value.Leaving = false
 	value.Delivered = deliveredBy(record, value.ID)
 	value.Debts = slices.DeleteFunc(value.Debts, func(d debt) bool { return settles(record.Header, d) })
-	value.event(rotationEvent(record, decided, now))
+	value.event(rotationEvent(record, decided, now, value.Parent))
 	return true, nil
 }
 
-func rotationEvent(record RotationRecord, decided outcome, now time.Time) Event {
+// rotationEvent is the event of an adopted rotation. parent is the realm's
+// parent before it: a release or a detach names the parent it left
+// (15 tree/release-detach: both sides record it).
+func rotationEvent(record RotationRecord, decided outcome, now time.Time, parent realm.RealmID) Event {
 	header := record.Header
 	event := Event{At: now, Actor: header.Initiator.NodeID, Nodes: decided.removed, Cause: header.Cause, FromEpoch: header.FromEpoch, ToEpoch: header.ToEpoch}
 	switch header.Cause {
@@ -339,6 +349,10 @@ func rotationEvent(record RotationRecord, decided outcome, now time.Time) Event 
 		event.Kind = EventReset
 	case CauseResolve:
 		event.Kind = EventResolved
+	case CauseRelease:
+		event.Kind, event.Realm = EventReleasedFrom, parent
+	case CauseDetach:
+		event.Kind, event.Realm = EventDetached, parent
 	default:
 		event.Kind = EventRotated
 	}
@@ -385,6 +399,7 @@ func (s *Store) removeSelfLocked(value *entry, current *level, decided outcome, 
 			kind = EventLeft
 		}
 		value.event(Event{At: now, Kind: kind, Actor: by[0], Nodes: by, FromEpoch: current.From, ToEpoch: current.From + 1})
+		s.noteCutLocked(value, current, decided, by, now)
 	}
 	value.Status, value.RemovedBy, value.Leaving = status, by, false
 	value.RemovedAt = current.AcceptedAt
@@ -396,6 +411,39 @@ func (s *Store) removeSelfLocked(value *entry, current *level, decided outcome, 
 		s.keys.forget(value.ID)
 		value.KeysDropped = true
 	}
+}
+
+// noteCutLocked records, on this node's own realm, that value, held as an
+// ancestor, left below it by a release or a detach (11 §11.3, 15
+// tree/release-detach: both sides record it; the member that released it
+// records it itself). A cut by a last-layer mark is the mark's event.
+func (s *Store) noteCutLocked(value *entry, current *level, decided outcome, by []identity.NodeID, now time.Time) {
+	if value.Role != RoleAncestor || len(decided.cut) == 0 {
+		return
+	}
+	record, ok := current.record(decided.chosen)
+	if !ok {
+		return
+	}
+	kind := EventKind("")
+	switch record.Header.Cause {
+	case CauseRelease:
+		kind = EventReleased
+	case CauseDetach:
+		kind = EventDetached
+	default:
+		return
+	}
+	own := s.ownRealmLocked(value.Tree)
+	if own == nil || !slices.Contains(decided.cut, own.ID) {
+		return
+	}
+	for _, e := range own.Events {
+		if e.Kind == kind && e.Realm == value.ID && e.ToEpoch == current.From+1 {
+			return
+		}
+	}
+	own.event(Event{At: now, Kind: kind, Actor: by[0], Realm: value.ID, FromEpoch: current.From, ToEpoch: current.From + 1})
 }
 
 // Catchup applies the rotation chain fetched from other members after this
@@ -460,7 +508,7 @@ func (s *Store) Catchup(id realm.RealmID, sources map[identity.NodeID][]Rotation
 		for _, record := range batch {
 			ok, err := s.addRecordLocked(value, record, view, true)
 			added = added || ok
-			if err != nil && !errors.Is(err, errSecurityEvent) && !errors.Is(err, ErrRejected) {
+			if err != nil && !errors.Is(err, errSecurityEvent) && !errors.Is(err, ErrRejected) && !errors.Is(err, ErrWriterNotPlaced) {
 				return Applied{}, err
 			}
 		}

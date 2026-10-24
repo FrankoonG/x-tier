@@ -26,6 +26,7 @@ func (h credentialRedactingHandler) Handle(message xlog.Message) {
 	if message == nil {
 		return
 	}
+	countAuthFailure(message)
 	text := message.String()
 	if uuidText.MatchString(text) {
 		message = redactedLogMessage(uuidText.ReplaceAllString(text, "[REDACTED]"))

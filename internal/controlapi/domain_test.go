@@ -45,6 +45,7 @@ func TestDomainRouteSetIsClosedAndVersioned(t *testing.T) {
 
 var expectedDomainRoutes = []string{
 	"GET /v1/domain/local",
+	"GET /v1/domain/status",
 	"GET /v1/domain/identity",
 	"POST /v1/domain/identity/init",
 	"PATCH /v1/domain/identity",

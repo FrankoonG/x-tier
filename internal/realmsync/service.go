@@ -177,6 +177,9 @@ type Service struct {
 	reconciling    map[realm.TreeID]bool
 	reconcileAgain map[realm.TreeID]bool
 	suspects       map[realm.RealmID]map[identity.NodeID]time.Time
+	// parked keeps rotation records whose writer the view does not place
+	// yet (parked.go).
+	parked parkedRotations
 
 	pushMu      sync.Mutex
 	pushPending map[realm.TreeID]bool
@@ -538,6 +541,10 @@ func (s *Service) ingest(ctx context.Context, tree realm.TreeID, source realmdir
 		// The tree may have changed: a link, a mark, a grant, a new
 		// holder (reconcileTree).
 		s.scheduleReconcile(tree)
+	}
+	if result.Applied > 0 {
+		// The view may place the writer of a parked rotation now.
+		s.retryParked(ctx, tree)
 	}
 	return result, err
 }

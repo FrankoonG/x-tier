@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 	"sync"
@@ -13,11 +12,16 @@ import (
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
 	"github.com/FrankoonG/x-tier/internal/realmsync"
+	"github.com/FrankoonG/x-tier/internal/route"
 )
 
 // Link sampling (16 §3.3, §4.7; 15 egress/unavailable-visible): how this
 // node currently reaches each realm member it can see, measured by opening
-// a TCP connection to the member's first published stream inbound. The
+// a TCP connection to the member's published stream inbound addresses in
+// the order a route tries them (13 §4.2: public before private): the link
+// is up when any of them answers. A member with a public card and a private
+// one publishes both, and a node that only reaches the public one must not
+// read the member as down because the private one sorts first. The
 // directory alone cannot say it: presence lasts five minutes and directory
 // changes never recompile routes (12 §6.1), so a stopped exit would look
 // usable for minutes. A sample carries no credential and never authenticates;
@@ -33,9 +37,12 @@ const (
 	linkNewTargetPoll  = 2 * time.Second
 	linkSampleTimeout  = 5 * time.Second
 	// linkSampleLimit bounds the members sampled per round, and
-	// linkSampleParallel the connections open at once.
+	// linkSampleParallel the members sampled at once.
 	linkSampleLimit    = 256
 	linkSampleParallel = 8
+	// linkAddressLimit bounds the addresses of one member a sample dials,
+	// all at once.
+	linkAddressLimit = 8
 )
 
 // Route health words (route explain, lane_health).
@@ -104,10 +111,11 @@ func (l *linkSamples) all() map[identity.NodeID]linkSample {
 	return out
 }
 
-// linkTarget is one member and the address its link is sampled at.
+// linkTarget is one member and the addresses its link is sampled at, in
+// the order a route would try them.
 type linkTarget struct {
-	node    identity.NodeID
-	address string
+	node      identity.NodeID
+	addresses []string
 }
 
 // linkTargets lists every other member in view with a dialable stream
@@ -121,9 +129,9 @@ func linkTargets(self identity.NodeID, views []realmdir.View) []linkTarget {
 				if seen[member.Node] || len(out) >= linkSampleLimit {
 					continue
 				}
-				if address, ok := linkAddress(member.Inbounds); ok {
+				if addresses := linkAddresses(member.Inbounds); len(addresses) > 0 {
 					seen[member.Node] = true
-					out = append(out, linkTarget{node: member.Node, address: address})
+					out = append(out, linkTarget{node: member.Node, addresses: addresses})
 				}
 			}
 		}
@@ -131,18 +139,23 @@ func linkTargets(self identity.NodeID, views []realmdir.View) []linkTarget {
 	return out
 }
 
-// linkAddress is the first published address a TCP connection can test:
-// a stream inbound (not Hysteria 2's QUIC) under the client dial rule. A
-// sample is never sent to a loopback or link-local address, which the rule
-// allows for isolated plaintext test endpoints: a member could otherwise
-// make this node probe its own local services every interval.
-func linkAddress(inbounds []realmdir.InboundLocator) (string, bool) {
+// linkAddresses are the published addresses a TCP connection can test:
+// those of stream inbounds (not Hysteria 2's QUIC) under the client dial
+// rule, public addresses before private ones and otherwise in published
+// order (route.Candidates orders a hop's addresses the same way), at most
+// linkAddressLimit. A sample is never sent to a loopback or link-local
+// address, which the rule allows for isolated plaintext test endpoints: a
+// member could otherwise make this node probe its own local services every
+// interval.
+func linkAddresses(inbounds []realmdir.InboundLocator) []string {
+	var public, private []string
+	seen := map[string]bool{}
 	for _, inbound := range inbounds {
 		if !inbound.Network.Stream || inbound.Transport.Type == "quic" {
 			continue
 		}
 		for _, locator := range inbound.Locators {
-			if realmsync.DialableAddress(inbound, locator.Address) != nil {
+			if seen[locator.Address] || realmsync.DialableAddress(inbound, locator.Address) != nil {
 				continue
 			}
 			if host, _, err := net.SplitHostPort(locator.Address); err == nil {
@@ -150,13 +163,23 @@ func linkAddress(inbounds []realmdir.InboundLocator) (string, bool) {
 					continue
 				}
 			}
-			return locator.Address, true
+			seen[locator.Address] = true
+			if route.PublicAddress(locator.Address) {
+				public = append(public, locator.Address)
+			} else {
+				private = append(private, locator.Address)
+			}
 		}
 	}
-	return "", false
+	out := append(public, private...)
+	if len(out) > linkAddressLimit {
+		out = out[:linkAddressLimit]
+	}
+	return out
 }
 
-// sampleLinks measures every target once, linkSampleParallel at a time.
+// sampleLinks measures every target once, linkSampleParallel targets at a
+// time.
 func sampleLinks(ctx context.Context, targets []linkTarget, dial func(context.Context, string) (net.Conn, error), now func() time.Time) map[identity.NodeID]linkSample {
 	out := make(map[identity.NodeID]linkSample, len(targets))
 	var mu sync.Mutex
@@ -168,16 +191,8 @@ func sampleLinks(ctx context.Context, targets []linkTarget, dial func(context.Co
 		go func(target linkTarget) {
 			defer wg.Done()
 			defer func() { <-limit }()
-			attempt, cancel := context.WithTimeout(ctx, linkSampleTimeout)
-			defer cancel()
-			start := now()
-			conn, err := dial(attempt, target.address)
-			sample := linkSample{healthy: err == nil, at: now()}
-			if err == nil {
-				sample.latency = sample.at.Sub(start)
-				_ = conn.Close()
-			}
-			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			sample, ok := sampleLink(ctx, target, dial, now)
+			if !ok {
 				return
 			}
 			mu.Lock()
@@ -187,6 +202,35 @@ func sampleLinks(ctx context.Context, targets []linkTarget, dial func(context.Co
 	}
 	wg.Wait()
 	return out
+}
+
+// sampleLink dials every address of target at once: the link is healthy
+// when any answers, with the latency of the first that did. False when ctx
+// ended before an answer.
+func sampleLink(ctx context.Context, target linkTarget, dial func(context.Context, string) (net.Conn, error), now func() time.Time) (linkSample, bool) {
+	attempt, cancel := context.WithTimeout(ctx, linkSampleTimeout)
+	defer cancel()
+	start := now()
+	answers := make(chan error, len(target.addresses))
+	for _, address := range target.addresses {
+		go func(address string) {
+			conn, err := dial(attempt, address)
+			if err == nil {
+				_ = conn.Close()
+			}
+			answers <- err
+		}(address)
+	}
+	for range target.addresses {
+		if err := <-answers; err == nil {
+			at := now()
+			return linkSample{healthy: true, latency: at.Sub(start), at: at}, true
+		}
+	}
+	if ctx.Err() != nil {
+		return linkSample{}, false
+	}
+	return linkSample{healthy: false, at: now()}, true
 }
 
 func dialLink(ctx context.Context, address string) (net.Conn, error) {

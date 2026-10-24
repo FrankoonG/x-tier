@@ -43,11 +43,22 @@ const (
 	// MinRealisationInterval is the least time between two changes of one
 	// target's realisation, so Xray is not recompiled back and forth.
 	MinRealisationInterval = 30 * time.Second
+	// NoPathHold is how long a target that had a working realisation keeps
+	// it after every candidate failed. Rendr carries a session through an
+	// outage until NoPathGrace runs out (rendradapter, 13 §9.5); a route
+	// that turned into no path at once would retire the very sessions the
+	// outage should not end (13 §4.1: existing sessions keep their way; 15
+	// fault/outage-30s). A failure that lasts longer is a no path.
+	NoPathHold = 60 * time.Second
 	// MaxRelays is how many transit nodes one evaluation tries.
 	MaxRelays = 3
-	// MappingIdle lapses a mapping no lane carried for this long; the
-	// transit node reclaims its lease after as long (13 §5.5).
-	MappingIdle = 2 * time.Minute
+	// MappingIdle lapses a mapping no lane carried for this long (13 §5.5:
+	// about 2 min). It is 20 s shorter than the transit node's reclaim
+	// (realmsync.TransitIdleReclaim, 2 min), whose clock starts when its
+	// last flow ends, no earlier than this side's: a session never takes a
+	// mapping the relay may already have reclaimed (15
+	// transit/mapping-cleanup).
+	MappingIdle = 100 * time.Second
 	// demandTTL forgets a target or mapping no compile or lane asked about
 	// for this long.
 	demandTTL = 24 * time.Hour
@@ -152,11 +163,28 @@ type targetState struct {
 	// parked: a mapping lapsed while nothing used the target; mapping is
 	// requested again only once a lane carries something.
 	parked bool
+	// stopgap: the current realisation was decided while parked, without
+	// asking for the mapping 13 §4.2 prefers. Once a lane carries something
+	// the mapping replaces it at once, not after MinRealisationInterval:
+	// the interval damps flapping, and this is the use the parking waited
+	// for (13 §5.5: a lapsed mapping is asked for again when needed).
+	stopgap bool
+	// failed: a lane of the current realisation failed. The next decision
+	// replaces it at once: a failover must not wait out the minimum
+	// interval (15 fault/relay-kill-*: a new session within 30 s).
+	failed bool
+	// noPathSince is when an evaluation first found no way to the target
+	// while it still had a working realisation (NoPathHold).
+	noPathSince time.Time
 }
 
 type mappingState struct {
-	wanted   time.Time
-	listen   string
+	wanted time.Time
+	listen string
+	// target is the address listen maps to: the one asked for, or another
+	// published address of the same node when the relay refused that one
+	// (a hand-written path, 13 §7.2).
+	target   route.MappingTarget
 	granted  time.Time
 	carriers int
 	idle     time.Time
@@ -341,7 +369,7 @@ func (p *Planner) Realise(tree realm.TreeID, target route.NodeID) (route.Realisa
 // Mapping is route.Realiser: the port relay maps to next for this node,
 // false while there is none. Asking marks the mapping wanted; the planner
 // requests it unless it lapsed for lack of use.
-func (p *Planner) Mapping(tree realm.TreeID, relay route.NodeID, next route.MappingTarget) (string, bool) {
+func (p *Planner) Mapping(tree realm.TreeID, relay route.NodeID, next route.MappingTarget) (string, route.MappingTarget, bool) {
 	now := p.cfg.Now()
 	key := mappingKey{tree: tree, relay: relay, node: next.Node, inbound: next.Inbound, address: next.Address}
 	p.mu.Lock()
@@ -349,13 +377,17 @@ func (p *Planner) Mapping(tree realm.TreeID, relay route.NodeID, next route.Mapp
 	m := p.mapping(key, now)
 	m.handWritten = true
 	if m.listen != "" {
-		return m.listen, true
+		target := m.target
+		if target.Node == "" {
+			target = next
+		}
+		return m.listen, target, true
 	}
 	if !m.lapsed && !m.running && m.due.IsZero() && !now.Before(m.retryAt) {
 		m.due = now
 		p.poke()
 	}
-	return "", false
+	return "", route.MappingTarget{}, false
 }
 
 // Stale is route.Realiser: the compile could not use the target's
@@ -439,6 +471,7 @@ func (o *laneObserver) LaneOpened() {
 	p.trials[o.trial] = trialResult{ok: true, at: now, latency: r.latency}
 	if o.target != nil {
 		t := p.target(*o.target, now)
+		t.noPathSince = time.Time{}
 		if o.relay != "" {
 			t.lastRelay = o.relay
 		}
@@ -487,15 +520,26 @@ func (o *laneObserver) LaneClosed() {
 
 // LaneFailed marks the lane's realisation failed, so the next session moves
 // to the next candidate (13 §4.4). A mapped lane drops its mapping; it is
-// asked for, and tried, again.
+// asked for, and tried, again. What the planner remembered of reaching the
+// lane's transit node is forgotten: the node may be what failed, and a
+// cached success would keep choosing it.
 func (o *laneObserver) LaneFailed(error) {
 	p := o.p
 	now := p.cfg.Now()
 	moved := false
 	p.mu.Lock()
 	p.trials[o.trial] = trialResult{ok: false, at: now}
+	relay := o.relay
+	if relay == "" && o.mapping != nil {
+		relay = o.mapping.relay
+	}
+	if relay != "" {
+		p.forgetTrialsThroughLocked(o.tree, relay)
+	}
 	if o.target != nil {
-		p.schedule(p.target(*o.target, now), now)
+		t := p.target(*o.target, now)
+		t.failed = true
+		p.schedule(t, now)
 	}
 	if o.mapping != nil && o.mapped {
 		// A hand-written path's mapping is dropped and asked for again; an
@@ -511,6 +555,17 @@ func (o *laneObserver) LaneFailed(error) {
 	p.mu.Unlock()
 	if moved {
 		p.changed()
+	}
+}
+
+// forgetTrialsThroughLocked drops the remembered trial results whose first
+// hop is relay in tree. The caller holds mu.
+func (p *Planner) forgetTrialsThroughLocked(tree realm.TreeID, relay route.NodeID) {
+	prefix := string(tree) + "|" + string(relay) + ","
+	for key, r := range p.trials {
+		if r.ok && strings.HasPrefix(key, prefix) {
+			delete(p.trials, key)
+		}
 	}
 }
 
@@ -569,12 +624,18 @@ func (p *Planner) Status() Status {
 	for key, t := range p.targets {
 		out.Targets = append(out.Targets, TargetStatus{Tree: key.tree, Node: key.node, Decided: t.decided, Realisation: t.current, Since: t.changed})
 	}
+	listed := map[*mappingState]bool{}
 	for key, m := range p.mappings {
-		if m.listen == "" && !m.lapsed {
+		if m.listen == "" && !m.lapsed || listed[m] {
 			continue
 		}
-		out.Mappings = append(out.Mappings, MappingStatus{Tree: key.tree, Relay: key.relay, Node: key.node, Inbound: key.inbound,
-			Address: key.address, Listen: m.listen, Granted: m.granted, Carriers: m.carriers, Lapsed: m.lapsed})
+		listed[m] = true
+		inbound, address := key.inbound, key.address
+		if m.target.Node != "" {
+			inbound, address = m.target.Inbound, m.target.Address
+		}
+		out.Mappings = append(out.Mappings, MappingStatus{Tree: key.tree, Relay: key.relay, Node: key.node, Inbound: inbound,
+			Address: address, Listen: m.listen, Granted: m.granted, Carriers: m.carriers, Lapsed: m.lapsed})
 	}
 	slices.SortFunc(out.Targets, func(a, b TargetStatus) int { return strings.Compare(string(a.Node), string(b.Node)) })
 	slices.SortFunc(out.Mappings, func(a, b MappingStatus) int {

@@ -17,6 +17,20 @@
 // Usage:
 //
 //	xtierprobe --config <copy>/xtier.json --target <node-id> --json
+//	    [--inbounds-from <other copy>/xtier.json] [--control-relay <node-id>]
+//	    [--transit-to <node-id>]
+//
+// Each published inbound is reached at the first of its addresses that
+// answers, public addresses first (13 §4.2). --inbounds-from reads the
+// published inbounds of the target, and of the --transit-to node, from
+// another state copy when the probing state does not see them (10 §5: an
+// invisible node still has every credential tried against it); the
+// credentials stay those of --config. --control-relay asks the target, once
+// per credential, for a control request naming another node onward
+// (service control_relay; 11 §14.1: control is never passed on).
+// --transit-to asks the target for a port mapping to, and one nested dial
+// towards, that node's published inbound (services transit_map and
+// nesting; 13 §5.4, 10 §3.6).
 //
 // The JSON contract is the one x-tier-regress pkg/xprobe codes against.
 package main
@@ -33,14 +47,20 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/controlapi"
+	"github.com/FrankoonG/x-tier/internal/forwarding"
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmdir"
 	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/realmsync"
+	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 	"github.com/FrankoonG/x-tier/internal/xraybridge"
 )
@@ -56,6 +76,14 @@ const (
 
 // Services probed, in order. Catch-up is a call of the sync service.
 const serviceCatchup = "catchup"
+
+// Optional services: a control request naming another node, a map request
+// and a nested dial towards another node.
+const (
+	serviceControlRelay = "control_relay"
+	serviceTransitMap   = "transit_map"
+	serviceNesting      = "nesting"
+)
 
 var services = []string{serviceCatchup, xraybridge.ServiceSync, xraybridge.ServiceControl, xraybridge.ServiceCarrier, xraybridge.ServiceTransit}
 
@@ -106,12 +134,27 @@ func run(args []string, out io.Writer) int {
 	target := flags.String("target", "", "")
 	_ = flags.Bool("json", true, "")
 	timeout := flags.Duration("timeout", defaultTimeout, "")
+	inboundsFrom := flags.String("inbounds-from", "", "")
+	controlRelay := flags.String("control-relay", "", "")
+	transitTo := flags.String("transit-to", "", "")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *config == "" || *target == "" {
-		return fail(out, "probe.arguments", "usage: xtierprobe --config <state copy>/xtier.json --target <node-id> --json")
+		return fail(out, "probe.arguments", "usage: xtierprobe --config <state copy>/xtier.json --target <node-id> --json "+
+			"[--inbounds-from <state copy>/xtier.json] [--control-relay <node-id>] [--transit-to <node-id>]")
 	}
 	targetID, err := identity.ParseNodeID(*target)
 	if err != nil {
 		return fail(out, "probe.target_invalid", "the target is not a NodeID")
+	}
+	var extra extras
+	if *controlRelay != "" {
+		if extra.relay, err = identity.ParseNodeID(*controlRelay); err != nil {
+			return fail(out, "probe.arguments", "--control-relay is not a NodeID")
+		}
+	}
+	if *transitTo != "" {
+		if extra.transitTo, err = identity.ParseNodeID(*transitTo); err != nil {
+			return fail(out, "probe.arguments", "--transit-to is not a NodeID")
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -120,16 +163,35 @@ func run(args []string, out io.Writer) int {
 		return fail(out, "probe.state_unavailable", err.Error())
 	}
 	defer state.close()
-	inbounds, err := realmsync.PublishedInbounds(state.realms.Directory(), targetID, time.Now())
+	var other *probeState
+	if *inboundsFrom != "" {
+		if other, err = openState(*inboundsFrom); err != nil {
+			return fail(out, "probe.state_unavailable", "--inbounds-from: "+err.Error())
+		}
+		defer other.close()
+	}
+	published := func(node identity.NodeID) ([]realmsync.PublishedInbound, error) {
+		inbounds, err := realmsync.PublishedInbounds(state.realms.Directory(), node, time.Now())
+		if err != nil || len(inbounds) > 0 || other == nil {
+			return inbounds, err
+		}
+		return realmsync.PublishedInbounds(other.realms.Directory(), node, time.Now())
+	}
+	inbounds, err := published(targetID)
 	if err != nil {
 		return fail(out, "probe.directory_unavailable", "the state's directories could not be read")
+	}
+	if extra.transitTo != "" {
+		if extra.transitInbounds, err = published(extra.transitTo); err != nil {
+			return fail(out, "probe.directory_unavailable", "the state's directories could not be read")
+		}
 	}
 	dialer, err := realmsync.NewXrayDialer(ctx)
 	if err != nil {
 		return fail(out, "probe.xray_unavailable", "the private Xray instance did not start")
 	}
 	defer dialer.Close()
-	results := probe(ctx, dialer, tcpDial, targetID, credentialSources(state.realms.KeyRing()), inbounds)
+	results := probe(ctx, dialer, tcpDial, targetID, credentialSources(state.realms.KeyRing()), inbounds, extra)
 	return write(out, report{OK: true, Prober: string(state.node), Target: string(targetID), Results: results})
 }
 
@@ -245,6 +307,62 @@ func credentialSources(ring *realmkey.KeyRing) []credential {
 // serviceDialer is realmsync.XrayDialer, or a fake in tests.
 type serviceDialer interface {
 	DialService(ctx context.Context, target realmsync.Target, service string) (net.Conn, error)
+	DialAddress(ctx context.Context, target realmsync.Target, address string) (net.Conn, error)
+}
+
+// extras are the optional requests: a control request naming relay onward,
+// and a mapping and a nested dial towards transitTo's first published
+// stream inbound.
+type extras struct {
+	relay           identity.NodeID
+	transitTo       identity.NodeID
+	transitInbounds []realmsync.PublishedInbound
+}
+
+// services lists the services probed with these extras.
+func (e extras) services() []string {
+	out := slices.Clone(services)
+	if e.relay != "" {
+		out = append(out, serviceControlRelay)
+	}
+	if e.transitTo != "" {
+		out = append(out, serviceTransitMap, serviceNesting)
+	}
+	return out
+}
+
+// transitTarget is the inbound and address of transitTo the map request
+// and the nested dial name: its first stream inbound, at its first
+// dialable address in route order. Empty when the probe knows none: the
+// request still names the node, which a transit node outside its tree does
+// not know either.
+func (e extras) transitTarget() (inbound, address string) {
+	for _, published := range e.transitInbounds {
+		if !published.Locator.Network.Stream || published.Locator.Transport.Type == "quic" {
+			continue
+		}
+		if addresses := candidateAddresses(published.Locator); len(addresses) > 0 {
+			return published.Locator.InboundID, addresses[0]
+		}
+	}
+	return "", ""
+}
+
+// candidateAddresses are the addresses of locator the client rule lets the
+// probe dial, public before private (13 §4.2), then as published.
+func candidateAddresses(locator realmdir.InboundLocator) []string {
+	var public, private []string
+	for _, l := range locator.Locators {
+		if realmsync.DialableAddress(locator, l.Address) != nil {
+			continue
+		}
+		if route.PublicAddress(l.Address) {
+			public = append(public, l.Address)
+		} else {
+			private = append(private, l.Address)
+		}
+	}
+	return append(public, private...)
 }
 
 func tcpDial(ctx context.Context, address string) error {
@@ -266,30 +384,41 @@ type answer struct {
 	// status is the HTTP status of a request-response service.
 	status int
 	detail string
+	// untried: the probe had nothing to send (a nested dial towards a node
+	// whose inbound it does not know); the row says unreachable.
+	untried bool
+}
+
+// reachableAddress is the first address of locator that takes a TCP
+// connection, in route order; a QUIC inbound's first dialable address,
+// which only the attempt itself can test. False with the first candidate
+// and why when none does.
+func reachableAddress(ctx context.Context, reach func(context.Context, string) error, locator realmdir.InboundLocator) (string, bool, string) {
+	addresses := candidateAddresses(locator)
+	if len(addresses) == 0 {
+		return "", false, "no dialable address"
+	}
+	if locator.Transport.Type == "quic" {
+		return addresses[0], true, ""
+	}
+	for _, address := range addresses {
+		if reach(ctx, address) == nil {
+			return address, true, ""
+		}
+	}
+	return addresses[0], false, "TCP connection failed"
 }
 
 // probe tries every credential on every inbound and service.
-func probe(ctx context.Context, dialer serviceDialer, reach func(context.Context, string) error, target identity.NodeID, credentials []credential, inbounds []realmsync.PublishedInbound) []result {
+func probe(ctx context.Context, dialer serviceDialer, reach func(context.Context, string) error, target identity.NodeID, credentials []credential, inbounds []realmsync.PublishedInbound, extra extras) []result {
 	var out []result
+	probed := extra.services()
 	for _, inbound := range inbounds {
 		locator := inbound.Locator
-		address := ""
-		for _, l := range locator.Locators {
-			if realmsync.DialableAddress(locator, l.Address) == nil {
-				address = l.Address
-				break
-			}
-		}
-		reachable := address != ""
-		detail := "no dialable address"
-		if reachable && locator.Transport.Type != "quic" {
-			if err := reach(ctx, address); err != nil {
-				reachable, detail = false, "TCP connection failed"
-			}
-		}
+		address, reachable, detail := reachableAddress(ctx, reach, locator)
 		for _, c := range credentials {
 			if !reachable {
-				for _, service := range services {
+				for _, service := range probed {
 					out = append(out, result{Credential: c.label, Class: c.class, Inbound: locator.InboundID, Address: address, Service: service, Outcome: outcomeNoRoute, Detail: detail})
 				}
 				continue
@@ -299,8 +428,8 @@ func probe(ctx context.Context, dialer serviceDialer, reach func(context.Context
 				continue
 			}
 			answers := map[string]answer{}
-			for _, service := range services {
-				answers[service] = attempt(ctx, dialer, realmsync.Target{Node: target, Locator: locator, Address: address, Credential: account}, inbound.Realm, service)
+			for _, service := range probed {
+				answers[service] = attempt(ctx, dialer, realmsync.Target{Node: target, Locator: locator, Address: address, Credential: account}, inbound.Realm, service, extra)
 			}
 			out = append(out, classify(c, locator.InboundID, address, answers)...)
 		}
@@ -320,14 +449,28 @@ func classify(c credential, inbound, address string, answers map[string]answer) 
 	passedXray, others := false, false
 	for service, a := range answers {
 		passedXray = passedXray || a.responded
-		accepted[service] = a.responded && a.status != http.StatusForbidden
+		switch service {
+		case serviceControlRelay, serviceTransitMap:
+			// These are accepted only by doing what they ask: a 2xx answer.
+			accepted[service] = a.responded && a.status >= 200 && a.status < 300
+		default:
+			accepted[service] = a.responded && a.status != http.StatusForbidden
+		}
 		others = others || (accepted[service] && service != serviceCatchup)
 	}
 	catchupOnly := accepted[serviceCatchup] && !others
-	out := make([]result, 0, len(services))
-	for _, service := range services {
+	ordered := slices.Clone(services)
+	for _, service := range []string{serviceControlRelay, serviceTransitMap, serviceNesting} {
+		if _, asked := answers[service]; asked {
+			ordered = append(ordered, service)
+		}
+	}
+	out := make([]result, 0, len(ordered))
+	for _, service := range ordered {
 		r := result{Credential: c.label, Class: c.class, Inbound: inbound, Address: address, Service: service, Detail: answers[service].detail}
 		switch {
+		case answers[service].untried:
+			r.Outcome = outcomeNoRoute
 		case accepted[service]:
 			r.Outcome = outcomeAccepted
 		case catchupOnly:
@@ -343,19 +486,43 @@ func classify(c credential, inbound, address string, answers map[string]answer) 
 }
 
 // attempt asks one service once.
-func attempt(ctx context.Context, dialer serviceDialer, target realmsync.Target, view realm.RealmID, service string) answer {
+func attempt(ctx context.Context, dialer serviceDialer, target realmsync.Target, view realm.RealmID, service string, extra extras) answer {
 	channel := service
-	if service == serviceCatchup {
+	switch service {
+	case serviceCatchup:
 		channel = xraybridge.ServiceSync
+	case serviceControlRelay:
+		channel = xraybridge.ServiceControl
+	case serviceTransitMap:
+		channel = xraybridge.ServiceTransit
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, answerTimeout)
 	defer cancel()
-	conn, err := dialer.DialService(dialCtx, target, channel)
+	var conn net.Conn
+	var err error
+	if service == serviceNesting {
+		_, address := extra.transitTarget()
+		if address == "" {
+			return answer{untried: true, detail: "the probe knows no published stream inbound of the transit node"}
+		}
+		conn, err = dialer.DialAddress(dialCtx, target, address)
+	} else {
+		conn, err = dialer.DialService(dialCtx, target, channel)
+	}
 	if err != nil {
 		return answer{detail: "outbound could not be built"}
 	}
 	defer conn.Close()
 	switch service {
+	case serviceControlRelay:
+		return askWith(conn, http.MethodGet, "http://"+realmsync.ControlHost+"/v1/domain/local", nil,
+			map[string]string{controlapi.TargetNodeHeader: string(extra.relay)})
+	case serviceTransitMap:
+		inbound, address := extra.transitTarget()
+		body, _ := json.Marshal(realmsync.MapRequest{TargetNode: extra.transitTo, TargetInboundID: inbound, TargetLocator: address, Protocol: forwarding.TCP})
+		return ask(conn, http.MethodPost, "http://"+realmsync.TransitHost+realmsync.PathTransitMap, body)
+	case serviceNesting:
+		return hold(conn)
 	case serviceCatchup:
 		return ask(conn, http.MethodPost, "http://sync.xtier.invalid"+realmsync.PathCatchup, []byte(`{}`))
 	case xraybridge.ServiceSync:
@@ -388,12 +555,21 @@ func within(conn net.Conn, limit time.Duration, exchange func() answer) (result 
 
 // ask sends one HTTP request and reads the status of the answer.
 func ask(conn net.Conn, method, url string, body []byte) answer {
+	return askWith(conn, method, url, body, nil)
+}
+
+// askWith is ask with extra request headers. A refusal's detail carries the
+// error code its body names, when it names one.
+func askWith(conn net.Conn, method, url string, body []byte, headers map[string]string) answer {
 	request, err := http.NewRequest(method, url, bytes.NewReader(body))
 	if err != nil {
 		return answer{detail: "request could not be built"}
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
 	}
 	result, timedOut := within(conn, answerTimeout, func() answer {
 		if err := request.Write(conn); err != nil {
@@ -403,13 +579,39 @@ func ask(conn net.Conn, method, url string, body []byte) answer {
 		if err != nil {
 			return answer{detail: "closed without an answer"}
 		}
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 16<<10))
 		_ = response.Body.Close()
-		return answer{responded: true, status: response.StatusCode, detail: fmt.Sprintf("HTTP %d", response.StatusCode)}
+		detail := fmt.Sprintf("HTTP %d", response.StatusCode)
+		if code := refusalCode(data); response.StatusCode >= 300 && code != "" {
+			detail += " " + code
+		}
+		return answer{responded: true, status: response.StatusCode, detail: detail}
 	})
 	if timedOut {
 		return answer{detail: "no answer in time"}
 	}
 	return result
+}
+
+// refusalCode is the error code an answer's JSON body names: error_code
+// (a control answer) or error (a realm channel or transit answer). Only a
+// code-shaped value is kept.
+func refusalCode(data []byte) string {
+	var body struct {
+		ErrorCode string `json:"error_code"`
+		Error     string `json:"error"`
+	}
+	if json.Unmarshal(data, &body) != nil {
+		return ""
+	}
+	code := body.ErrorCode
+	if code == "" {
+		code = body.Error
+	}
+	if len(code) > 64 || !strings.Contains(code, ".") || strings.ContainsAny(code, " \t\n") {
+		return ""
+	}
+	return code
 }
 
 // hold waits for a stream service to close a connection it refused; one

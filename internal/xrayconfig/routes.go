@@ -29,6 +29,10 @@ const (
 	RouteStateReady = "ready"
 	// RouteStateWaitingForRealm: this node is in no realm yet.
 	RouteStateWaitingForRealm = "waiting_for_realm"
+	// RouteStateWaitingForTransit: the transit planner has not decided yet
+	// how an automatic path reaches its terminal (13 §4.1); the route is
+	// compiled again as soon as it has.
+	RouteStateWaitingForTransit = "waiting_for_transit"
 	// RouteStateUnavailable: planning or building failed; Error says where.
 	RouteStateUnavailable = "unavailable"
 )
@@ -52,6 +56,9 @@ type RouteError struct {
 	Code   string `json:"code"`
 	PathID string `json:"path_id,omitempty"`
 	NodeID string `json:"node_id,omitempty"`
+	// Reason is the code a transit node refused the hop with, when one did
+	// (route.CompileError.Reason).
+	Reason string `json:"reason,omitempty"`
 }
 
 // DirectRouteBinding describes the configured route and configuration
@@ -157,7 +164,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 		Strategy:       string(intent.Strategy),
 	}
 	refuse := func(state string, failure *RouteError, plan *route.Plan) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
-		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, explained(plan, realms), nil
+		binding.State, binding.Error, binding.Plan, binding.Lanes = state, failure, explained(plan, realms, failure), nil
 		outbound := &core.OutboundHandlerConfig{Tag: binding.OutboundTag, ProxySettings: serial.ToTypedMessage(&blackhole.Config{})}
 		if err := sealRouteBinding(&binding, intent, plan, nil, nil); err != nil {
 			return nil, DirectRouteBinding{}, err
@@ -200,12 +207,15 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 	observers := make([]route.LaneObserver, len(plan.Paths))
 	if realms.Transit != nil {
 		observers, err = route.Realise(topology, &realised, realms.Transit, directory.accept)
+		if errors.Is(err, route.ErrRealisationPending) {
+			return refuse(RouteStateWaitingForTransit, nil, &plan)
+		}
 		if err != nil {
 			var compile *route.CompileError
 			if !errors.As(err, &compile) {
 				return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeTopologyUnavailable}, &plan)
 			}
-			return refuse(RouteStateUnavailable, &RouteError{Code: compile.Code, PathID: compile.Path, NodeID: string(compile.Node)}, &plan)
+			return refuse(RouteStateUnavailable, &RouteError{Code: compile.Code, PathID: compile.Path, NodeID: string(compile.Node), Reason: compile.Reason}, &plan)
 		}
 	}
 	security := clonePlan(plan)
@@ -260,6 +270,50 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 	return outbounds, binding, nil
 }
 
+// CheckRouteIntent plans route intent id of cfg against realms as a compile
+// does and returns the refusal only another node sequence fixes: a hand-off
+// that does not follow a member of the realm handing it off
+// (route.handoff_invalid, 13 §8.1). It is checked when a route is saved, so
+// the CLI and the panel's editor get it at once (16 §6.2). Everything else a
+// plan can find depends on what the directory says at the moment and is
+// the compiled route's state. Nil without realm state or for an intent the
+// configuration itself refuses.
+func CheckRouteIntent(cfg configstore.Config, id string, realms *RouteRealms) error {
+	var compile *route.CompileError
+	if err := PlanRouteIntent(cfg, id, realms); errors.As(err, &compile) && compile.Code == route.CodeHandoffInvalid {
+		return compile
+	}
+	return nil
+}
+
+// PlanRouteIntent plans route intent id of cfg against realms as a compile
+// does (13 §7.3) and returns its refusal, a *route.CompileError naming the
+// path and hop, or nil. Route explain reports it for every route, including
+// one no user or rule chooses, which is never compiled (15 path/refuse-hop).
+// Nil without realm state or for an intent the configuration itself refuses.
+func PlanRouteIntent(cfg configstore.Config, id string, realms *RouteRealms) error {
+	if realms == nil || len(realms.Trees) == 0 {
+		return nil
+	}
+	intent, err := configstore.ResolveRouteIntent(cfg, id)
+	if err != nil {
+		return nil
+	}
+	directory, topology, err := newRouteDirectory(realms)
+	if err != nil {
+		return nil
+	}
+	_, err = route.PlanRoute(topology, planIntent(intent), route.Options{
+		MaxHops: settings.ApplyDefaults(cfg.System).MaxPathHops,
+		Accept:  directory.accept,
+	})
+	var compile *route.CompileError
+	if errors.As(err, &compile) {
+		return compile
+	}
+	return nil
+}
+
 // pathChain is the outbound chain of one path, or why it cannot be built.
 type pathChain struct {
 	outbounds   []*core.OutboundHandlerConfig
@@ -277,19 +331,28 @@ func clonePath(path route.PathPlan) route.PathPlan {
 	path.Hops = slices.Clone(path.Hops)
 	path.Exit = slices.Clone(path.Exit)
 	path.Segments = slices.Clone(path.Segments)
+	path.Warnings = slices.Clone(path.Warnings)
 	return path
 }
 
 // explained is a refused route's plan as route explain shows it: a copy
 // with every path's segments (13 §12.3), so a hand-off or a failed hop
-// still reads as D → C1 ⇒ P1. The plan the binding is sealed with stays
+// still reads as D → C1 ⇒ P1, and the failure on the path it concerns
+// (13 §7.2: which hop, and why). The plan the binding is sealed with stays
 // as it was.
-func explained(plan *route.Plan, realms *RouteRealms) *route.Plan {
+func explained(plan *route.Plan, realms *RouteRealms, failure *RouteError) *route.Plan {
 	if plan == nil || realms == nil {
 		return plan
 	}
 	out := clonePlan(*plan)
 	route.DescribeSegments(&out, route.NodeID(realms.Self))
+	if failure != nil && failure.PathID != "" {
+		for index := range out.Paths {
+			if out.Paths[index].ID == failure.PathID {
+				out.Paths[index].Error = &route.PathError{Code: failure.Code, Node: route.NodeID(failure.NodeID), Reason: failure.Reason}
+			}
+		}
+	}
 	return &out
 }
 

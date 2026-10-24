@@ -80,6 +80,9 @@ type analyzeOptions struct {
 	epochAt  map[realm.RealmID]realm.Epoch
 	noCarry  bool
 	noLimits bool
+	// ignoreVoid counts voided links: what the view would hold if they were
+	// in force (prune keeps those realms' records).
+	ignoreVoid bool
 }
 
 type record struct {
@@ -307,6 +310,9 @@ func (a *analysis) links() {
 			if !ok || !a.member(link.ParentRealmID, signerOf(r)) {
 				continue
 			}
+			if void, voided := a.d.voided[id]; voided && !a.opts.ignoreVoid && link.ParentRealmID == void.ParentRealmID && link.Version <= void.Version {
+				continue
+			}
 			a.eligible[r.view.Header.StreamID] = true
 			cands = append(cands, candidate{epoch: r.view.Header.RealmEpoch, version: link.Version, signer: signerOf(r),
 				digest: r.view.Digest, group: link.ParentRealmID, value: link})
@@ -485,6 +491,22 @@ func (a *analysis) computeView() {
 		decision := evaluate(a.d.self, id, a.tree)
 		if decision.Tier.Valid() && decision.Tier != realm.TierInvisible {
 			a.inView[id] = true
+		}
+	}
+	// A descendant this node's realm recognises is one whose key it holds
+	// (10 §4.2, 11 §11.2). Without that key its records are only what other
+	// nodes vouch for: a realm released or detached since, whose key this
+	// node dropped, keeps arriving from a node that has not dropped it yet
+	// (15 tree/release-detach). It stays out of view with its subtree until
+	// the key arrives (a hand-over).
+	for _, id := range sortedKeys(a.facts) {
+		if id == a.d.self || !a.inView[id] || a.facts[id].held || !a.recognisedBy(a.d.self, id) {
+			continue
+		}
+		for _, other := range sortedKeys(a.facts) {
+			if other == id || slices.Contains(a.ancestors(other), id) {
+				delete(a.inView, other)
+			}
 		}
 	}
 	if a.opts.noLimits {

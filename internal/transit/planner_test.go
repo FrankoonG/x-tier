@@ -288,7 +288,8 @@ func TestPlannerNestsWhenTheRelayRefusesOrCannotBeReachedOnItsPort(t *testing.T)
 		f.refuse[f.relays[0]] = "transit.capacity"
 		f.allow("direct r", "mapped r1@", "nested r1>")
 		got := f.realise(f.tn)
-		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) || got.RelayInbound != "r1-main" || got.RelayAddress != "198.51.100.10:443" {
+		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) || got.RelayInbound != "r1-main" || got.RelayAddress != "198.51.100.10:443" ||
+			got.Fallback != route.FallbackMappingRefused {
 			t.Fatalf("realisation %+v", got)
 		}
 		if f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {
@@ -332,7 +333,7 @@ func TestPlannerNestsWhenTheRelayRefusesOrCannotBeReachedOnItsPort(t *testing.T)
 		f := newPlanFixture(t)
 		f.allow("direct r", "nested r1>")
 		got := f.realise(f.tn)
-		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) {
+		if got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[0]) || got.Fallback != route.FallbackMappingUnreachable {
 			t.Fatalf("realisation %+v", got)
 		}
 		if !f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {
@@ -419,32 +420,84 @@ func TestPlannerTriesAtMostThreeRelaysAndPrefersTheLastOneThatWorked(t *testing.
 	}
 }
 
-// Changes of one target are at least MinRealisationInterval apart, and a
-// failed lane moves the next session on (13 §4.4).
-func TestPlannerHoldsAChoiceForTheMinimumIntervalAndMovesOnAfterAFailure(t *testing.T) {
+// A failed lane moves the next session on at once (13 §4.4), without
+// waiting out MinRealisationInterval, which only damps changes between ways
+// that work.
+func TestPlannerMovesOnAtOnceAfterAFailure(t *testing.T) {
 	f := newPlanFixture(t)
 	f.allow("direct t@203.0.113.2:443", "direct r", "nested r2>")
 	direct := f.realise(f.tn)
 	if direct.Shape != route.ShapeDirect || f.changes != 1 {
 		t.Fatalf("realisation %+v", direct)
 	}
+	// A failed lane moves the target at once, interval or not: the next
+	// session must not wait for a way that no longer works (15
+	// fault/relay-kill-*).
 	f.deny("direct t@203.0.113.2:443")
 	lane := f.observe(route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeDirect})
 	f.advance(10 * time.Second)
 	lane.LaneFailed(errors.New("refused"))
 	f.run()
-	if got := f.current(f.tn); got != direct || f.changes != 1 {
-		t.Fatalf("changed within %s: %+v", MinRealisationInterval, got)
-	}
-	f.advance(MinRealisationInterval)
-	if got := f.current(f.tn); got.Shape != route.ShapeNested || got.Relay != route.NodeID(f.relays[1]) || f.changes != 2 {
-		t.Fatalf("realisation %+v after the interval", got)
+	nested := f.current(f.tn)
+	if nested.Shape != route.ShapeNested || nested.Relay != route.NodeID(f.relays[1]) || f.changes != 2 {
+		t.Fatalf("realisation %+v after the failure", nested)
 	}
 	// Direct is tried again after DirectRetry, and wins when it works.
 	f.allow("direct t@10.9.0.2:443")
 	f.advance(DirectRetry)
 	if got := f.current(f.tn); got.Shape != route.ShapeDirect || got.Address != "10.9.0.2:443" {
 		t.Fatalf("direct was not retried: %+v", got)
+	}
+}
+
+// A failed lane through a relay forgets that the relay was reachable: the
+// next evaluation tries it again instead of trusting a cached success.
+func TestPlannerForgetsAFailedRelaysTrials(t *testing.T) {
+	f := newPlanFixture(t)
+	f.allow("direct r", "mapped r1@", "nested r1>", "nested r2>")
+	mapped := f.realise(f.tn)
+	if mapped.Shape != route.ShapeMapped || mapped.Relay != route.NodeID(f.relays[0]) {
+		t.Fatalf("realisation %+v", mapped)
+	}
+	relay := route.HopPlan{Node: route.NodeID(f.relays[0]), Address: mapped.Listen, Shape: route.ShapeRelay}
+	target := route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeMapped}
+	// r1 dies: nothing through it answers any more.
+	f.deny("direct r", "mapped r1@", "nested r1>")
+	f.allow("direct r2", "direct r3", "direct r4")
+	f.observe(relay, target).LaneFailed(errors.New("gone"))
+	f.run()
+	got := f.current(f.tn)
+	if got.Relay == route.NodeID(f.relays[0]) || got.Shape == route.ShapeNone {
+		t.Fatalf("realisation %+v after r1 died", got)
+	}
+}
+
+// A target that worked keeps its realisation while every way to it fails
+// for less than NoPathHold: an outage rendr carries its sessions through
+// must not turn the route into no path and retire them (13 §4.1, 15
+// fault/outage-30s). A failure that lasts longer is a no path.
+func TestPlannerHoldsAWorkingWayThroughAShortOutage(t *testing.T) {
+	f := newPlanFixture(t)
+	f.allow("direct t@203.0.113.2:443")
+	direct := f.realise(f.tn)
+	if direct.Shape != route.ShapeDirect {
+		t.Fatalf("realisation %+v", direct)
+	}
+	f.advance(MinRealisationInterval)
+	f.deny("direct t@203.0.113.2:443")
+	lane := f.observe(route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeDirect})
+	lane.LaneFailed(errors.New("outage"))
+	f.run()
+	if got := f.current(f.tn); got != direct {
+		t.Fatalf("realisation %+v during the outage, want %+v kept", got, direct)
+	}
+	f.advance(NoPathHold / 2)
+	if got := f.current(f.tn); got != direct {
+		t.Fatalf("realisation %+v half way through the hold", got)
+	}
+	f.advance(NoPathHold)
+	if got := f.current(f.tn); got.Shape != route.ShapeNone {
+		t.Fatalf("realisation %+v after the hold, want no path", got)
 	}
 }
 
@@ -457,6 +510,29 @@ func TestPlannerReportsNoPathAndRetries(t *testing.T) {
 	f.advance(TrialFailureTTL)
 	if got := f.current(f.tn); got.Shape != route.ShapeDirect {
 		t.Fatalf("not retried: %+v", got)
+	}
+}
+
+// When nothing reaches the target the realisation says what refused it: the
+// code of a transit node that would not map the target (13 §5.2, 15
+// transit/target-guard), nothing when no transit node refused at all.
+func TestPlannerNoPathCarriesTheRelaysRefusal(t *testing.T) {
+	f := newPlanFixture(t)
+	f.refuse[f.relays[0]] = CodeTargetUnverified
+	f.allow("direct r")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNone || got.Reason != CodeTargetUnverified {
+		t.Fatalf("realisation %+v", got)
+	}
+	f = newPlanFixture(t)
+	f.refuse[f.relays[0]] = "transit.capacity"
+	f.allow("direct r")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNone || got.Reason != "transit.capacity" {
+		t.Fatalf("realisation %+v", got)
+	}
+	f = newPlanFixture(t)
+	f.allow("direct r")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNone || got.Reason != "" {
+		t.Fatalf("realisation %+v", got)
 	}
 }
 
@@ -505,18 +581,40 @@ func TestPlannerLapsesAnIdleMappingAndAsksAgainOnUse(t *testing.T) {
 	}
 }
 
+// A session right after an idle mapping lapsed gets the mapping back at
+// once: the nesting decided while parked is a stopgap, not a change the
+// minimum interval holds back (13 §5.5, 15 transit/mapping-cleanup).
+func TestPlannerTakesTheMappingBackRightAfterALapse(t *testing.T) {
+	f := newPlanFixture(t)
+	f.allow("direct r", "mapped r1@", "nested r1>")
+	mapped := f.realise(f.tn)
+	if mapped.Shape != route.ShapeMapped {
+		t.Fatalf("realisation %+v", mapped)
+	}
+	f.advance(MappingIdle + time.Second)
+	if got := f.current(f.tn); got.Shape != route.ShapeNested {
+		t.Fatalf("realisation %+v after the mapping lapsed", got)
+	}
+	f.observe(route.HopPlan{Node: route.NodeID(f.relays[0]), InboundID: "r1-main", Address: "198.51.100.10:443", Shape: route.ShapeDirect},
+		route.HopPlan{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "203.0.113.2:443", Shape: route.ShapeNested}).LaneOpened()
+	f.advance(time.Second)
+	if got := f.current(f.tn); got.Shape != route.ShapeMapped {
+		t.Fatalf("realisation %+v a second after use, want the mapping back", got)
+	}
+}
+
 // A hand-written path's first relay maps a port only when the planner holds
 // one; the path itself is never rewritten (13 §7.2).
 func TestPlannerMapsTheFirstRelayOfAHandWrittenPath(t *testing.T) {
 	f := newPlanFixture(t)
 	next := route.MappingTarget{Node: route.NodeID(f.tn), Inbound: "t-main", Address: "203.0.113.2:443"}
 	relay := route.NodeID(f.relays[0])
-	if _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
+	if _, _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
 		t.Fatal("a mapping before any was requested")
 	}
 	f.allow("mapped r1@")
 	f.run()
-	listen, ok := f.planner.Mapping(f.tree(), relay, next)
+	listen, _, ok := f.planner.Mapping(f.tree(), relay, next)
 	if !ok || !strings.HasPrefix(listen, "198.51.100.10:") || f.changes != 1 {
 		t.Fatalf("listen %q ok %v changes %d", listen, ok, f.changes)
 	}
@@ -528,20 +626,20 @@ func TestPlannerMapsTheFirstRelayOfAHandWrittenPath(t *testing.T) {
 	// A failed mapped lane drops the mapping and asks again.
 	f.log()
 	lane.LaneFailed(errors.New("refused"))
-	if _, ok := f.planner.Mapping(f.tree(), relay, next); ok || f.changes != 2 {
+	if _, _, ok := f.planner.Mapping(f.tree(), relay, next); ok || f.changes != 2 {
 		t.Fatalf("the failed mapping was kept (changes %d)", f.changes)
 	}
 	f.run()
 	if _, mapped := f.log(); len(mapped) != 1 {
 		t.Fatalf("not asked again: %v", mapped)
 	}
-	listen, ok = f.planner.Mapping(f.tree(), relay, next)
+	listen, _, ok = f.planner.Mapping(f.tree(), relay, next)
 	if !ok {
 		t.Fatal("no mapping after asking again")
 	}
 	// Idle: it lapses, and a session on the nested lane asks for it again.
 	f.advance(MappingIdle)
-	if _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
+	if _, _, ok := f.planner.Mapping(f.tree(), relay, next); ok {
 		t.Fatal("an idle mapping did not lapse")
 	}
 	f.log()
@@ -555,7 +653,7 @@ func TestPlannerMapsTheFirstRelayOfAHandWrittenPath(t *testing.T) {
 	}}
 	f.planner.Observe(f.tree(), nested).LaneOpened()
 	f.run()
-	if again, ok := f.planner.Mapping(f.tree(), relay, next); !ok || again == listen {
+	if again, _, ok := f.planner.Mapping(f.tree(), relay, next); !ok || again == listen {
 		t.Fatalf("listen %q ok %v", again, ok)
 	}
 	// A relay that offers no mapping is never asked.
@@ -584,5 +682,40 @@ func TestPlannerRunsUntilCancelled(t *testing.T) {
 	<-done
 	if got, ok := f.planner.Realise(f.tree(), route.NodeID(f.tn)); !ok || got.Shape != route.ShapeDirect {
 		t.Fatalf("realisation %+v ok %v", got, ok)
+	}
+}
+
+// The relay of a hand-written path that cannot verify the derived address
+// of the hop after it is asked for the node's next published address
+// (13 §7.2), and the planner answers with the target it maps to.
+func TestPlannerMapsAHandWrittenHopAtAnAddressTheRelayVerifies(t *testing.T) {
+	f := newPlanFixture(t)
+	f.planner.cfg.Mapper = MapperFunc(func(ctx context.Context, tree realm.TreeID, relay identity.NodeID, target MapTarget) (string, error) {
+		if target.Address == "203.0.113.2:443" {
+			return "", &MapRefusal{Code: CodeTargetUnverified}
+		}
+		return f.mapPort(ctx, tree, relay, target)
+	})
+	f.allow("mapped r1@")
+	next := route.MappingTarget{Node: route.NodeID(f.tn), Inbound: "t-main", Address: "203.0.113.2:443"}
+	relay := route.NodeID(f.relays[0])
+	f.planner.Mapping(f.tree(), relay, next)
+	f.run()
+	listen, target, ok := f.planner.Mapping(f.tree(), relay, next)
+	if !ok || listen == "" || target.Node != next.Node || target.Address != "10.9.0.2:443" {
+		t.Fatalf("listen %q target %+v ok %v", listen, target, ok)
+	}
+	// A lane on the hop it maps to keeps the mapping in use.
+	lane := f.planner.Observe(f.tree(), route.PathPlan{ID: "hand", Tree: f.tree(), Hops: []route.HopPlan{
+		{Node: relay, Address: listen, Shape: route.ShapeRelay},
+		{Node: route.NodeID(f.tn), InboundID: "t-main", Address: "10.9.0.2:443", Shape: route.ShapeMapped},
+	}})
+	lane.LaneOpened()
+	f.advance(MappingIdle + time.Second)
+	if again, _, ok := f.planner.Mapping(f.tree(), relay, next); !ok || again != listen {
+		t.Fatalf("a mapping in use lapsed: %q %v", again, ok)
+	}
+	if status := f.planner.Status(); len(status.Mappings) != 1 || status.Mappings[0].Address != "10.9.0.2:443" {
+		t.Fatalf("status %+v", status.Mappings)
 	}
 }

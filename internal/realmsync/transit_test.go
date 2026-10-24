@@ -413,7 +413,7 @@ func TestTransitRefusesPrincipalsThatMayNotMap(t *testing.T) {
 func TestTransitRevokesLeases(t *testing.T) {
 	echo := echoServer(t)
 	ctx := context.Background()
-	for _, cause := range []string{revokePrincipal, revokeTarget, revokeDisabled, revokeIdle} {
+	for _, cause := range []string{revokePrincipal, revokeTarget, revokeDisabled, revokeIdle, "kicked"} {
 		t.Run(cause, func(t *testing.T) {
 			tn, a, r, tgt, transit, _, _, id := transitRealm(t, echo)
 			if _, err := a.svc.RequestMapping(ctx, realm.TreeOf(id), r.id(), mapRequest(tgt)); err != nil {
@@ -442,6 +442,15 @@ func TestTransitRevokesLeases(t *testing.T) {
 				transit.idleReclaim = time.Millisecond
 				transit.mu.Unlock()
 				time.Sleep(5 * time.Millisecond)
+			case "kicked":
+				// The target kicks the relay (15 fault/relay-kicked): the
+				// relay, told at once, revokes what it granted in the realm.
+				if _, err := tgt.svc.Kick(id, []identity.NodeID{r.id()}); err != nil {
+					t.Fatal(err)
+				}
+				tgt.wait()
+				r.wait()
+				cause = revokePrincipal
 			}
 			transit.check(ctx)
 			deadline := time.Now().Add(3 * time.Second)

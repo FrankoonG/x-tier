@@ -276,10 +276,11 @@ func (s *Service) Release(ctx context.Context, parent, child realm.RealmID) (rea
 		return realmstate.RealmInfo{}, ErrUnreachable
 	}
 	view := stateViewOf(dirView)
+	// Cut the directory while the child's keys still read its records.
+	s.cutFromDirectory(tree, child, held.Epoch, realmstate.CutAbove(child, view))
 	if _, err := s.store.DropBelow(child, view); err != nil {
 		return realmstate.RealmInfo{}, err
 	}
-	s.cutFromDirectory(tree, child, held.Epoch, realmstate.CutAbove(child, view))
 	_ = s.store.NoteTree(parent, realmstate.EventReleased, child)
 	s.keysChanged()
 	s.scheduleReconcile(tree)

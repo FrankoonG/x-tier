@@ -26,16 +26,20 @@ import (
 // Commands that are local-only by nature (realm membership, identity, SSH
 // remote, Web account, backup) are refused before anything is sent.
 
-const targetUsage = "with --target use: local status | local inbound list | local inbound add|update|remove|enable|disable <id> [flags] | local settings show | transit | api <METHOD> <path> [--file <file>]"
+const targetUsage = "with --target use: daemon status | local status | local inbound list | local inbound add|update|remove|enable|disable <id> [flags] | " +
+	"local rule list | local rule put <id> --file <file> | local rule remove|enable|disable <id> | " +
+	"local route list | local route explain <id> | local route put <id> --file <file> | local route remove|enable|disable <id> | " +
+	"local settings show | local settings set [flags] | local transit show | local transit set --file <file> | transit | api <METHOD> <path> [--file <file>]"
 
 // maxTargetBodyBytes bounds a request body read for `api`; it equals the
 // control server's request limit.
 const maxTargetBodyBytes = 1 << 20
 
-// targetCall is one parsed remote command.
+// targetCall is one parsed remote command. create, when set, is the body
+// sent again when the target has no object of that ID to replace (a put).
 type targetCall struct {
 	method, path string
-	body         []byte
+	body, create []byte
 	mutating     bool
 }
 
@@ -59,6 +63,9 @@ func parseTargetCall(args []string, stdin io.Reader, revision int64) (targetCall
 	}
 	if len(args) == 0 {
 		return targetCall{}, targetCommandError("remote.target_unsupported", targetUsage)
+	}
+	if call, ok, err := parseTargetLocalCall(args, revision); ok || err != nil {
+		return call, err
 	}
 	switch args[0] {
 	case "api":
@@ -235,6 +242,17 @@ func runTargetCommand(g globals, daemon bool, args []string, stdin io.Reader, st
 	return RunTarget(ctx, RealmConnection{Control: g.control, Token: token, JSON: g.json, Revision: g.revision}, target, args, stdin, stdout, stderr)
 }
 
+// targetObjectUnknown reports an answer refusing a replacement because the
+// target has no object of that ID.
+func targetObjectUnknown(body []byte) bool {
+	var failure controlapi.DomainError
+	if json.Unmarshal(body, &failure) != nil {
+		return false
+	}
+	return failure.Outcome != controlapi.MutationOutcomeIndeterminate &&
+		(failure.ErrorCode == "config.rule_unknown" || failure.ErrorCode == "config.route_intent_unknown")
+}
+
 // RunTarget runs one command on target through the daemon at conn and
 // returns the exit code. The target's answer is printed as it came.
 func RunTarget(ctx context.Context, conn RealmConnection, target identity.NodeID, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -244,6 +262,11 @@ func RunTarget(ctx context.Context, conn RealmConnection, target identity.NodeID
 		return writeCommandError(g, stdout, stderr, err)
 	}
 	status, body, err := controlapi.AuthenticatedTargetRequestTokenContext(ctx, conn.Control, conn.Token, call.method, call.path, target, call.body)
+	if err == nil && status != http.StatusOK && call.create != nil && targetObjectUnknown(body) {
+		// Nothing of that ID to replace: create it, as the local put does.
+		call.body = call.create
+		status, body, err = controlapi.AuthenticatedTargetRequestTokenContext(ctx, conn.Control, conn.Token, call.method, call.path, target, call.body)
+	}
 	if err != nil {
 		if call.mutating {
 			requestID := mutationRequestID(json.RawMessage(call.body))

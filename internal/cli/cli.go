@@ -573,6 +573,8 @@ func dispatchLocal(g globals, args []string, out io.Writer) error {
 		return localVPN(g, args[1:], out)
 	case "settings":
 		return localSettings(g, args[1:], out)
+	case "transit":
+		return localTransit(g, args[1:], out)
 	case "config":
 		return localConfig(args[1:])
 	case "inbound":
@@ -1314,7 +1316,7 @@ func commandMutates(args []string) bool {
 		return action == "put" || action == "apply" || action == "unbind" || action == "enable" || action == "disable" || action == "remove"
 	case "identity":
 		return action == "init" || action == "rename"
-	case "settings":
+	case "settings", "transit":
 		return action == "set"
 	case "config":
 		return action == "restore-last-good"

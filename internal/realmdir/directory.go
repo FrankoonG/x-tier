@@ -21,6 +21,11 @@ type Directory struct {
 	events     map[realm.RealmID][]Event
 	nextEvent  uint64
 	keyRecords map[realm.RealmID][]KeyRecord
+	// voided holds, per realm, a link a rotation showed void: its parent
+	// was cut above the rotated realm (ApplyRotations). That link and the
+	// older versions of the parent's link stay out of force; a newer
+	// version (a mark that arrived late, a new adoption) takes effect.
+	voided map[realm.RealmID]ChildLink
 }
 
 // carried keeps a realm's effective realm-level values across a rotation
@@ -40,7 +45,7 @@ func New(self realm.RealmID) (Directory, error) {
 		return Directory{}, ErrInvalid
 	}
 	return Directory{self: self, realms: map[realm.RealmID]addressbook.State{}, carry: map[realm.RealmID]carried{},
-		events: map[realm.RealmID][]Event{}, keyRecords: map[realm.RealmID][]KeyRecord{}}, nil
+		events: map[realm.RealmID][]Event{}, keyRecords: map[realm.RealmID][]KeyRecord{}, voided: map[realm.RealmID]ChildLink{}}, nil
 }
 
 // Self returns this node's realm in the tree.
@@ -82,6 +87,10 @@ func (d Directory) clone() Directory {
 	next.keyRecords = make(map[realm.RealmID][]KeyRecord, len(d.keyRecords))
 	for id, records := range d.keyRecords {
 		next.keyRecords[id] = records
+	}
+	next.voided = make(map[realm.RealmID]ChildLink, len(d.voided))
+	for id, link := range d.voided {
+		next.voided[id] = link
 	}
 	return next
 }
@@ -280,6 +289,7 @@ type storedRealm struct {
 	Digest   addressbook.Digest `json:"digest"`
 	Data     []byte             `json:"data"`
 	Carry    *carried           `json:"carry,omitempty"`
+	Voided   *ChildLink         `json:"voided,omitempty"`
 }
 
 // Encode serializes the directory for the RealmDirectory statestore object.
@@ -298,6 +308,9 @@ func (d Directory) Encode() ([]byte, error) {
 	for id := range d.carry {
 		ids[id] = true
 	}
+	for id := range d.voided {
+		ids[id] = true
+	}
 	for _, id := range sortedRealms(ids) {
 		stored := storedRealm{Realm: id}
 		if state, ok := d.realms[id]; ok {
@@ -310,6 +323,10 @@ func (d Directory) Encode() ([]byte, error) {
 		if value, ok := d.carry[id]; ok {
 			value := value
 			stored.Carry = &value
+		}
+		if link, ok := d.voided[id]; ok {
+			link := link
+			stored.Voided = &link
 		}
 		doc.Realms = append(doc.Realms, stored)
 	}
@@ -362,6 +379,12 @@ func Decode(data []byte) (Directory, error) {
 				return Directory{}, ErrInvalid
 			}
 			d.carry[stored.Realm] = *stored.Carry
+		}
+		if stored.Voided != nil {
+			if !addressbook.ValidRealmID(stored.Voided.ParentRealmID) {
+				return Directory{}, ErrInvalid
+			}
+			d.voided[stored.Realm] = *stored.Voided
 		}
 	}
 	for _, event := range doc.Events {

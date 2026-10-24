@@ -2,6 +2,7 @@ package transit
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -72,14 +73,23 @@ func quic(c route.Candidate) bool {
 
 // evaluate decides one target's realisation.
 func (p *Planner) evaluate(ctx context.Context, key targetKey) {
+	p.mu.Lock()
+	parked := false
+	if t := p.targets[key]; t != nil {
+		parked = t.parked
+	}
+	p.mu.Unlock()
 	choice, ok := p.search(ctx, key)
-	p.decide(key, choice, ok && ctx.Err() == nil)
+	p.decide(key, choice, ok && ctx.Err() == nil, parked)
 }
 
 // search finds the target's best realisation (13 §4.2): its first direct
 // address that works; else, through each usable transit node in order, a
-// port mapping and then nesting; else none. False when the target cannot
-// be planned at all (no realm state, not usable from here).
+// port mapping and then nesting; else none, with the code a transit node
+// refused the target with when one did (13 §5.2: the route says the relays
+// would not vouch for the target rather than only that nothing worked).
+// False when the target cannot be planned at all (no realm state, not
+// usable from here).
 func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation, bool) {
 	realms := p.cfg.Realms()
 	if realms == nil {
@@ -121,17 +131,57 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 	if index, _, ok := p.firstWorking(ctx, planning, key.tree, tries); ok {
 		return route.Realisation{Shape: route.ShapeDirect, Inbound: direct[index].Inbound.ID, Address: direct[index].Address}, true
 	}
+	var refused refusals
 	for _, relay := range p.relays(ctx, planning, facts, key, m, lastRelay) {
-		if !parked && p.cfg.Mapper != nil && facts.offersMapping(relay.node) && !p.isUnmappable(key.tree, relay.node) {
-			if choice, ok := p.tryMapping(ctx, planning, key, relay, direct); ok {
-				return choice, true
+		// fallback says why a nesting through this relay is not the mapping
+		// 13 §4.2 prefers, when the relay offers one (13 §4.4, 15
+		// transit/mapping-blocked: the fallback shows in the derivation).
+		fallback := ""
+		if !parked && p.cfg.Mapper != nil && facts.offersMapping(relay.node) {
+			if p.isUnmappable(key.tree, relay.node) {
+				fallback = route.FallbackMappingUnreachable
+			} else {
+				choice, ok, why := p.tryMapping(ctx, planning, key, relay, direct, &refused)
+				if ok {
+					return choice, true
+				}
+				fallback = why
 			}
 		}
 		if choice, ok := p.tryNested(ctx, planning, key, relay, direct); ok {
+			choice.Fallback = fallback
 			return choice, true
 		}
 	}
-	return route.Realisation{Shape: route.ShapeNone}, true
+	return route.Realisation{Shape: route.ShapeNone, Reason: refused.reason()}, true
+}
+
+// refusals collects the codes transit nodes refused mappings with during
+// one search.
+type refusals struct{ target, other string }
+
+func (r *refusals) add(err error) {
+	var refusal *MapRefusal
+	if !errors.As(err, &refusal) || refusal.Code == "" {
+		return
+	}
+	switch {
+	case targetRefusal(err):
+		if r.target == "" {
+			r.target = refusal.Code
+		}
+	case r.other == "":
+		r.other = refusal.Code
+	}
+}
+
+// reason is the refusal that best says why: one of the target itself
+// before one of the transit node's own state (disabled, capacity).
+func (r refusals) reason() string {
+	if r.target != "" {
+		return r.target
+	}
+	return r.other
 }
 
 // relayChoice is a transit node this node reaches directly.
@@ -211,18 +261,25 @@ func (p *Planner) relays(ctx context.Context, planning *xrayconfig.RoutePlanning
 // order a hop is derived, and tries the mapped port (13 §5). A refusal of
 // one address moves to the next; any other refusal or error ends mapping
 // on this relay. A mapped port that does not answer marks the relay
-// unmappable for MappingUnreachableFor.
-func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate) (route.Realisation, bool) {
+// unmappable for MappingUnreachableFor. Without a mapping it says why, as a
+// route fallback code: refused, or unreachable.
+func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlanning, key targetKey, relay relayChoice, direct []route.Candidate, refused *refusals) (route.Realisation, bool, string) {
+	why := ""
 	for _, c := range direct {
 		listen, err := p.cfg.Mapper.Map(ctx, key.tree, identity.NodeID(relay.node), MapTarget{Node: identity.NodeID(key.node), Inbound: c.Inbound.ID, Address: c.Address, UDP: quic(c)})
 		if err != nil {
+			refused.add(err)
+			var refusal *MapRefusal
+			if errors.As(err, &refusal) {
+				why = route.FallbackMappingRefused
+			}
 			if targetRefusal(err) && ctx.Err() == nil {
 				continue
 			}
-			return route.Realisation{}, false
+			return route.Realisation{}, false, why
 		}
 		if !route.RelayListens(relay.membership, listen) {
-			return route.Realisation{}, false
+			return route.Realisation{}, false, route.FallbackMappingRefused
 		}
 		mapping := mappingKey{tree: key.tree, relay: relay.node, node: key.node, inbound: c.Inbound.ID, address: c.Address}
 		now := p.cfg.Now()
@@ -232,7 +289,7 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 		p.mu.Unlock()
 		hops := []route.HopPlan{relayHop(relay.node, relay.membership, listen), hopOf(c, route.ShapeMapped)}
 		if _, ok := p.trial(ctx, planning, key.tree, hops); ok {
-			return route.Realisation{Shape: route.ShapeMapped, Relay: relay.node, Listen: listen, Inbound: c.Inbound.ID, Address: c.Address}, true
+			return route.Realisation{Shape: route.ShapeMapped, Relay: relay.node, Listen: listen, Inbound: c.Inbound.ID, Address: c.Address}, true, ""
 		}
 		p.mu.Lock()
 		state.listen, state.granted = "", time.Time{}
@@ -240,9 +297,9 @@ func (p *Planner) tryMapping(ctx context.Context, planning *xrayconfig.RoutePlan
 			p.unmappable[relayKey{tree: key.tree, node: relay.node}] = p.cfg.Now().Add(MappingUnreachableFor)
 		}
 		p.mu.Unlock()
-		return route.Realisation{}, false
+		return route.Realisation{}, false, route.FallbackMappingUnreachable
 	}
-	return route.Realisation{}, false
+	return route.Realisation{}, false, why
 }
 
 // maxNestedTries bounds the target inbounds one relay is tried with.
@@ -282,7 +339,7 @@ func (p *Planner) isUnmappable(tree realm.TreeID, node route.NodeID) bool {
 // the target is evaluated again once that has passed. A target on a
 // transit node is tried directly again after DirectRetry; one nothing
 // reaches, after TrialFailureTTL.
-func (p *Planner) decide(key targetKey, choice route.Realisation, ok bool) {
+func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked bool) {
 	now := p.cfg.Now()
 	p.mu.Lock()
 	t := p.targets[key]
@@ -301,15 +358,28 @@ func (p *Planner) decide(key targetKey, choice route.Realisation, ok bool) {
 		p.mu.Unlock()
 		return
 	}
+	if choice.Shape != route.ShapeNone {
+		t.noPathSince = time.Time{}
+	} else if t.decided && t.current.Shape != route.ShapeNone {
+		if t.noPathSince.IsZero() {
+			t.noPathSince = now
+		}
+		if hold := t.noPathSince.Add(NoPathHold); now.Before(hold) {
+			later(hold)
+			p.mu.Unlock()
+			return
+		}
+	}
 	moved := false
 	switch {
 	case t.decided && t.current == choice:
-	case t.decided && now.Sub(t.changed) < MinRealisationInterval:
+	case t.decided && now.Sub(t.changed) < MinRealisationInterval && !t.failed && !(t.stopgap && choice.Shape == route.ShapeMapped):
 		later(t.changed.Add(MinRealisationInterval))
 		p.mu.Unlock()
 		return
 	default:
 		t.current, t.decided, t.changed, moved = choice, true, now, true
+		t.stopgap, t.failed = parked, false
 	}
 	switch choice.Shape {
 	case route.ShapeDirect:
@@ -327,7 +397,7 @@ func (p *Planner) decide(key targetKey, choice route.Realisation, ok bool) {
 // evaluateMapping requests the mapping a hand-written path's first relay
 // is asked for and tries it (13 §7.2).
 func (p *Planner) evaluateMapping(ctx context.Context, key mappingKey) {
-	listen, retry := p.requestHandWritten(ctx, key)
+	listen, target, retry := p.requestHandWritten(ctx, key)
 	now := p.cfg.Now()
 	p.mu.Lock()
 	m := p.mappings[key]
@@ -341,56 +411,81 @@ func (p *Planner) evaluateMapping(ctx context.Context, key mappingKey) {
 		p.mu.Unlock()
 		return
 	}
-	m.listen, m.granted, m.idle, m.lapsed, m.retryAt = listen, now, now, false, time.Time{}
+	m.listen, m.target, m.granted, m.idle, m.lapsed, m.retryAt = listen, target, now, now, false, time.Time{}
+	if alias := (mappingKey{tree: key.tree, relay: key.relay, node: target.Node, inbound: target.Inbound, address: target.Address}); alias != key {
+		// Lanes report under the hop they dial, the target the relay maps
+		// to; one held already (an automatic target's) stays as it is.
+		if _, held := p.mappings[alias]; !held {
+			p.mappings[alias] = m
+		}
+	}
 	p.mu.Unlock()
 	p.changed()
 }
 
-func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (string, time.Duration) {
+// requestHandWritten asks the relay of a hand-written path for a mapping
+// to the hop after it, at the address the path derived first; when the
+// relay refuses that address as one it cannot verify, at the node's next
+// published address in the order a hop is derived (13 §7.2: the relay
+// verifies the hop after it, 13 §5.4). It returns the listen address and
+// the target it maps to, or why not with when to ask again.
+func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (string, route.MappingTarget, time.Duration) {
+	none := func(retry time.Duration) (string, route.MappingTarget, time.Duration) { return "", route.MappingTarget{}, retry }
 	realms := p.cfg.Realms()
 	if realms == nil || p.cfg.Mapper == nil {
-		return "", TrialFailureTTL
+		return none(TrialFailureTTL)
 	}
 	planning, err := xrayconfig.NewRoutePlanning(realms)
 	if err != nil {
-		return "", TrialFailureTTL
+		return none(TrialFailureTTL)
 	}
 	facts, ok := factsOf(realms, key.tree)
 	if !ok || !facts.offersMapping(key.relay) || p.isUnmappable(key.tree, key.relay) {
-		return "", TrialFailureTTL
+		return none(TrialFailureTTL)
 	}
 	topology := planning.Topology()
 	relayNode, ok1 := topology.Node(key.relay)
 	nextNode, ok2 := topology.Node(key.node)
 	if !ok1 || !ok2 {
-		return "", TrialFailureTTL
+		return none(TrialFailureTTL)
 	}
 	relay, ok1 := membershipIn(relayNode, key.tree)
 	next, ok2 := membershipIn(nextNode, key.tree)
 	if !ok1 || !ok2 || !usable(relay.Decision) || !relay.Relay {
-		return "", TrialFailureTTL
+		return none(TrialFailureTTL)
 	}
-	index := slices.IndexFunc(route.Candidates(key.tree, key.node, next, planning.Accept), func(c route.Candidate) bool {
+	candidates := route.Candidates(key.tree, key.node, next, planning.Accept)
+	index := slices.IndexFunc(candidates, func(c route.Candidate) bool {
 		return c.Inbound.ID == key.inbound && c.Address == key.address
 	})
 	if index < 0 {
-		return "", TrialFailureTTL
+		return none(TrialFailureTTL)
 	}
-	c := route.Candidates(key.tree, key.node, next, planning.Accept)[index]
-	listen, err := p.cfg.Mapper.Map(ctx, key.tree, identity.NodeID(key.relay), MapTarget{Node: identity.NodeID(key.node), Inbound: key.inbound, Address: key.address, UDP: quic(c)})
-	if err != nil || !route.RelayListens(relay, listen) {
-		return "", TrialFailureTTL
-	}
-	hops := []route.HopPlan{relayHop(key.relay, relay, listen), hopOf(c, route.ShapeMapped)}
-	if _, ok := p.trial(ctx, planning, key.tree, hops); !ok {
-		if ctx.Err() == nil {
-			p.mu.Lock()
-			p.unmappable[relayKey{tree: key.tree, node: key.relay}] = p.cfg.Now().Add(MappingUnreachableFor)
-			p.mu.Unlock()
+	// The derived address first, then the others in derivation order.
+	ordered := append([]route.Candidate{candidates[index]}, slices.Delete(slices.Clone(candidates), index, index+1)...)
+	for _, c := range ordered {
+		listen, err := p.cfg.Mapper.Map(ctx, key.tree, identity.NodeID(key.relay), MapTarget{Node: identity.NodeID(key.node), Inbound: c.Inbound.ID, Address: c.Address, UDP: quic(c)})
+		if err != nil {
+			if targetRefusal(err) && ctx.Err() == nil {
+				continue
+			}
+			return none(TrialFailureTTL)
 		}
-		return "", MappingUnreachableFor
+		if !route.RelayListens(relay, listen) {
+			return none(TrialFailureTTL)
+		}
+		hops := []route.HopPlan{relayHop(key.relay, relay, listen), hopOf(c, route.ShapeMapped)}
+		if _, ok := p.trial(ctx, planning, key.tree, hops); !ok {
+			if ctx.Err() == nil {
+				p.mu.Lock()
+				p.unmappable[relayKey{tree: key.tree, node: key.relay}] = p.cfg.Now().Add(MappingUnreachableFor)
+				p.mu.Unlock()
+			}
+			return none(MappingUnreachableFor)
+		}
+		return listen, route.MappingTarget{Node: key.node, Inbound: c.Inbound.ID, Address: c.Address}, 0
 	}
-	return listen, 0
+	return none(TrialFailureTTL)
 }
 
 // firstWorking tries every hop list, at most MaxConcurrentTrials at once,

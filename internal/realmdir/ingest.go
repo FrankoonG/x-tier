@@ -166,7 +166,7 @@ func (d Directory) Ingest(ctx context.Context, env Env, source Source, bundle Bu
 	}
 	after := work.analyze(env, analyzeOptions{})
 	work.deriveEvents(before, after, env)
-	work, result.Pruned = work.prune(after)
+	work, result.Pruned = work.prune(after, env)
 	return work, result, nil
 }
 
@@ -366,15 +366,32 @@ func (d *Directory) deriveEvents(before, after *analysis, env Env) {
 // prune drops every realm that left the view, with its carried values and
 // events (12 §4.3: "P deletes the records whose home it no longer
 // recognises").
-func (d Directory) prune(a *analysis) (Directory, []realm.RealmID) {
+//
+// A realm out of view only because a voided link no longer places it keeps
+// its records, out of view: the ancestor a rotation showed cut may be above
+// a last-layer mark this node has not received yet, and the mark is signed
+// by a member of that ancestor, whose profile must still be here to verify
+// it (ApplyRotations).
+func (d Directory) prune(a *analysis, env Env) (Directory, []realm.RealmID) {
+	kept := a.inView
+	if len(d.voided) > 0 {
+		whole := d.analyze(env, analyzeOptions{ignoreVoid: true})
+		kept = map[realm.RealmID]bool{}
+		for id := range a.inView {
+			kept[id] = true
+		}
+		for id := range whole.inView {
+			kept[id] = true
+		}
+	}
 	var pruned []realm.RealmID
 	for _, id := range d.Realms() {
-		if id != d.self && !a.inView[id] {
+		if id != d.self && !kept[id] {
 			pruned = append(pruned, id)
 		}
 	}
 	for id := range d.carry {
-		if id != d.self && !a.inView[id] && !slices.Contains(pruned, id) {
+		if id != d.self && !kept[id] && !slices.Contains(pruned, id) {
 			pruned = append(pruned, id)
 		}
 	}
@@ -386,6 +403,7 @@ func (d Directory) prune(a *analysis) (Directory, []realm.RealmID) {
 		delete(next.realms, id)
 		delete(next.carry, id)
 		delete(next.events, id)
+		delete(next.voided, id)
 	}
 	slices.Sort(pruned)
 	return next, pruned
@@ -397,6 +415,6 @@ func (d Directory) Prune(env Env) (Directory, []realm.RealmID, error) {
 	if !d.valid() || !env.valid() {
 		return d, nil, ErrInvalid
 	}
-	next, pruned := d.prune(d.analyze(env, analyzeOptions{}))
+	next, pruned := d.prune(d.analyze(env, analyzeOptions{}), env)
 	return next, pruned, nil
 }

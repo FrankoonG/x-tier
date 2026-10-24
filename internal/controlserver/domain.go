@@ -196,7 +196,23 @@ func (s *Server) handleDomainRead(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "identity": identityStatus, "node": domainNodeView(cfg.Node)}
 	case controlapi.DomainSettingsPath:
-		payload = map[string]any{"ok": true, "revision": cfg.Revision, "settings": cfg.System}
+		payload = map[string]any{"ok": true, "revision": cfg.Revision, "settings": cfg.System, "transit": configstore.EffectiveTransit(cfg)}
+	case controlapi.DomainStatusPath:
+		// The daemon status, as `xtierctl daemon status` prints it: what a
+		// full-control caller reads of another node's runtime (11 §14.2).
+		if s.status == nil {
+			writeDomainResult(w, domainErrorResult(domainFailure{code: "control.status_unavailable", err: errors.New("the daemon status is unavailable")}, http.StatusServiceUnavailable))
+			return
+		}
+		status, err := s.status.Status(r.Context())
+		if err == nil {
+			err = validateStatus(status)
+		}
+		if err != nil {
+			writeDomainResult(w, domainErrorResult(domainFailure{code: "control.status_unavailable", err: err}, http.StatusServiceUnavailable))
+			return
+		}
+		payload = map[string]any{"ok": true, "revision": cfg.Revision, "daemon": status}
 	case controlapi.DomainInboundsPath:
 		payload = map[string]any{"ok": true, "revision": cfg.Revision, "target_local_node_id": cfg.Node.NodeID, "inbounds": configstore.PublicInboundViews(cfg.Inbounds)}
 	case controlapi.DomainInboundProtocolsPath:
@@ -694,8 +710,15 @@ func settingsMutation(request controlapi.SettingsUpdateRequest) domainMutation {
 	return func(cfg *configstore.Config, _ bool, _ *domainMutationEffects) (any, error) {
 		patch := request.Settings
 		if patch.LogLevel == nil && patch.MaxPathHops == nil && patch.MaxResponseNodes == nil &&
-			patch.MaxResponseBytes == nil && patch.MaxCacheEntries == nil && patch.MaxFetchFanOut == nil {
+			patch.MaxResponseBytes == nil && patch.MaxCacheEntries == nil && patch.MaxFetchFanOut == nil && patch.Transit == nil {
 			return nil, domainFailure{code: "settings.patch_empty", err: fmt.Errorf("at least one setting is required")}
+		}
+		if patch.Transit != nil {
+			transit, err := configstore.DecodeTransitConfig(patch.Transit)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Transit = &transit
 		}
 		if patch.LogLevel != nil {
 			cfg.System.LogLevel = *patch.LogLevel
@@ -715,7 +738,7 @@ func settingsMutation(request controlapi.SettingsUpdateRequest) domainMutation {
 		if patch.MaxFetchFanOut != nil {
 			cfg.System.MaxFetchFanOut = *patch.MaxFetchFanOut
 		}
-		return map[string]any{"settings": cfg.System}, nil
+		return map[string]any{"settings": cfg.System, "transit": configstore.EffectiveTransit(*cfg)}, nil
 	}
 }
 
@@ -975,7 +998,20 @@ func domainMutationJSONResult(dryRun bool, payload map[string]any) domainResult 
 
 func domainErrorResult(err error, status int) domainResult {
 	code, message := classifyDomainError(err)
-	return marshalDomainError(code, message, status, nil, "", nil, 0)
+	return marshalDomainError(code, message, status, nil, "", nil, 0, refusalNodes(err))
+}
+
+// refusalNodes lists the nodes a refusal names (realmstate.TreeConflictError).
+func refusalNodes(err error) []string {
+	var named interface{ RefusedNodes() []identity.NodeID }
+	if !errors.As(err, &named) {
+		return nil
+	}
+	var out []string
+	for _, node := range named.RefusedNodes() {
+		out = append(out, string(node))
+	}
+	return out
 }
 
 func domainMutationErrorResult(err error, status int, dryRun bool, preparations []controlapi.MutationPreparation) domainResult {
@@ -997,7 +1033,7 @@ func domainMutationErrorResultWithOutcome(
 	if outcome != controlapi.MutationOutcomeNotApplied {
 		preparations = nil
 	}
-	return marshalDomainError(code, message, status, &applied, outcome, preparations, batchOperationIndex(err))
+	return marshalDomainError(code, message, status, &applied, outcome, preparations, batchOperationIndex(err), refusalNodes(err))
 }
 
 func marshalDomainError(
@@ -1007,6 +1043,7 @@ func marshalDomainError(
 	outcome controlapi.MutationOutcome,
 	preparations []controlapi.MutationPreparation,
 	operation int,
+	nodes []string,
 ) domainResult {
 	if status == 0 {
 		status = domainErrorStatus(code)
@@ -1023,6 +1060,7 @@ func marshalDomainError(
 		Outcome:      outcome,
 		Preparations: append([]controlapi.MutationPreparation(nil), preparations...),
 		Operation:    operation,
+		Nodes:        nodes,
 	})
 	if marshalErr != nil {
 		body = []byte(`{"api_version":1,"ok":false,"error_code":"domain.response_invalid","message":"response encoding failed"}`)

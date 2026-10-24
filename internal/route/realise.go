@@ -1,6 +1,7 @@
 package route
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -31,7 +32,24 @@ type Realisation struct {
 	// relay forwards to (mapped) or the one the relay dials (nested).
 	Inbound string `json:"inbound,omitempty"`
 	Address string `json:"address,omitempty"`
+	// Reason is, for ShapeNone, the code a transit node refused the
+	// terminal with (transit.target_unverified ...), empty when none did.
+	Reason string `json:"reason,omitempty"`
+	// Fallback is, for ShapeNested, why the relay's port mapping, which
+	// 13 §4.2 prefers, is not used: FallbackMapping*; empty when the relay
+	// offers none.
+	Fallback string `json:"fallback,omitempty"`
 }
+
+// Fallbacks of a nested realisation through a relay that offers port
+// mapping (13 §4.4).
+const (
+	// FallbackMappingUnreachable: the relay mapped a port this node could
+	// not reach (a firewall), so the relay is only nested for a while.
+	FallbackMappingUnreachable = "mapping_unreachable"
+	// FallbackMappingRefused: the relay refused the mapping.
+	FallbackMappingRefused = "mapping_refused"
+)
 
 // MappingTarget is the hop a port mapping forwards to: one published
 // inbound address of a node.
@@ -50,18 +68,28 @@ type LaneObserver interface {
 	LaneFailed(error)
 }
 
+// ErrRealisationPending reports a route with an automatic path whose
+// terminal the planner has not decided how to reach yet (13 §4.1: the way
+// is decided before a session is built). The route carries nothing until
+// it is decided: a session pinned to a guessed lane would keep that lane
+// for its whole life (13 §9.7).
+var ErrRealisationPending = errors.New("route: the transit planner has not decided how a terminal is reached yet")
+
 // Realiser is the transit planner as route compilation sees it (13 §4.1).
 // It answers from what it already decided and never blocks on the network:
-// a target it has not decided yet is reached as PlanRoute derived it, and
-// the question itself tells the planner the target is in use.
+// a target it has not decided yet makes the route wait (ErrRealisationPending),
+// and the question itself tells the planner the target is in use.
 type Realiser interface {
 	// Realise returns the realisation of target in tree, false while there
 	// is none yet.
 	Realise(tree realm.TreeID, target NodeID) (Realisation, bool)
-	// Mapping returns the port relay maps to next for this node, false
-	// while there is none: the first intermediate hop of a hand-written
-	// path is then nested instead (13 §7.2).
-	Mapping(tree realm.TreeID, relay NodeID, next MappingTarget) (string, bool)
+	// Mapping returns the port relay maps for this node towards next, and
+	// the address of next's node it maps to: next itself, or another
+	// published inbound address of the same node the relay verified when it
+	// refused next's (13 §5.4, §7.2: the relay verifies the hop after it).
+	// False while there is none: the first intermediate hop of a
+	// hand-written path is then nested instead (13 §7.2).
+	Mapping(tree realm.TreeID, relay NodeID, next MappingTarget) (string, MappingTarget, bool)
 	// Stale says a realisation Realise returned no longer fits the
 	// directory, so it was not used.
 	Stale(tree realm.TreeID, target NodeID)
@@ -77,13 +105,17 @@ type Realiser interface {
 // may become a port mapping to the hop after it, the others stay nested.
 // A choice that no longer fits t (the relay left the directory or stopped
 // offering transit, the inbound or address is gone) is not used and r is
-// told it is stale. A terminal nothing reaches fails the route with
-// route.no_path. Hand-off paths are left as they are.
+// told it is stale. An automatic path whose terminal is undecided, or
+// whose choice was stale, stays as planned and the whole route is
+// ErrRealisationPending once every path was looked at (so the planner hears
+// about every target at once). A terminal nothing reaches fails the route
+// with route.no_path. Hand-off paths are left as they are.
 func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([]LaneObserver, error) {
 	observers := make([]LaneObserver, len(plan.Paths))
 	if r == nil {
 		return observers, nil
 	}
+	pending := false
 	for index := range plan.Paths {
 		path := &plan.Paths[index]
 		if path.Handoff() || len(path.Hops) == 0 {
@@ -94,25 +126,46 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 			choice, ok := r.Realise(path.Tree, target)
 			switch {
 			case !ok:
+				pending = true
 			case choice.Shape == ShapeNone:
-				return nil, errf(CodeNoPath, path.ID, target, "no direct address or transit node reaches the node")
+				return nil, &CompileError{Code: CodeNoPath, Path: path.ID, Node: target, Reason: choice.Reason,
+					Details: "no direct address or transit node reaches the node"}
 			default:
 				hops, fits := realiseAutomatic(t, path.Tree, path.Hops[0], choice, accept)
 				if !fits {
 					r.Stale(path.Tree, target)
+					pending = true
 					break
 				}
 				path.Hops = hops
+				if choice.Shape == ShapeNested {
+					path.Fallback = choice.Fallback
+				}
 			}
 		} else if len(path.Hops) >= 2 && path.Hops[1].Shape != ShapeMapped {
 			next := path.Hops[1]
 			relay, _ := t.Node(path.Hops[0].Node)
-			if listen, ok := r.Mapping(path.Tree, path.Hops[0].Node, MappingTarget{Node: next.Node, Inbound: next.InboundID, Address: next.Address}); ok && RelayListens(membershipIn(relay, path.Tree), listen) {
-				path.Hops[0] = relayHop(path.Hops[0], listen)
-				path.Hops[1].Shape = ShapeMapped
+			listen, target, ok := r.Mapping(path.Tree, path.Hops[0].Node, MappingTarget{Node: next.Node, Inbound: next.InboundID, Address: next.Address})
+			if ok && target.Node == next.Node && RelayListens(membershipIn(relay, path.Tree), listen) {
+				if target.Inbound != next.InboundID || target.Address != next.Address {
+					// The relay maps to another published address of the
+					// same node: the hop speaks to that inbound there.
+					if c, found := candidateFor(t, path.Tree, next.Node, target.Inbound, target.Address, accept); found {
+						path.Hops[1] = c.hop(next.Online)
+					} else {
+						ok = false
+					}
+				}
+				if ok {
+					path.Hops[0] = relayHop(path.Hops[0], listen)
+					path.Hops[1].Shape = ShapeMapped
+				}
 			}
 		}
 		observers[index] = r.Observe(path.Tree, *path)
+	}
+	if pending {
+		return observers, ErrRealisationPending
 	}
 	return observers, nil
 }

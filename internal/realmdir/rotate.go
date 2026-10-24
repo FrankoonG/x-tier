@@ -33,6 +33,15 @@ type Rotation struct {
 //   - Every stream written by a removed node is deleted, in every realm of
 //     the tree; the streams that members of cut ancestors wrote in a rotated
 //     realm and its descendants are deleted too.
+//   - Above a rotated realm, the first link to a cut ancestor that is not a
+//     last-layer mark is voided: that ancestor released or lost the realm
+//     on the way up (11 §11.3), so it is no ancestor any more. A node that
+//     does not hold that realm's key would otherwise keep the link in force
+//     and still see the ancestors cut off (15 tree/release-detach: d1 kept
+//     seeing A and B after C detached). A mark is kept: ancestors above a
+//     last layer are cut but stay above it (10 §6). The link is voided,
+//     not deleted: a mark that cut the ancestor but reaches this node after
+//     the rotation is a newer version of it and takes effect.
 //   - Removal and cut events are logged on each rotated realm.
 func (d Directory) ApplyRotations(env Env, rotations []Rotation, at time.Time) (Directory, error) {
 	if !d.valid() || !env.valid() || len(rotations) == 0 {
@@ -89,6 +98,23 @@ func (d Directory) ApplyRotations(env Env, rotations []Rotation, at time.Time) (
 			value.Link = &copy
 		}
 		next.carry[r.Realm] = value
+	}
+	for _, r := range rotations {
+		seen := map[realm.RealmID]bool{}
+		for x := r.Realm; !seen[x]; {
+			seen[x] = true
+			link := current.link[x]
+			if link == nil || link.LastLayer {
+				break
+			}
+			if cut[link.ParentRealmID] {
+				if x != r.Realm {
+					next.voided[x] = *link
+				}
+				break
+			}
+			x = link.ParentRealmID
+		}
 	}
 	below := map[realm.RealmID]bool{}
 	for id := range current.facts {

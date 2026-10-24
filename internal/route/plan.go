@@ -90,6 +90,15 @@ type PathPlan struct {
 	// terminal hands off (13 §12.3). They are derived from Hops and Exit
 	// for route explain (DescribeSegments) and never decide anything.
 	Segments []Segment `json:"segments,omitempty"`
+	// Error is set on an explained path that cannot be used, never on a
+	// path a route carries traffic on.
+	Error *PathError `json:"error,omitempty"`
+	// Fallback says why an automatic path nests through a relay that
+	// offers port mapping (Realisation.Fallback).
+	Fallback string `json:"fallback,omitempty"`
+	// Warnings are public codes about how the route uses the path, such as
+	// WarningFateGroupShared.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Transit reports a path whose intermediate hops need port mapping or
