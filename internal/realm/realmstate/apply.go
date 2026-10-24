@@ -194,10 +194,22 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 		// adoption just made): a writer it does not place at all is not
 		// judged now. A top-level realm's holders are all known here.
 		listed, inView := view.Tree.Realm(value.ID)
-		if _, placed := view.Tree.RealmOf(header.Initiator.NodeID); !placed && inView && listed.Parent != "" {
+		_, placed := view.Tree.RealmOf(header.Initiator.NodeID)
+		switch {
+		case !placed && catchup:
+			// A node catching up reads the chain the realm's members serve
+			// it (Catchup counts only members' answers). Its view is stuck
+			// at the epoch it left and may never place a writer the tree
+			// placed in between: an ancestor that adopted the realm and
+			// wrote a cascade before this node read the link, which by now
+			// lives only under the new key (15 last/unmark: e2 behind at
+			// E's first epoch for good). The writer held K(R, from), and a
+			// member, who could write a record itself, vouched for it.
+		case !placed && inView && listed.Parent != "":
 			return false, ErrWriterNotPlaced
+		default:
+			return reject("not_a_holder")
 		}
-		return reject("not_a_holder")
 	}
 	if tip := value.tip(from); header.Prev != "" && tip != "" && header.Prev != tip {
 		return reject("prev_mismatch")
