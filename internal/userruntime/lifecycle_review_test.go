@@ -85,7 +85,7 @@ func TestReviewCloseAndPolicyResetWaitForReservedIOSettlement(t *testing.T) {
 			m.mu.Lock()
 			reserved := m.ledger.Users[u.ID].ReservedBytes
 			m.mu.Unlock()
-			if reserved != 4 {
+			if reserved < 4 {
 				t.Fatal("write did not reserve before payload delivery", reserved)
 			}
 			operationCtx, cancelOperation := context.WithTimeout(ctx, 3*time.Second)

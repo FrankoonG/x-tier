@@ -90,6 +90,9 @@ type Lease struct {
 	ioMu     sync.Mutex
 	ioClosed bool
 	ioActive sync.WaitGroup
+	// meterMu guards up and down, the lease's metering credit (credit.go).
+	meterMu  sync.Mutex
+	up, down credit
 }
 
 func New(ctx context.Context, store *statestore.Store) (*Manager, error) {
@@ -280,6 +283,9 @@ func (l *Lease) Close() error {
 	// ledger ownership until every previously admitted settlement has finished.
 	l.ioActive.Wait()
 	l.once.Do(func() {
+		// What the lease reserved and did not use returns to the quota
+		// before the session is gone (a traffic reset waits for that).
+		l.releaseCredits()
 		l.stop()
 		l.cancel()
 		m := l.manager
