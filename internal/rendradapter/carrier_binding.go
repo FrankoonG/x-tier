@@ -3,6 +3,7 @@ package rendradapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,7 @@ var (
 	// must belong to exactly one application flow.
 	errProbeCarrierRefused = errors.New("rendradapter: probe carriers are not dialled on X-Tier lanes")
 	errCarrierNil          = errors.New("rendradapter: carrier factory returned no connection")
+	errCarrierEndedUnread  = errors.New("rendradapter: carrier ended before it carried a byte back")
 )
 
 func carrierRelease(binding *CarrierBinding) func() {
@@ -186,19 +188,43 @@ func (r *Runtime) laneCarrier(index int, name, fateGroup string, observer LaneOb
 				return conn, nil
 			}
 			observer.LaneOpened()
-			return &observedConn{Conn: conn, observer: observer}, nil
+			return &observedConn{Conn: conn, observer: observer, failed: func(err error) { gate.laneFailed(index, err) }}, nil
 		},
 	}
 }
 
-// observedConn tells its lane's observer once when the carrier closes.
+// observedConn tells its lane's observer once when the carrier closes, and
+// once if the carrier ended before it carried a byte back. Xray connects an
+// outbound only when the first bytes arrive, so a lane through a dead or cut
+// off relay dials without error and then ends unread: that is the lane's
+// failure (13 §4.4), and the planner must hear it to move on (15
+// fault/relay-kill-*: a new session through the other relay within 30 s).
 type observedConn struct {
 	net.Conn
 	observer LaneObserver
+	failed   func(error)
 	once     sync.Once
+	received atomic.Bool
+	closing  atomic.Bool
+	reported atomic.Bool
+}
+
+func (c *observedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.received.Store(true)
+	}
+	if err != nil && !c.received.Load() && !c.closing.Load() && c.reported.CompareAndSwap(false, true) {
+		c.observer.LaneFailed(fmt.Errorf("%w: %w", errCarrierEndedUnread, err))
+		if c.failed != nil {
+			c.failed(err)
+		}
+	}
+	return n, err
 }
 
 func (c *observedConn) Close() error {
+	c.closing.Store(true)
 	err := c.Conn.Close()
 	c.once.Do(c.observer.LaneClosed)
 	return err
