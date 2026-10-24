@@ -307,6 +307,9 @@ func (a *analysis) links() {
 			if !ok || !a.member(link.ParentRealmID, signerOf(r)) {
 				continue
 			}
+			if void, voided := a.d.voided[id]; voided && link.ParentRealmID == void.ParentRealmID && link.Version <= void.Version {
+				continue
+			}
 			a.eligible[r.view.Header.StreamID] = true
 			cands = append(cands, candidate{epoch: r.view.Header.RealmEpoch, version: link.Version, signer: signerOf(r),
 				digest: r.view.Digest, group: link.ParentRealmID, value: link})
