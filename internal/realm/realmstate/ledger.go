@@ -172,9 +172,10 @@ type entry struct {
 	// told this node it took it. A copy in a rotation opens only for a
 	// holder of the epoch before, and an ancestor member that did not hold
 	// it, or never received the record, would otherwise never be handed the
-	// key (15 last/*: C kept E's old epoch, or none). Missing lists them;
-	// RecordDelivered, on the recipient's answer, confirms them. Delivered
-	// still counts them, as the members a cut must rotate away from.
+	// key (15 last/*: C kept E's old epoch, or none). Missing lists them
+	// once UnconfirmedGrace has passed; RecordDelivered, on the recipient's
+	// answer, confirms them. Delivered still counts them, as the members a
+	// cut must rotate away from.
 	Unconfirmed []delivery `json:"unconfirmed,omitempty"`
 	// Debts lists rotations of ancestor realms that removed nodes or cut
 	// realms: this realm must rotate likewise (10 §3.5, 11 §10.4).
@@ -191,6 +192,8 @@ type entry struct {
 type delivery struct {
 	Node identity.NodeID `json:"node"`
 	As   realm.RealmID   `json:"as"`
+	// Since is, in Unconfirmed, when the copy was sealed or seen.
+	Since time.Time `json:"since,omitzero"`
 }
 
 // debt is a cascade this realm owes: the rotation of Trigger, an ancestor,
