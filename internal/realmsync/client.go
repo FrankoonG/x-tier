@@ -731,11 +731,15 @@ func (s *Service) afterAppliedBatch(ctx context.Context, tree realm.TreeID, chan
 			// A realm this node held as an ancestor rotated without it: its
 			// realm was cut (a release, a detach, a last layer) or it was
 			// removed. Nothing of that realm or below it stays here
-			// (11 §12 "多余的封装不收").
-			if _, err := s.store.DropBelow(c.id, s.stateView(tree)); err == nil {
-				if last := info.LastRotation; last != nil {
-					s.cutFromDirectory(tree, c.id, last.FromEpoch, last.Cut)
-				}
+			// (11 §12 "多余的封装不收"). The directory is cut first, while
+			// the realm's keys still read its records: once they are gone
+			// nothing would remove the links that kept the realm, and what
+			// lies below it, in this node's view (15 tree/release-detach).
+			view := s.stateView(tree)
+			if last := info.LastRotation; last != nil {
+				s.cutFromDirectory(tree, c.id, last.FromEpoch, last.Cut)
+			}
+			if _, err := s.store.DropBelow(c.id, view); err == nil {
 				keysChanged = true
 			}
 			continue

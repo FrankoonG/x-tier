@@ -334,6 +334,10 @@ func (s *Store) Adopt(parent realm.RealmID, token realmkey.JoinToken, views Adop
 	}
 	value.event(Event{At: now, Kind: EventAdoptedBy, Actor: s.self(), Realm: parent, ToEpoch: preview.Epoch})
 	own.event(Event{At: now, Kind: EventAdopted, Actor: s.self(), Realm: preview.Realm})
+	if own.ChildrenSeen && !slices.Contains(own.Children, preview.Realm) {
+		own.Children = append(own.Children, preview.Realm)
+		slices.Sort(own.Children)
+	}
 	s.realms[preview.Realm] = value
 	if err := s.commitLocked(true, true, true); err != nil {
 		return RealmInfo{}, err
@@ -764,10 +768,37 @@ func (s *Store) SyncTree(tree realm.TreeID, view View) ([]realm.RealmID, error) 
 			continue
 		}
 		if value.Parent != listed.Parent || value.LastLayer != listed.LastLayer {
+			kind := EventPositionChanged
+			if value.Parent == "" && listed.Parent != "" && value.Role == RoleMember {
+				// A top-level realm of this node's was adopted (11 §11.2):
+				// its members record it as the adopter did.
+				kind = EventAdoptedBy
+			}
 			value.Parent, value.LastLayer = listed.Parent, listed.LastLayer
-			value.event(Event{At: now, Kind: EventPositionChanged, Realm: listed.Parent, LastLayer: listed.LastLayer})
+			value.event(Event{At: now, Kind: kind, Realm: listed.Parent, LastLayer: listed.LastLayer})
 			changed = true
 		}
+	}
+	// A child of this node's own realm that appears was adopted: every
+	// member records it, not only the adopter (15 tree/adopt). The first
+	// look only learns the children there are.
+	var children []realm.RealmID
+	for _, r := range view.Tree.Realms {
+		if r.Parent == own.ID {
+			children = append(children, r.ID)
+		}
+	}
+	slices.Sort(children)
+	if !slices.Equal(children, own.Children) || !own.ChildrenSeen {
+		if own.ChildrenSeen {
+			for _, child := range children {
+				if !slices.Contains(own.Children, child) && !adoptionNoted(own, child) {
+					own.event(Event{At: now, Kind: EventAdopted, Realm: child})
+				}
+			}
+		}
+		own.Children, own.ChildrenSeen = children, true
+		changed = true
 	}
 	for _, id := range dropped {
 		delete(s.realms, id)
@@ -778,6 +809,24 @@ func (s *Store) SyncTree(tree realm.TreeID, view View) ([]realm.RealmID, error) 
 	}
 	slices.Sort(dropped)
 	return dropped, s.commitLocked(true, len(dropped) > 0, false)
+}
+
+// adoptionNoted reports whether own already records adopting child since its
+// last release or detach of it.
+func adoptionNoted(own *entry, child realm.RealmID) bool {
+	for index := len(own.Events) - 1; index >= 0; index-- {
+		e := own.Events[index]
+		if e.Realm != child {
+			continue
+		}
+		switch e.Kind {
+		case EventAdopted:
+			return true
+		case EventReleased, EventDetached:
+			return false
+		}
+	}
+	return false
 }
 
 // placedLocked is view's tree plus the realms of tree this node holds that

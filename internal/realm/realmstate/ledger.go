@@ -81,6 +81,12 @@ const (
 	// EventPositionChanged: the realm's parent or last-layer mark changed;
 	// Realm is the new parent (empty: top-level).
 	EventPositionChanged EventKind = "position_changed"
+	// EventReleasedFrom: this realm rotated because its parent Realm
+	// released it (11 §11.3); it is top-level now.
+	EventReleasedFrom EventKind = "released_from"
+	// EventDetached: on the realm that detached, it left its parent Realm
+	// (11 §11.3); on an ancestor's own realm, Realm detached from below it.
+	EventDetached EventKind = "detached"
 )
 
 // MaxEvents is the number of events kept per realm (12 §6.2).
@@ -163,6 +169,11 @@ type entry struct {
 	// Debts lists rotations of ancestor realms that removed nodes or cut
 	// realms: this realm must rotate likewise (10 §3.5, 11 §10.4).
 	Debts []debt `json:"debts,omitempty"`
+	// Children are the direct children of this node's own realm the tree
+	// last showed, once ChildrenSeen: a child that appears is an adoption
+	// every member records (15 tree/adopt), not only the adopter.
+	Children     []realm.RealmID `json:"children,omitempty"`
+	ChildrenSeen bool            `json:"children_seen,omitempty"`
 }
 
 // delivery is one node holding a realm's current key as a member of As, an
