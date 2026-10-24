@@ -194,6 +194,9 @@ type Service struct {
 	// expedite carries the trees whose exchange Expedite asked to bring
 	// forward to the background loop (Run).
 	expedite chan realm.TreeID
+	// forceDue makes publishLocked republish every record of this node
+	// (followReplaced). Guarded by mu.
+	forceDue bool
 
 	lifeMu sync.Mutex
 	closed bool

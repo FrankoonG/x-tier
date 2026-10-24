@@ -263,6 +263,27 @@ func TestConcurrentKicksConverge(t *testing.T) {
 	if len(fingerprints) != 1 {
 		t.Fatalf("members settled on %d different keys", len(fingerprints))
 	}
+	// A member that adopted the losing record first republished its records
+	// under the key that won: nobody sees it behind (15 tier/matrix).
+	for range 2 {
+		n.clock.Advance(16 * time.Second)
+		for _, node := range []*testNode{a, b, c} {
+			node.svc.tick(context.Background(), map[realm.TreeID]time.Time{})
+			node.wait()
+		}
+		n.syncAll(a, b, c)
+	}
+	for _, node := range []*testNode{a, b, c} {
+		list, err := node.store.Members(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range list {
+			if m.Behind {
+				t.Errorf("%s sees %s behind after the concurrent kicks settled", node.name, m.Node)
+			}
+		}
+	}
 }
 
 func TestTokenNamesOnlyDescribableInbounds(t *testing.T) {
