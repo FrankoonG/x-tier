@@ -54,3 +54,38 @@ func TestReleaseLeavesEveryAncestorsView(t *testing.T) {
 		}
 	}
 }
+
+// The realms below a detached realm stop seeing the ancestors it left (11
+// §11.3): when c1 detaches C from P, the members of D and E drop P and S
+// from their view, though they never held C's key to see C's own rotation
+// (15 tree/release-detach: d1 kept listing the ancestors). A last-layer
+// mark, which cuts P from D and E as well, keeps P above them (10 §6).
+func TestDetachLeavesTheDescendantsViews(t *testing.T) {
+	x := buildExample(t)
+	if _, err := x.c1.svc.Detach(context.Background(), x.C); err != nil {
+		t.Fatal(err)
+	}
+	x.c1.wait()
+	x.settle(4)
+	want := []realm.RealmID{x.C, x.D, x.E}
+	slices.Sort(want)
+	for _, node := range []*testNode{x.c1, x.c2, x.d1, x.e1} {
+		if got := realmsIn(t, node, treeOfNode(node)); !slices.Equal(got, want) {
+			t.Errorf("%s sees %v after the detach, want C, D and E only", node.name, got)
+		}
+	}
+}
+
+func TestALastLayerMarkKeepsTheAncestorsAboveIt(t *testing.T) {
+	x := buildExample(t)
+	if _, err := x.p1.svc.SetLastLayer(context.Background(), x.P, []realm.RealmID{x.C}, true); err != nil {
+		t.Fatal(err)
+	}
+	x.p1.wait()
+	x.settle(4)
+	for _, node := range []*testNode{x.d1, x.e1} {
+		if got := realmsIn(t, node, treeOfNode(node)); !slices.Contains(got, x.P) || !slices.Contains(got, x.C) {
+			t.Errorf("%s sees %v after the mark, want P and C still above", node.name, got)
+		}
+	}
+}
