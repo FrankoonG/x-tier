@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/FrankoonG/rendr/v2"
 )
@@ -52,6 +53,7 @@ var (
 	errProbeCarrierRefused = errors.New("rendradapter: probe carriers are not dialled on X-Tier lanes")
 	errCarrierNil          = errors.New("rendradapter: carrier factory returned no connection")
 	errCarrierEndedUnread  = errors.New("rendradapter: carrier ended before it carried a byte back")
+	errCarrierUnanswered   = errors.New("rendradapter: carrier carried nothing back in time")
 )
 
 func carrierRelease(binding *CarrierBinding) func() {
@@ -188,7 +190,7 @@ func (r *Runtime) laneCarrier(index int, name, fateGroup string, observer LaneOb
 				return conn, nil
 			}
 			observer.LaneOpened()
-			return &observedConn{Conn: conn, observer: observer, failed: func(err error) { gate.laneFailed(index, err) }}, nil
+			return newObservedConn(conn, observer, func(err error) { gate.laneFailed(index, err) }), nil
 		},
 	}
 }
@@ -199,6 +201,12 @@ func (r *Runtime) laneCarrier(index int, name, fateGroup string, observer LaneOb
 // off relay dials without error and then ends unread: that is the lane's
 // failure (13 §4.4), and the planner must hear it to move on (15
 // fault/relay-kill-*: a new session through the other relay within 30 s).
+//
+// A relay cut off without a reset (packets dropped) leaves the carrier
+// neither answered nor ended until Xray's dial gives up. Rendr's answer
+// (OpenAck or JoinAck) is the first thing a carrier carries back, so one
+// unanswered after laneAnswerTimeout is reported failed too (the planner's
+// trials wait as long, 13 §4.4); the carrier itself is left to Rendr.
 type observedConn struct {
 	net.Conn
 	observer LaneObserver
@@ -207,12 +215,28 @@ type observedConn struct {
 	received atomic.Bool
 	closing  atomic.Bool
 	reported atomic.Bool
+	timer    *time.Timer
+}
+
+// laneAnswerTimeout is how long a carrier may wait for its first byte back
+// before its lane is reported failed.
+var laneAnswerTimeout = 3 * time.Second
+
+func newObservedConn(conn net.Conn, observer LaneObserver, failed func(error)) *observedConn {
+	c := &observedConn{Conn: conn, observer: observer, failed: failed}
+	c.timer = time.AfterFunc(laneAnswerTimeout, func() {
+		if !c.received.Load() && !c.closing.Load() && c.reported.CompareAndSwap(false, true) {
+			c.observer.LaneFailed(errCarrierUnanswered)
+		}
+	})
+	return c
 }
 
 func (c *observedConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if n > 0 {
+	if n > 0 && !c.received.Load() {
 		c.received.Store(true)
+		c.timer.Stop()
 	}
 	if err != nil && !c.received.Load() && !c.closing.Load() && c.reported.CompareAndSwap(false, true) {
 		c.observer.LaneFailed(fmt.Errorf("%w: %w", errCarrierEndedUnread, err))
@@ -225,6 +249,7 @@ func (c *observedConn) Read(b []byte) (int, error) {
 
 func (c *observedConn) Close() error {
 	c.closing.Store(true)
+	c.timer.Stop()
 	err := c.Conn.Close()
 	c.once.Do(c.observer.LaneClosed)
 	return err
