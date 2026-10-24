@@ -172,6 +172,9 @@ func ownsStream(dir realmdir.Directory, env realmdir.Env, home realm.RealmID, ki
 // different value, an older epoch, a tombstone, or a record past its
 // refresh age.
 func (s *Service) due(dir realmdir.Directory, env realmdir.Env, home realm.RealmID, payload realmdir.Payload, refresh time.Duration, epoch realm.Epoch) bool {
+	if s.forceDue {
+		return true
+	}
 	resource := ""
 	if locator, ok := payload.(realmdir.InboundLocator); ok {
 		resource = locator.InboundID

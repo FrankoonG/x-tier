@@ -985,6 +985,15 @@ func (s *Store) TreeTasks(tree realm.TreeID, view View) []TreeTask {
 		// key handed up in between could be the losing one. The others
 		// write it only when CascadeGrace passes without it.
 		topmost := holders[len(holders)-1] == own.ID && s.firstMemberLocked(own)
+		// Past the grace the first current member of a realm below writes
+		// it; the others of that realm wait as long again, so they do not
+		// all write at once (two keys for one epoch, settled only by the
+		// convergence rule: 15 tier/matrix, where both members of D
+		// rotated E at the same moment).
+		grace := CascadeGrace
+		if !s.firstMemberLocked(own) {
+			grace = 2 * CascadeGrace
+		}
 		task := TreeTask{Realm: value.ID}
 		for _, d := range value.Delivered {
 			if _, inView := view.Tree.Realm(d.As); inView && !slices.Contains(holders, d.As) {
@@ -1000,7 +1009,7 @@ func (s *Store) TreeTasks(tree realm.TreeID, view View) []TreeTask {
 				since = now
 				s.staleSince[value.ID] = now
 			}
-			task.Due = topmost || !now.Before(since.Add(CascadeGrace))
+			task.Due = topmost || !now.Before(since.Add(grace))
 		} else {
 			delete(s.staleSince, value.ID)
 		}
@@ -1013,7 +1022,7 @@ func (s *Store) TreeTasks(tree realm.TreeID, view View) []TreeTask {
 				task.Due = true
 			case topmost && (!known || !slices.Contains(holders, initiatorRealm)):
 				task.Due = true
-			case !now.Before(d.At.Add(CascadeGrace)):
+			case !now.Before(d.At.Add(grace)):
 				task.Due = true
 			}
 		}

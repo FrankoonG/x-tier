@@ -735,6 +735,9 @@ func (s *Service) applyRotation(ctx context.Context, record realmstate.RotationR
 func (s *Service) afterAppliedBatch(ctx context.Context, tree realm.TreeID, changed []appliedRealm) {
 	befores := map[realm.RealmID]realm.Epoch{}
 	var publish []realmstate.RotationRecord
+	// replaced: realms whose key at the epoch this node held was replaced by
+	// the convergence rule (11 §10.5 rule 6).
+	var replaced []realm.RealmID
 	keysChanged := false
 	for _, c := range changed {
 		info, known := s.store.Realm(c.id)
@@ -770,12 +773,24 @@ func (s *Service) afterAppliedBatch(ctx context.Context, tree realm.TreeID, chan
 			if _, seen := befores[c.id]; !seen {
 				befores[c.id] = c.before
 			}
+			if known && info.Epoch == c.before && info.LastRotation != nil && info.LastRotation.ToEpoch == info.Epoch {
+				// The directory follows the chosen record as if the
+				// realm had only now left the epoch before: the streams
+				// of the members it removes go (the losing record may
+				// have removed others), and the carried values are
+				// rewritten under the chosen key.
+				befores[c.id] = info.LastRotation.FromEpoch
+				replaced = append(replaced, c.id)
+			}
 			keysChanged = true
 		}
 	}
 	republished := false
 	if len(befores) > 0 {
 		republished = s.followAdopted(tree, befores, true)
+	}
+	if len(replaced) > 0 && s.followReplaced(tree, replaced) {
+		republished = true
 	}
 	if keysChanged {
 		s.keysChanged()
@@ -801,6 +816,27 @@ func (s *Service) afterAppliedBatch(ctx context.Context, tree realm.TreeID, chan
 		}
 		s.reconcileTree(ctx, tree)
 	})
+}
+
+// followReplaced republishes this node's own records when the convergence
+// rule replaced its realm's key at the same epoch (11 §10.5 rule 6): those
+// records, MACed with the losing key, carry the current epoch and so are
+// never due, yet no longer verify for anyone holding the chosen key; this
+// node looked behind to them until its 12 h refresh (15 tier/matrix: both
+// members of E behind for good after two concurrent cascades). The carried
+// values of the other realms are rewritten as the directory follows the
+// chosen record (afterAppliedBatch). It reports whether any was
+// republished.
+func (s *Service) followReplaced(tree realm.TreeID, replaced []realm.RealmID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, held := s.dirs[tree]
+	if !held || !slices.Contains(replaced, dir.Self()) {
+		return false
+	}
+	s.forceDue = true
+	defer func() { s.forceDue = false }()
+	return s.publishLocked(tree)
 }
 
 // followRotation applies the realm's last adopted rotation to its
