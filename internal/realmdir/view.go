@@ -80,6 +80,9 @@ type analyzeOptions struct {
 	epochAt  map[realm.RealmID]realm.Epoch
 	noCarry  bool
 	noLimits bool
+	// ignoreVoid counts voided links: what the view would hold if they were
+	// in force (prune keeps those realms' records).
+	ignoreVoid bool
 }
 
 type record struct {
@@ -307,7 +310,7 @@ func (a *analysis) links() {
 			if !ok || !a.member(link.ParentRealmID, signerOf(r)) {
 				continue
 			}
-			if void, voided := a.d.voided[id]; voided && link.ParentRealmID == void.ParentRealmID && link.Version <= void.Version {
+			if void, voided := a.d.voided[id]; voided && !a.opts.ignoreVoid && link.ParentRealmID == void.ParentRealmID && link.Version <= void.Version {
 				continue
 			}
 			a.eligible[r.view.Header.StreamID] = true

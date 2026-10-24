@@ -30,6 +30,11 @@ func TestARotationThatCutsAnAncestorVoidsItsLinkUntilANewerOne(t *testing.T) {
 	}
 	x.d1.dir = next
 	x.d1.keys.held[x.D], x.d1.keys.held[x.E] = 2, 2
+	// What leaves the view is pruned, but not the records of P that a late
+	// mark needs to be verified (signed by a member of P).
+	if x.d1.dir, _, err = x.d1.dir.Prune(x.d1.env()); err != nil {
+		t.Fatal(err)
+	}
 	if got := viewRealms(x.d1.view(t)); slices.Contains(got, x.P) || slices.Contains(got, x.S) {
 		t.Fatalf("d1 still sees P's side after the cut: %v", got)
 	}
