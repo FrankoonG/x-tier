@@ -983,7 +983,7 @@ func (s *Service) catchupHeld(ctx context.Context, tree realm.TreeID) {
 			sources := map[identity.NodeID][]realmstate.RotationRecord{}
 			for _, p := range peers {
 				chain, err := s.fetchChain(ctx, info.ID, info.Epoch, p)
-				if err != nil || chain.Epoch <= info.Epoch {
+				if err != nil || !movedPast(chain, info.Epoch) {
 					continue
 				}
 				sources[p.node] = chain.Records

@@ -332,6 +332,49 @@ func TestRotationReclassesOldAccountsStaleUntilTheWindowCloses(t *testing.T) {
 	}
 }
 
+// A realm this node was removed from, its keys still held for the fork
+// window, serves stale accounts only, for every epoch held: a member that
+// missed the rotation fetches the chain here as from any former member, and
+// reaches nothing else. A removed realm of a tree the node is a member in
+// again is not served beside it.
+func TestARemovedRealmServesCatchupOnly(t *testing.T) {
+	ring := realmkey.NewKeyRing()
+	removed := newTestRealm(t, ring, 2, compileClock.Add(-time.Hour))
+	current := newTestRealm(t, ring, 1, compileClock.Add(-time.Hour))
+	node := testNodeID(t)
+	cfg, in := bothFixture(testUUID)
+	realms := &NodeRealms{Node: node, Keys: ring, Realms: []realm.RealmID{current.id}, Removed: []realm.RealmID{removed.id}}
+	built, principals, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, realms, compileClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, epoch := range []realm.Epoch{1, 2} {
+		p, ok := principals[handleOf(removed, epoch)]
+		if !ok || p.Class != realm.ClassStale || p.Tier != "" || p.Realm != removed.id || p.Epoch != epoch {
+			t.Fatalf("removed realm at epoch %d: %+v %v", epoch, p, ok)
+		}
+		if scope, from, ok := p.CatchupScope(); !ok || scope != removed.id || from != epoch {
+			t.Fatalf("removed realm at epoch %d: catch-up scope %s %d %v", epoch, scope, from, ok)
+		}
+		if vlessAccounts(t, built)[handleOf(removed, epoch)] != derivedAccount(t, removed, epoch, node, "shared", realmkey.ProtocolVLESS) {
+			t.Fatalf("removed realm at epoch %d: the account does not match its derivation", epoch)
+		}
+	}
+	if p := principals[handleOf(current, 1)]; p.Class != realm.ClassRealm {
+		t.Fatalf("the current realm beside it: %+v", p)
+	}
+	// Removed alone still opens the listener.
+	_, alone, _, _, status, err := compileNodeInbound(cfg, in, bothTag, nil, &NodeRealms{Node: node, Keys: ring, Removed: []realm.RealmID{removed.id}}, compileClock)
+	if err != nil || status.WaitingForRealm || len(alone) != 2 {
+		t.Fatalf("removed only: %d principals, status %+v, %v", len(alone), status, err)
+	}
+	// Listed as current too (it was joined again), it is served as current.
+	again := &NodeRealms{Node: node, Keys: ring, Realms: []realm.RealmID{removed.id}, Removed: []realm.RealmID{removed.id}}
+	if _, both, _, _, _, err := compileNodeInbound(cfg, in, bothTag, nil, again, compileClock); err != nil || both[handleOf(removed, 2)].Class != realm.ClassRealm {
+		t.Fatalf("joined again: %+v %v", both[handleOf(removed, 2)], err)
+	}
+}
+
 // 11 §10.5 rule 6: concurrent-rotation resolution can replace the key of the
 // current epoch. The handle and principal stay the same, so only the
 // published key fingerprint tells the data plane that the account changed.

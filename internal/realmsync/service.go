@@ -408,7 +408,26 @@ func (s *Service) currentRealms() []realm.RealmID {
 // NodeRealms is the realm input of an inbound compile (12 §9.1). The keyring
 // is the store's live one; nothing is copied.
 func (s *Service) NodeRealms() *xrayconfig.NodeRealms {
-	return &xrayconfig.NodeRealms{Node: s.Self(), Keys: s.store.KeyRing(), Realms: s.currentRealms()}
+	return &xrayconfig.NodeRealms{Node: s.Self(), Keys: s.store.KeyRing(), Realms: s.currentRealms(), Removed: s.removedRealms()}
+}
+
+// removedRealms lists the realms a rotation removed this node from whose
+// keys it still holds (the fork window): their old accounts keep answering
+// catchup, so a member that missed the rotation can count this node as one
+// of the two former members it takes the chain from (11 §10.5), as an
+// honest removed node.
+func (s *Service) removedRealms() []realm.RealmID {
+	ring := s.store.KeyRing()
+	var out []realm.RealmID
+	for _, info := range s.store.Realms() {
+		if info.Role != realmstate.RoleMember || info.Status != realmstate.StatusKicked {
+			continue
+		}
+		if _, held := ring.Current(info.ID); held {
+			out = append(out, info.ID)
+		}
+	}
+	return out
 }
 
 // RouteRealms is the realm input of a route compile (13 §3).
