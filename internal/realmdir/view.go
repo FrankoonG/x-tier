@@ -487,6 +487,22 @@ func (a *analysis) computeView() {
 			a.inView[id] = true
 		}
 	}
+	// A descendant this node's realm recognises is one whose key it holds
+	// (10 §4.2, 11 §11.2). Without that key its records are only what other
+	// nodes vouch for: a realm released or detached since, whose key this
+	// node dropped, keeps arriving from a node that has not dropped it yet
+	// (15 tree/release-detach). It stays out of view with its subtree until
+	// the key arrives (a hand-over).
+	for _, id := range sortedKeys(a.facts) {
+		if id == a.d.self || !a.inView[id] || a.facts[id].held || !a.recognisedBy(a.d.self, id) {
+			continue
+		}
+		for _, other := range sortedKeys(a.facts) {
+			if other == id || slices.Contains(a.ancestors(other), id) {
+				delete(a.inView, other)
+			}
+		}
+	}
 	if a.opts.noLimits {
 		return
 	}
