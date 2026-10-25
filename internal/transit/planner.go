@@ -40,6 +40,11 @@ const (
 	// MappingUnreachableFor is how long a transit node whose new mapping
 	// could not be reached is only used for nesting.
 	MappingUnreachableFor = 10 * time.Minute
+	// MappingPendingRetry is how soon a target nested through a transit
+	// node that is to offer a mapping but has no capacity yet, or did not
+	// answer the request, is evaluated again; it doubles up to DirectRetry
+	// while the mapping stays pending.
+	MappingPendingRetry = 5 * time.Second
 	// MinRealisationInterval is the least time between two changes of one
 	// target's realisation, so Xray is not recompiled back and forth.
 	MinRealisationInterval = 30 * time.Second
@@ -188,6 +193,9 @@ type targetState struct {
 	// noPathSince is when an evaluation first found no way to the target
 	// while it still had a working realisation (NoPathHold).
 	noPathSince time.Time
+	// pendingRetry is the wait before the next evaluation of a nesting
+	// that stands in for a pending mapping (MappingPendingRetry).
+	pendingRetry time.Duration
 }
 
 type mappingState struct {
