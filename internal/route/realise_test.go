@@ -229,14 +229,42 @@ func TestRealiseMapsOnlyTheFirstHandWrittenHop(t *testing.T) {
 	}
 }
 
-func TestRealiseLeavesHandOffPathsAlone(t *testing.T) {
+// A hand-off path is realised up to its rendr terminal, the hand-off node:
+// the segment to it may use transit (13 §8.1). What follows the hand-off
+// is the hand-off node's and stays as planned.
+func TestRealiseRealisesHandOffPathsUpToTheHandOffNode(t *testing.T) {
 	x := newExampleTree()
 	topo := x.topologyFrom("D1", x.realms["D"])
 	plan := planFor(t, topo, single("P2", path("via-c1", "D2", "C1", "P1", "P2")))
 	r := &fakeRealiser{mappings: map[NodeID]string{"D2": "203.0.113.10:41234"}}
 	observers, err := Realise(topo, &plan, r, nil)
-	if err != nil || observers[0] != nil || plan.Paths[0].Hops[0].Shape != ShapeDirect || len(r.asked) != 0 {
+	got := plan.Paths[0]
+	if err != nil || observers[0] == nil || got.Hops[0].Shape != ShapeRelay || got.Hops[1].Shape != ShapeMapped ||
+		got.RendrTerminal != "C1" || !reflect.DeepEqual(got.Exit, []NodeID{"P1", "P2"}) {
 		t.Fatalf("plan=%+v observers=%v err=%v", plan, observers, err)
+	}
+
+	// Automatic: the planner decides how this node reaches the hand-off
+	// node, here through D2 nested; the hand-off itself is unchanged.
+	plan = planFor(t, topo, single("P1", path("auto", "P1")))
+	r = &fakeRealiser{realisations: map[NodeID]Realisation{"C1": {Shape: ShapeNested, Relay: "D2",
+		RelayInbound: "node-main", RelayAddress: "203.0.113.10:443", Inbound: "node-main", Address: "203.0.113.10:443"}}}
+	if _, err := Realise(topo, &plan, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	got = plan.Paths[0]
+	if len(got.Hops) != 2 || got.Hops[0].Node != "D2" || got.Hops[1].Node != "C1" || got.Hops[1].Shape != ShapeNested ||
+		got.RendrTerminal != "C1" || !reflect.DeepEqual(got.Exit, []NodeID{"P1"}) {
+		t.Fatalf("automatic hand-off realised as %+v", got)
+	}
+	segments := got.SegmentsFrom("D1")
+	if len(segments) != 3 || segments[1].Method != MethodNesting || segments[2].Method != MethodHandoff || segments[2].To != "P1" {
+		t.Fatalf("segments = %+v, want D1 → D2 → C1 ⇒ P1", segments)
+	}
+	// Undecided, the route waits for the planner like any automatic path.
+	plan = planFor(t, topo, single("P1", path("auto", "P1")))
+	if _, err := Realise(topo, &plan, &fakeRealiser{}, nil); !errors.Is(err, ErrRealisationPending) {
+		t.Fatalf("err = %v, want ErrRealisationPending", err)
 	}
 }
 

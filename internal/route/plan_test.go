@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,10 +149,80 @@ func TestPlanUsesOnlyTheEvaluatorsTier(t *testing.T) {
 	_, err = PlanRoute(topo, single("C1", path("via-s", "S1", "C1")), Options{MaxHops: 5})
 	expectCode(t, err, CodeHopTierDenied, "S1")
 	// P is via_forward from D: only through a member of C, the last layer.
-	_, err = PlanRoute(topo, single("P1", path("auto", "P1")), Options{MaxHops: 5})
-	expectCode(t, err, CodeHandoffInvalid, "P1")
+	// Automatic, the planner picks that member itself (13 §8.1).
+	plan, err := PlanRoute(topo, single("P1", path("auto", "P1")), Options{MaxHops: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Paths[0]; got.RendrTerminal != "C1" || len(got.Hops) != 1 || got.Hops[0].Node != "C1" || !slices.Equal(got.Exit, []NodeID{"P1"}) {
+		t.Fatalf("automatic via-forward path = %+v", got)
+	}
 	_, err = PlanRoute(topo, single("P1", path("skip", "D2", "P1")), Options{MaxHops: 5})
 	expectCode(t, err, CodeHandoffInvalid, "P1")
+}
+
+// An automatic path to a via-forward terminal hands off at the first member
+// of the last-layer realm, by NodeID, that this node can use: one that runs
+// rendr and publishes an inbound it can dial (13 §8.1).
+func TestPlanAutomaticHandOffPicksAUsableLastLayerMember(t *testing.T) {
+	x := newExampleTree()
+	topo := x.topologyFrom("D1", x.realms["D"])
+	c1 := topo.Nodes["C1"]
+	c1.RendrCapable = false
+	topo.AddNode(c1)
+	plan, err := PlanRoute(topo, single("P2", path("auto", "P2")), Options{MaxHops: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := plan.Paths[0]
+	if !got.Automatic || got.RendrTerminal != "C2" || got.Hops[0].Shape != ShapeDirect || !slices.Equal(got.Exit, []NodeID{"P2"}) {
+		t.Fatalf("plan = %+v", got)
+	}
+	segments := got.SegmentsFrom("D1")
+	if len(segments) != 2 || segments[0].To != "C2" || segments[0].Method != MethodDirect ||
+		segments[1].From != "C2" || segments[1].To != "P2" || segments[1].Method != MethodHandoff {
+		t.Fatalf("segments = %+v, want D1 → C2 ⇒ P2", segments)
+	}
+	// C2 publishes nothing this node can dial either: no member hands off.
+	_, err = PlanRoute(topo, single("P2", path("auto", "P2")), Options{MaxHops: 5, Accept: func(c Candidate) bool { return c.Node != "C2" }})
+	expectCode(t, err, CodeNoPath, "P2")
+}
+
+// Every node after a hand-off must be one the same last-layer realm hands
+// off for this node, and every path of a route hands off along the same
+// nodes: one rendr session carries one OPEN.
+func TestPlanHandOffTailAndSharedExit(t *testing.T) {
+	x := newExampleTree()
+	topo := x.topologyFrom("D1", x.realms["D"])
+	// S is a sibling: visible from D, never carried on for it.
+	_, err := PlanRoute(topo, single("S1", path("via-p", "C1", "P1", "S1")), Options{MaxHops: 5})
+	expectCode(t, err, CodeHandoffInvalid, "S1")
+	// D2 is D's own realm; C1 has full control of it, D2 is not above C.
+	_, err = PlanRoute(topo, single("D2", path("back-down", "C1", "P1", "D2")), Options{MaxHops: 5})
+	expectCode(t, err, CodeHandoffInvalid, "D2")
+	// Two paths through different C members end on different rendr nodes.
+	_, err = PlanRoute(topo, single("P1", path("a", "C1", "P1"), path("b", "C2", "P1")), Options{MaxHops: 5})
+	expectCode(t, err, CodePathsTerminalMismatch, "C2")
+	// The same hand-off node, but along different nodes after it.
+	_, err = PlanRoute(topo, single("P1", path("a", "C1", "P1"), path("b", "C1", "P2", "P1")), Options{MaxHops: 5})
+	expectCode(t, err, CodePathsTerminalMismatch, "C1")
+	// The same hand-off along two ways to C1 is one route.
+	plan, err := PlanRoute(topo, single("P1", path("a", "C1", "P1"), path("b", "D2", "C1", "P1")), Options{MaxHops: 5})
+	if err != nil || plan.RendrTerminal != "C1" {
+		t.Fatalf("plan=%+v err=%v", plan, err)
+	}
+}
+
+// Options.Tree keeps a path in one tree: a hand-off node plans only in the
+// tree of the principal that handed the flow over.
+func TestPlanTreeOption(t *testing.T) {
+	x := newExampleTree()
+	topo := x.topologyFrom("C1", x.realms["C"])
+	if _, err := PlanRoute(topo, single("P1", path("up", "P1")), Options{MaxHops: 5, Tree: x.snapshot.Tree}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PlanRoute(topo, single("P1", path("up", "P1")), Options{MaxHops: 5, Tree: realm.TreeOf(testRealmID("other"))})
+	expectCode(t, err, CodePathCrossesTrees, "")
 }
 
 func TestPlanHandOffEndsTheLocalPathAtTheLastLayerMember(t *testing.T) {

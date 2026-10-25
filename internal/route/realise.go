@@ -109,7 +109,10 @@ type Realiser interface {
 // whose choice was stale, stays as planned and the whole route is
 // ErrRealisationPending once every path was looked at (so the planner hears
 // about every target at once). A terminal nothing reaches fails the route
-// with route.no_path. Hand-off paths are left as they are.
+// with route.no_path. A hand-off path is realised up to its rendr terminal
+// only, which is the node this node reaches (13 §8.1: the segment to the
+// hand-off node may be direct or through transit); the nodes after it are
+// the hand-off node's to realise, and its Exit is left as it is.
 func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([]LaneObserver, error) {
 	observers := make([]LaneObserver, len(plan.Paths))
 	if r == nil {
@@ -118,7 +121,7 @@ func Realise(t Topology, plan *Plan, r Realiser, accept func(Candidate) bool) ([
 	pending := false
 	for index := range plan.Paths {
 		path := &plan.Paths[index]
-		if path.Handoff() || len(path.Hops) == 0 {
+		if len(path.Hops) == 0 {
 			continue
 		}
 		if path.Automatic && len(path.Hops) == 1 {

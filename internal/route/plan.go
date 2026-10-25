@@ -32,6 +32,10 @@ type Options struct {
 	// hop: a protocol and security it can dial and a credential it holds.
 	// Nil accepts every candidate; callers that compile must supply it.
 	Accept func(Candidate) bool
+	// Tree, when set, plans every path in that tree only. A hand-off node
+	// sets it to the tree of the principal that handed the flow over: what
+	// came in through one tree never leaves through another (10 §3.6).
+	Tree realm.TreeID
 }
 
 // Candidate is one (inbound, address) of a hop offered to Options.Accept.
@@ -152,6 +156,13 @@ func PlanRoute(t Topology, intent Intent, opts Options) (Plan, error) {
 			return Plan{}, errf(CodePathsTerminalMismatch, path.ID, planned.RendrTerminal,
 				"every path of a route must end its rendr session on the same node")
 		}
+		// A route's paths share one rendr session, whose OPEN carries one
+		// hand-off sequence (13 §8.2): its terminal cannot carry the
+		// session on along two.
+		if len(out.Paths) > 0 && !slices.Equal(planned.Exit, out.Paths[0].Exit) {
+			return Plan{}, errf(CodePathsTerminalMismatch, path.ID, planned.RendrTerminal,
+				"every path of a route must hand off along the same nodes")
+		}
 		out.RendrTerminal = planned.RendrTerminal
 		out.Paths = append(out.Paths, planned)
 	}
@@ -194,6 +205,9 @@ func planPath(t Topology, terminal NodeID, path PathIntent, opts Options) (PathP
 			trees = slices.DeleteFunc(trees, func(tree realm.TreeID) bool { return !slices.Contains(own, tree) })
 		}
 	}
+	if opts.Tree != "" {
+		trees = slices.DeleteFunc(trees, func(tree realm.TreeID) bool { return tree != opts.Tree })
+	}
 	if len(trees) == 0 {
 		return PathPlan{}, errf(CodePathCrossesTrees, path.ID, "", "every hop of a path must be in one realm tree")
 	}
@@ -229,6 +243,9 @@ func planInTree(t Topology, tree realm.TreeID, path PathIntent, opts Options) (P
 	for i, hop := range hops {
 		members[i] = membershipIn(t.Nodes[hop], tree)
 	}
+	if len(hops) == 1 && members[0].Decision.Tier == realm.TierViaForward {
+		return planAutomaticHandoff(t, tree, path, members[0], opts)
+	}
 	// The first via-forward hop is handed off by the hop right before it,
 	// which must be a member of the nearest last-layer realm (13 §8.1).
 	local := len(hops)
@@ -242,6 +259,18 @@ func planInTree(t Topology, tree realm.TreeID, path PathIntent, opts Options) (P
 		}
 		local = i
 		break
+	}
+	// Every node after the hand-off is carried on by the hand-off node with
+	// its own tier, so each must be one that node hands off for this node:
+	// via-forward through the same last-layer realm. Anything else (a
+	// realm under the last layer this node cannot use, say) would borrow
+	// the hand-off node's tier for a node this node has no right to, and
+	// the hand-off node refuses it (CheckHandoff).
+	for i := local + 1; i < len(hops); i++ {
+		if d := members[i].Decision; d.Tier != realm.TierViaForward || d.FirstHopRealm != members[local].Decision.FirstHopRealm {
+			return PathPlan{}, errf(CodeHandoffInvalid, path.ID, hops[i],
+				"every node after a hand-off must be one the same last-layer realm hands off")
+		}
 	}
 	last := len(hops) - 1
 	for i := 0; i < local; i++ {
@@ -274,6 +303,40 @@ func planInTree(t Topology, tree realm.TreeID, path PathIntent, opts Options) (P
 		out.Exit = slices.Clone(hops[local:])
 	}
 	return out, nil
+}
+
+// planAutomaticHandoff plans an automatic path whose terminal this node may
+// use only via-forward (13 §8.1): the path becomes one hop to a member of
+// the nearest last-layer realm, its rendr terminal, which hands the flow
+// off to the terminal. The member is the first by NodeID that this node may
+// use directly, that runs rendr and that publishes an inbound this node can
+// dial, so every compile picks the same one; the transit planner may still
+// reach it through a relay (Realise). Presence does not choose (12 §6.1).
+func planAutomaticHandoff(t Topology, tree realm.TreeID, path PathIntent, terminal Membership, opts Options) (PathPlan, error) {
+	target := path.Hops[0]
+	via := terminal.Decision.FirstHopRealm
+	if via == "" {
+		return PathPlan{}, errf(CodeHandoffInvalid, path.ID, target, "no last-layer realm hands the node off")
+	}
+	ids := make([]NodeID, 0, len(t.Nodes))
+	for id := range t.Nodes {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		node := t.Nodes[id]
+		m := membershipIn(node, tree)
+		if id == t.Local || id == target || m.Tree != tree || m.Realm != via || !usableTier(m.Decision) || !node.RendrCapable {
+			continue
+		}
+		hop, ok := deriveHop(tree, id, m, opts.Accept)
+		if !ok {
+			continue
+		}
+		hop.Shape = ShapeDirect
+		return PathPlan{ID: path.ID, Automatic: true, Tree: tree, Hops: []HopPlan{hop}, RendrTerminal: id, Exit: []NodeID{target}}, nil
+	}
+	return PathPlan{}, errf(CodeNoPath, path.ID, target, "no member of the last-layer realm that hands the node off can be used")
 }
 
 // Candidates lists the (inbound, address) pairs of node in tree that this
