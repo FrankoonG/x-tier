@@ -1,15 +1,16 @@
 /* A list's display choices (hidden columns, rows per page), kept
  * per table in the browser so a list opens the way the operator left it. */
 import { useCallback, useState } from 'react';
+import { TABLE_PREFIX, type TableKey } from './storedPrefs';
 
 interface TablePrefs {
   hiddenColumns: string[];
   pageSize: number;
 }
 
-function load(key: string, fallback: TablePrefs): TablePrefs {
+function load(key: TableKey, fallback: TablePrefs): TablePrefs {
   try {
-    const raw = localStorage.getItem(`xtier.table.${key}`);
+    const raw = localStorage.getItem(`${TABLE_PREFIX}${key}`);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<TablePrefs>;
     return {
@@ -21,14 +22,14 @@ function load(key: string, fallback: TablePrefs): TablePrefs {
   }
 }
 
-/** Props to spread onto a DataTable. */
-export function useTablePrefs(key: string, defaults: Partial<TablePrefs> = {}) {
+/** Props to spread onto a DataTable; `key` must be listed in TABLE_KEYS, or the start-up clean-up removes it. */
+export function useTablePrefs(key: TableKey, defaults: Partial<TablePrefs> = {}) {
   const [prefs, setPrefs] = useState<TablePrefs>(() =>
     load(key, { hiddenColumns: defaults.hiddenColumns ?? [], pageSize: defaults.pageSize ?? 20 }));
   const update = useCallback((patch: Partial<TablePrefs>) => {
     setPrefs((current) => {
       const next = { ...current, ...patch };
-      try { localStorage.setItem(`xtier.table.${key}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+      try { localStorage.setItem(`${TABLE_PREFIX}${key}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
       return next;
     });
   }, [key]);

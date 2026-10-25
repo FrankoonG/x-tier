@@ -5,10 +5,14 @@ import { ThemeProvider, ToastProvider, TooltipProvider } from '@stratum/ui';
 import { App } from './App';
 import { I18nProvider } from './i18n';
 import { StratumStringsBridge } from './i18n/StratumStrings';
+import { cleanStoredPrefs } from './state/storedPrefs';
 import './app.css';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('#root is missing from index.html');
+
+// Display choices and notices that earlier versions stored and no screen reads any more.
+cleanStoredPrefs();
 
 createRoot(root).render(
   <StrictMode>
