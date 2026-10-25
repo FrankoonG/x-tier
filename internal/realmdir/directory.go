@@ -22,10 +22,40 @@ type Directory struct {
 	nextEvent  uint64
 	keyRecords map[realm.RealmID][]KeyRecord
 	// voided holds, per realm, a link a rotation showed void: its parent
-	// was cut above the rotated realm (ApplyRotations). That link and the
-	// older versions of the parent's link stay out of force; a newer
-	// version (a mark that arrived late, a new adoption) takes effect.
-	voided map[realm.RealmID]ChildLink
+	// was cut above the rotated realm (ApplyRotations). See voidedLink.
+	voided map[realm.RealmID]voidedLink
+}
+
+// voidedLink is a realm's link that a rotation below it showed void, with
+// the realm's epoch the link was written under.
+//
+// A cut ancestor ends the link only when the realm itself left that epoch:
+// a release, a detach and a dissolution all rotate the realm whose link
+// they end (11 §11.3), and the ancestor cut cannot write under the new
+// epoch. A last-layer mark rotates the realms below the marked one, never
+// the marked one itself (11 §12). So the void takes effect once this node
+// sees the realm at a later epoch, and covers the cut parent's link
+// versions up to the voided one written under that epoch or before. Until
+// then the link stays in force: a rotation for a mark that reaches this
+// node after the mark was lifted must not undo the lift (15 last/unmark:
+// the unmark's link, voided by the mark's late cascade, kept P and S out
+// of view below C for good). A newer version (a mark that arrived late, a
+// new adoption) and every link written under a later epoch take effect.
+//
+// Epoch 0 is a void stored before epochs were kept: it covers the versions
+// at once, whatever the epoch.
+type voidedLink struct {
+	Link  ChildLink
+	Epoch realm.Epoch
+}
+
+// covers reports whether link, written under the realm's epoch written, is
+// out of force while the realm is at epoch current.
+func (v voidedLink) covers(link ChildLink, written, current realm.Epoch) bool {
+	if link.ParentRealmID != v.Link.ParentRealmID || link.Version > v.Link.Version {
+		return false
+	}
+	return v.Epoch == 0 || written <= v.Epoch && current > v.Epoch
 }
 
 // carried keeps a realm's effective realm-level values across a rotation
@@ -45,7 +75,7 @@ func New(self realm.RealmID) (Directory, error) {
 		return Directory{}, ErrInvalid
 	}
 	return Directory{self: self, realms: map[realm.RealmID]addressbook.State{}, carry: map[realm.RealmID]carried{},
-		events: map[realm.RealmID][]Event{}, keyRecords: map[realm.RealmID][]KeyRecord{}, voided: map[realm.RealmID]ChildLink{}}, nil
+		events: map[realm.RealmID][]Event{}, keyRecords: map[realm.RealmID][]KeyRecord{}, voided: map[realm.RealmID]voidedLink{}}, nil
 }
 
 // Self returns this node's realm in the tree.
@@ -88,7 +118,7 @@ func (d Directory) clone() Directory {
 	for id, records := range d.keyRecords {
 		next.keyRecords[id] = records
 	}
-	next.voided = make(map[realm.RealmID]ChildLink, len(d.voided))
+	next.voided = make(map[realm.RealmID]voidedLink, len(d.voided))
 	for id, link := range d.voided {
 		next.voided[id] = link
 	}
@@ -290,6 +320,9 @@ type storedRealm struct {
 	Data     []byte             `json:"data"`
 	Carry    *carried           `json:"carry,omitempty"`
 	Voided   *ChildLink         `json:"voided,omitempty"`
+	// VoidedEpoch is the epoch the voided link was written under; 0 for a
+	// void stored before it was kept.
+	VoidedEpoch realm.Epoch `json:"voided_epoch,omitempty"`
 }
 
 // Encode serializes the directory for the RealmDirectory statestore object.
@@ -324,9 +357,9 @@ func (d Directory) Encode() ([]byte, error) {
 			value := value
 			stored.Carry = &value
 		}
-		if link, ok := d.voided[id]; ok {
-			link := link
-			stored.Voided = &link
+		if void, ok := d.voided[id]; ok {
+			link := void.Link
+			stored.Voided, stored.VoidedEpoch = &link, void.Epoch
 		}
 		doc.Realms = append(doc.Realms, stored)
 	}
@@ -384,7 +417,9 @@ func Decode(data []byte) (Directory, error) {
 			if !addressbook.ValidRealmID(stored.Voided.ParentRealmID) {
 				return Directory{}, ErrInvalid
 			}
-			d.voided[stored.Realm] = *stored.Voided
+			d.voided[stored.Realm] = voidedLink{Link: *stored.Voided, Epoch: stored.VoidedEpoch}
+		} else if stored.VoidedEpoch != 0 {
+			return Directory{}, ErrInvalid
 		}
 	}
 	for _, event := range doc.Events {
