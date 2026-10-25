@@ -97,6 +97,10 @@ type TransitLease struct {
 	Bytes     *uint64    `json:"bytes"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 	ExpiresAt time.Time  `json:"expires_at"`
+	// Attempts are the backends tried for the mapping in order (13 §5.1):
+	// a TCP mapping on userspace_stream while transit.kernel is set names
+	// here why the kernel backend was passed over.
+	Attempts []BackendAttempt `json:"attempts"`
 }
 
 // TransitNesting is the protocol nesting one account had this node carry

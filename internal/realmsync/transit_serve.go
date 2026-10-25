@@ -150,6 +150,9 @@ type transitGrant struct {
 	lastBytes  uint64
 	ready      bool
 	response   MapResponse
+	// skipped are backends this service did not let the owner try, with
+	// why; the lease's attempts follow them.
+	skipped []forwarding.Attempt
 }
 
 // NewTransit opens the lease owner. Leases a previous run left in the journal
@@ -514,14 +517,20 @@ func (t *Transit) reserve(handle string) error {
 }
 
 // kernelInUse reports a lease on the kernel backend: the operator reserved
-// one conntrack zone and mark, which one lease at a time can hold.
+// one conntrack zone and mark, which one lease at a time can hold. A lease
+// that fell back to userspace holds neither.
 func (t *Transit) kernelInUse(ctx context.Context) bool {
 	views, err := t.owner.Status(ctx)
 	if err != nil {
 		return true
 	}
-	return slices.ContainsFunc(views, func(v forwarding.View) bool { return v.Spec.Kernel != nil })
+	return slices.ContainsFunc(views, func(v forwarding.View) bool { return v.Backend == forwarding.KernelNFT })
 }
+
+// ReasonKernelReservationHeld is the attempt reason of a TCP mapping that
+// did not try the kernel backend because another lease holds the one
+// conntrack zone and mark transit.kernel reserves.
+const ReasonKernelReservationHeld = "kernel_reservation_held"
 
 // create builds the spec and asks the owner for the lease, trying further
 // ports while a port is taken.
@@ -544,10 +553,14 @@ func (t *Transit) create(ctx context.Context, key transitKey, p realm.Principal,
 		SourceIP: sourceIP, Ingress: forwarding.IngressFilter{Prefix: ingress}, Limits: transitLimits}
 	if protocol == forwarding.TCP {
 		spec.Preference = []forwarding.Backend{forwarding.UserspaceStream}
-		if settings.Kernel != nil && !t.kernelInUse(ctx) {
-			kernel := *settings.Kernel
-			spec.Kernel = &kernel
-			spec.Preference = []forwarding.Backend{forwarding.KernelNFT, forwarding.UserspaceStream}
+		if settings.Kernel != nil {
+			if t.kernelInUse(ctx) {
+				g.skipped = []forwarding.Attempt{{Backend: forwarding.KernelNFT, Reason: ReasonKernelReservationHeld}}
+			} else {
+				kernel := *settings.Kernel
+				spec.Kernel = &kernel
+				spec.Preference = []forwarding.Backend{forwarding.KernelNFT, forwarding.UserspaceStream}
+			}
 		}
 	} else {
 		spec.Preference = []forwarding.Backend{forwarding.UserspacePacket}
@@ -794,6 +807,11 @@ type TransitLease struct {
 	CountersKnown   bool                `json:"counters_available"`
 	CreatedAt       time.Time           `json:"created_at"`
 	ExpiresAt       time.Time           `json:"expires_at"`
+	// Attempts are the backends tried for the lease in order, each with
+	// why it was not used, and the one selected (13 §5.1): a TCP mapping
+	// on userspace_stream while transit.kernel is set says here why the
+	// kernel backend was passed over.
+	Attempts []forwarding.Attempt `json:"attempts"`
 }
 
 // TransitStatus is the transit node's side of the transit view.
@@ -823,6 +841,11 @@ func (t *Transit) Status(ctx context.Context) (TransitStatus, error) {
 			Backend: v.Backend, State: v.State, ActiveFlows: v.ActiveFlows, Bytes: v.Bytes, CountersKnown: v.CountersAvailable, ExpiresAt: v.Spec.ExpiresAt}
 		if g := t.grants[v.Handle.ID]; g != nil {
 			lease.CreatedAt = g.created
+			lease.Attempts = append(lease.Attempts, g.skipped...)
+		}
+		lease.Attempts = append(lease.Attempts, v.Attempts...)
+		if lease.Attempts == nil {
+			lease.Attempts = []forwarding.Attempt{}
 		}
 		out.Leases = append(out.Leases, lease)
 	}
