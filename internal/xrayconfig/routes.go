@@ -189,9 +189,10 @@ func compileIntent(cfg configstore.Config, intent configstore.RouteIntent, tag s
 		return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeTopologyUnavailable}, nil)
 	}
 	plan, err := route.PlanRoute(topology, planIntent(intent), route.Options{
-		MaxHops: settings.ApplyDefaults(cfg.System).MaxPathHops,
-		Accept:  directory.accept,
-		Tree:    tree,
+		MaxHops:     settings.ApplyDefaults(cfg.System).MaxPathHops,
+		Accept:      directory.accept,
+		Tree:        tree,
+		Unreachable: realms.unreachable,
 	})
 	if err != nil {
 		var compile *route.CompileError
@@ -322,8 +323,9 @@ func PlanRouteIntent(cfg configstore.Config, id string, realms *RouteRealms) err
 		return nil
 	}
 	_, err = route.PlanRoute(topology, planIntent(intent), route.Options{
-		MaxHops: settings.ApplyDefaults(cfg.System).MaxPathHops,
-		Accept:  directory.accept,
+		MaxHops:     settings.ApplyDefaults(cfg.System).MaxPathHops,
+		Unreachable: realms.unreachable,
+		Accept:      directory.accept,
 	})
 	var compile *route.CompileError
 	if errors.As(err, &compile) {

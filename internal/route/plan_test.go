@@ -348,3 +348,23 @@ func TestSplitPath(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// A member the last reachability sample did not reach is passed over for
+// an automatic hand-off while another member is left; with none left the
+// first usable one is still planned, so a stale sample never strands the
+// route.
+func TestPlanAutomaticHandOffPassesOverAnUnreachableMember(t *testing.T) {
+	x := newExampleTree()
+	topo := x.topologyFrom("D1", x.realms["D"])
+	down := map[NodeID]bool{"C1": true}
+	unreachable := func(n NodeID) bool { return down[n] }
+	plan, err := PlanRoute(topo, single("P1", path("auto", "P1")), Options{MaxHops: 5, Unreachable: unreachable})
+	if err != nil || plan.RendrTerminal != "C2" {
+		t.Fatalf("plan %+v err %v, want the hand-off at C2", plan, err)
+	}
+	down["C2"] = true
+	plan, err = PlanRoute(topo, single("P1", path("auto", "P1")), Options{MaxHops: 5, Unreachable: unreachable})
+	if err != nil || plan.RendrTerminal != "C1" {
+		t.Fatalf("plan %+v err %v, want C1 when every member is unreachable", plan, err)
+	}
+}

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"maps"
 	"net"
 	"net/netip"
 	"sync"
@@ -61,24 +62,70 @@ type linkSample struct {
 type linkSamples struct {
 	mu      sync.Mutex
 	samples map[identity.NodeID]linkSample
+	// generation moves whenever the set of members the samples did not
+	// reach changes; changed, when set, is called then (without the lock).
+	// An automatic via-forward hand-off passes over unreached members
+	// (13 §8.1), so the set is a route input.
+	generation uint64
+	changed    func()
 }
 
 func (l *linkSamples) set(samples map[identity.NodeID]linkSample) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	before := l.unreachableLocked()
 	l.samples = samples
+	l.noteLocked(before)
 }
 
 // merge adds samples to the current round's, keeping the others.
 func (l *linkSamples) merge(samples map[identity.NodeID]linkSample) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	before := l.unreachableLocked()
 	if l.samples == nil {
 		l.samples = make(map[identity.NodeID]linkSample, len(samples))
 	}
 	for node, sample := range samples {
 		l.samples[node] = sample
 	}
+	l.noteLocked(before)
+}
+
+// noteLocked moves the generation when the unreached set differs from
+// before, unlocks, and then tells changed.
+func (l *linkSamples) noteLocked(before map[identity.NodeID]bool) {
+	moved := !maps.Equal(before, l.unreachableLocked())
+	if moved {
+		l.generation++
+	}
+	changed := l.changed
+	l.mu.Unlock()
+	if moved && changed != nil {
+		changed()
+	}
+}
+
+func (l *linkSamples) unreachableLocked() map[identity.NodeID]bool {
+	out := map[identity.NodeID]bool{}
+	for node, sample := range l.samples {
+		if !sample.healthy {
+			out[node] = true
+		}
+	}
+	return out
+}
+
+// unreachable is the members the last samples did not reach, and the
+// generation of that set.
+func (l *linkSamples) unreachable() (map[identity.NodeID]bool, uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.unreachableLocked(), l.generation
+}
+
+func (l *linkSamples) setChanged(changed func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.changed = changed
 }
 
 // unsampled is the targets without a sample.
@@ -247,6 +294,7 @@ func (d *Daemon) linkSampleLoop(ctx context.Context) {
 	defer round.Stop()
 	poll := time.NewTicker(linkNewTargetPoll)
 	defer poll.Stop()
+	d.links.setChanged(d.wakeReconcile)
 	var service *realmsync.Service
 	var generation uint64
 	sample := func(all bool) {

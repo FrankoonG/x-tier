@@ -36,6 +36,10 @@ type Options struct {
 	// sets it to the tree of the principal that handed the flow over: what
 	// came in through one tree never leaves through another (10 §3.6).
 	Tree realm.TreeID
+	// Unreachable reports a node this node's last reachability sample did
+	// not reach. It only orders the members an automatic hand-off may pick
+	// from (planAutomaticHandoff); nil treats every node as reachable.
+	Unreachable func(NodeID) bool
 }
 
 // Candidate is one (inbound, address) of a hop offered to Options.Accept.
@@ -311,7 +315,10 @@ func planInTree(t Topology, tree realm.TreeID, path PathIntent, opts Options) (P
 // off to the terminal. The member is the first by NodeID that this node may
 // use directly, that runs rendr and that publishes an inbound this node can
 // dial, so every compile picks the same one; the transit planner may still
-// reach it through a relay (Realise). Presence does not choose (12 §6.1).
+// reach it through a relay (Realise). Presence does not choose (12 §6.1);
+// a member the last reachability sample did not reach (Options.Unreachable)
+// is passed over while another one is left, so a new session moves to
+// another member when the one handing off has gone (13 §8.1).
 func planAutomaticHandoff(t Topology, tree realm.TreeID, path PathIntent, terminal Membership, opts Options) (PathPlan, error) {
 	target := path.Hops[0]
 	via := terminal.Decision.FirstHopRealm
@@ -323,6 +330,7 @@ func planAutomaticHandoff(t Topology, tree realm.TreeID, path PathIntent, termin
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	var chosen *HopPlan
 	for _, id := range ids {
 		node := t.Nodes[id]
 		m := membershipIn(node, tree)
@@ -334,9 +342,19 @@ func planAutomaticHandoff(t Topology, tree realm.TreeID, path PathIntent, termin
 			continue
 		}
 		hop.Shape = ShapeDirect
-		return PathPlan{ID: path.ID, Automatic: true, Tree: tree, Hops: []HopPlan{hop}, RendrTerminal: id, Exit: []NodeID{target}}, nil
+		if opts.Unreachable != nil && opts.Unreachable(id) {
+			if chosen == nil {
+				chosen = &hop
+			}
+			continue
+		}
+		chosen = &hop
+		break
 	}
-	return PathPlan{}, errf(CodeNoPath, path.ID, target, "no member of the last-layer realm that hands the node off can be used")
+	if chosen == nil {
+		return PathPlan{}, errf(CodeNoPath, path.ID, target, "no member of the last-layer realm that hands the node off can be used")
+	}
+	return PathPlan{ID: path.ID, Automatic: true, Tree: tree, Hops: []HopPlan{*chosen}, RendrTerminal: chosen.Node, Exit: []NodeID{target}}, nil
 }
 
 // Candidates lists the (inbound, address) pairs of node in tree that this

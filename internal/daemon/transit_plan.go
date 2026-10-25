@@ -91,6 +91,7 @@ func (d *Daemon) transitPlanGeneration() uint64 {
 // attached.
 func (d *Daemon) routeRealms(service *realmsync.Service) *xrayconfig.RouteRealms {
 	routes := service.RouteRealms()
+	routes.Unreachable, _ = d.links.unreachable()
 	if planner := d.transitPlanner(); planner != nil {
 		routes.Transit = planner
 	}
