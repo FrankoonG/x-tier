@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/FrankoonG/rendr/v2"
 
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 )
 
@@ -30,6 +32,12 @@ const (
 	carrierTarget                                = CarrierTarget
 	openVersion                                  = 1
 	openNetworkTCP                               = 1
+	// openFlagExit marks a business OPEN that carries a hand-off sequence
+	// after its host (Destination.Exit).
+	openFlagExit = 1
+	// maxExitNodeID bounds one node of a hand-off sequence on the wire; a
+	// canonical NodeID is far shorter.
+	maxExitNodeID = 128
 	maxTargetHost                                = 253
 	maxOpenError                                 = 1024
 	openHandshakeTimeout                         = 15 * time.Second
@@ -288,9 +296,24 @@ func (r EgressRequest) Validate() error {
 // resolution and authorization before handing a frozen literal to its dialer.
 type EgressDialer func(ctx context.Context, request EgressRequest) (net.Conn, error)
 
+// MaxExitHops bounds Destination.Exit: a hand-off sequence is the tail of a
+// route path, which has at most settings.HardMaxPathHops hops.
+const MaxExitHops = 10
+
+// Destination is what a business OPEN asks the session's terminal for: the
+// host and port the flow leaves to and, for a via-forward hand-off
+// (13 §8.2), the nodes the terminal is to carry it through first.
 type Destination struct {
 	Host string `json:"host"`
 	Port uint16 `json:"port"`
+	// Exit is optional. Empty, the terminal is the exit and dials Host
+	// itself. Set, the terminal ends this session and starts one of its
+	// own through Exit in order, with its own authority, but only when the
+	// hand-off rules of 12 §10.2 hold for the principal that carried the
+	// session there; Host and Port then leave at the last node of Exit.
+	// The dialer's Exit is a request the terminal checks, never an
+	// authority.
+	Exit []identity.NodeID `json:"exit,omitempty"`
 }
 
 func (d Destination) Validate() error {
@@ -300,8 +323,22 @@ func (d Destination) Validate() error {
 	if d.Port == 0 {
 		return errors.New("rendradapter: invalid target port")
 	}
+	if len(d.Exit) > MaxExitHops {
+		return errors.New("rendradapter: hand-off sequence too long")
+	}
+	for index, node := range d.Exit {
+		if _, err := identity.ParseNodeID(string(node)); err != nil {
+			return errors.New("rendradapter: invalid hand-off node")
+		}
+		if slices.Contains(d.Exit[:index], node) {
+			return errors.New("rendradapter: hand-off node repeated")
+		}
+	}
 	return nil
 }
+
+// Handoff reports a destination that asks its terminal to hand off.
+func (d Destination) Handoff() bool { return len(d.Exit) > 0 }
 
 func (d Destination) Address() string {
 	return net.JoinHostPort(d.Host, strconv.Itoa(int(d.Port)))
@@ -1720,10 +1757,11 @@ func writeOpen(w io.Writer, target Destination) error {
 	header[5] = openNetworkTCP
 	binary.BigEndian.PutUint16(header[8:10], target.Port)
 	binary.BigEndian.PutUint16(header[10:12], uint16(len(target.Host)))
-	if err := writeFull(w, header); err != nil {
-		return err
+	if target.Handoff() {
+		header[6] = openFlagExit
 	}
-	return writeFull(w, []byte(target.Host))
+	frame := append(header, target.Host...)
+	return writeFull(w, appendExit(frame, target.Exit))
 }
 
 func readOpen(r io.Reader) (Destination, error) {
@@ -1734,7 +1772,7 @@ func readOpen(r io.Reader) (Destination, error) {
 	if string(header[:4]) != string(openMagic[:]) || header[4] != openVersion {
 		return Destination{}, errors.New("rendradapter: invalid open header")
 	}
-	if header[5] != openNetworkTCP || header[6] != 0 || header[7] != 0 {
+	if header[5] != openNetworkTCP || header[6]&^openFlagExit != 0 || header[7] != 0 {
 		return Destination{}, errors.New("rendradapter: unsupported open network")
 	}
 	length := int(binary.BigEndian.Uint16(header[10:12]))
@@ -1746,7 +1784,58 @@ func readOpen(r io.Reader) (Destination, error) {
 		return Destination{}, err
 	}
 	target := Destination{Host: string(host), Port: binary.BigEndian.Uint16(header[8:10])}
+	if header[6]&openFlagExit != 0 {
+		exit, err := readExit(r)
+		if err != nil {
+			return Destination{}, err
+		}
+		target.Exit = exit
+	}
 	return target, target.Validate()
+}
+
+// appendExit appends the wire form of a hand-off sequence: a count byte,
+// then each node as a length byte and its text. An empty sequence appends
+// nothing. The caller has validated the sequence.
+func appendExit(frame []byte, exit []identity.NodeID) []byte {
+	if len(exit) == 0 {
+		return frame
+	}
+	frame = append(frame, byte(len(exit)))
+	for _, node := range exit {
+		frame = append(frame, byte(len(node)))
+		frame = append(frame, node...)
+	}
+	return frame
+}
+
+// readExit reads the wire form appendExit writes. The nodes are checked by
+// Destination.Validate.
+func readExit(r io.Reader) ([]identity.NodeID, error) {
+	var size [1]byte
+	if _, err := io.ReadFull(r, size[:]); err != nil {
+		return nil, err
+	}
+	count := int(size[0])
+	if count < 1 || count > MaxExitHops {
+		return nil, errors.New("rendradapter: hand-off sequence length out of range")
+	}
+	exit := make([]identity.NodeID, 0, count)
+	for range count {
+		if _, err := io.ReadFull(r, size[:]); err != nil {
+			return nil, err
+		}
+		length := int(size[0])
+		if length < 1 || length > maxExitNodeID {
+			return nil, errors.New("rendradapter: hand-off node length out of range")
+		}
+		node := make([]byte, length)
+		if _, err := io.ReadFull(r, node); err != nil {
+			return nil, err
+		}
+		exit = append(exit, identity.NodeID(node))
+	}
+	return exit, nil
 }
 
 func writeAck(w io.Writer, code ackCode) error {
