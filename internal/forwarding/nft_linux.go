@@ -11,6 +11,20 @@ import (
 )
 
 func nativeKernelPlatform() error { return nil }
+
+// readLocalPorts reads the local port policy of this process's network
+// namespace. The IPv4 settings govern IPv6 sockets too.
+func readLocalPorts() (LocalPorts, error) {
+	portRange, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		return LocalPorts{}, err
+	}
+	reserved, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_reserved_ports")
+	if err != nil {
+		return LocalPorts{}, err
+	}
+	return ParseLocalPorts(string(portRange), string(reserved))
+}
 func nativeKernelHostCheck(ctx context.Context, k KernelLease) error {
 	if ctx == nil || ctx.Err() != nil {
 		return ErrClosed
@@ -22,6 +36,13 @@ func nativeKernelHostCheck(ctx context.Context, k KernelLease) error {
 	raw, err := os.ReadFile(setting)
 	if err != nil || strings.TrimSpace(string(raw)) != "1" {
 		return &UnsupportedError{"kernel_ip_forwarding_disabled"}
+	}
+	ports, err := readLocalPorts()
+	if err != nil {
+		return &UnsupportedError{ReasonLocalPortsUnreadable}
+	}
+	if err := checkEgressPorts(ports, *k.Spec.Kernel); err != nil {
+		return err
 	}
 	for _, required := range []struct {
 		name    string

@@ -203,7 +203,8 @@ func (d *Daemon) transitStatusList(ctx context.Context) []controlapi.ServiceStat
 		return append(out, controlapi.ServiceStatus{ID: "transit", State: "failed", Failure: "status_unavailable"})
 	}
 	for _, lease := range status.Leases {
-		out = append(out, controlapi.ServiceStatus{ID: lease.ID, Protocol: string(lease.Protocol), State: lease.State, Sessions: lease.ActiveFlows})
+		out = append(out, controlapi.ServiceStatus{ID: lease.ID, Protocol: string(lease.Protocol), State: lease.State, Sessions: lease.ActiveFlows,
+			Backend: string(lease.Backend), Attempts: backendAttempts(lease.Attempts)})
 	}
 	for id, reason := range status.Failures {
 		out = append(out, controlapi.ServiceStatus{ID: id, State: "failed", Failure: reason})

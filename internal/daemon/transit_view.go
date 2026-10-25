@@ -154,10 +154,20 @@ func transitLeaseView(lease realmsync.TransitLease) controlapi.TransitLease {
 	out := controlapi.TransitLease{ID: lease.ID, Requester: transitRequester(lease.Principal), TargetNode: string(lease.TargetNode),
 		TargetInbound: lease.TargetInboundID, TargetAddress: lease.Target, Protocol: string(lease.Protocol), Listen: lease.Listen,
 		Backend: string(lease.Backend), State: lease.State, Flows: lease.ActiveFlows, CreatedAt: optionalTime(lease.CreatedAt),
-		ExpiresAt: lease.ExpiresAt.UTC()}
+		ExpiresAt: lease.ExpiresAt.UTC(), Attempts: backendAttempts(lease.Attempts)}
 	if lease.CountersKnown {
 		carried := lease.Bytes
 		out.Bytes = &carried
+	}
+	return out
+}
+
+// backendAttempts words a lease's backend attempts for the control API;
+// the list is never nil.
+func backendAttempts(attempts []forwarding.Attempt) []controlapi.BackendAttempt {
+	out := make([]controlapi.BackendAttempt, 0, len(attempts))
+	for _, attempt := range attempts {
+		out = append(out, controlapi.BackendAttempt{Backend: string(attempt.Backend), Reason: attempt.Reason, Selected: attempt.Selected})
 	}
 	return out
 }

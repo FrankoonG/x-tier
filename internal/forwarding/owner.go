@@ -246,7 +246,10 @@ func (o *Owner) reserveBudget(spec Spec) error {
 		if s.ID == spec.ID || s.Protocol == spec.Protocol && s.Listen == spec.Listen {
 			return ErrCapacity
 		}
-		if s.Kernel != nil && spec.Kernel != nil && (s.Kernel.ConntrackZone == spec.Kernel.ConntrackZone || s.Kernel.FlowMark == spec.Kernel.FlowMark) {
+		// Only a lease on the kernel backend holds its zone and mark: one
+		// that fell back to userspace keeps the reservation in its spec
+		// but uses neither.
+		if e.record.Kernel != nil && spec.Kernel != nil && (s.Kernel.ConntrackZone == spec.Kernel.ConntrackZone || s.Kernel.FlowMark == spec.Kernel.FlowMark) {
 			return ErrCapacity
 		}
 		bytes += s.Limits.MaxBytes
@@ -443,8 +446,11 @@ func (o *Owner) Create(ctx context.Context, spec Spec) (View, error) {
 func backendCompatible(backend Backend, spec Spec, kernel KernelDriver) error {
 	switch backend {
 	case KernelNFT:
-		if kernel == nil || spec.Kernel == nil {
-			return &UnsupportedError{"kernel_driver_or_reserved_resources"}
+		if kernel == nil {
+			return &UnsupportedError{"kernel_driver_unavailable"}
+		}
+		if spec.Kernel == nil {
+			return &UnsupportedError{"kernel_resources_not_reserved"}
 		}
 	case UserspaceStream:
 		if spec.Protocol != TCP || spec.RequireEndToEndTCP || spec.RequireWirePacketRate {

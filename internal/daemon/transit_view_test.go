@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -43,7 +44,9 @@ func TestTransitViewNamesAccountsAndNodesWithoutSecrets(t *testing.T) {
 			Leases: []realmsync.TransitLease{
 				{ID: "lease-b", Principal: grant, TargetNode: "node-t", TargetInboundID: "node-main", Target: "10.0.0.7:443",
 					Protocol: forwarding.TCP, Listen: "198.51.100.4:41234", Backend: forwarding.UserspaceStream, State: "active",
-					ActiveFlows: 2, Bytes: 9000, CountersKnown: true, CreatedAt: created, ExpiresAt: created.Add(10 * time.Minute)},
+					ActiveFlows: 2, Bytes: 9000, CountersKnown: true, CreatedAt: created, ExpiresAt: created.Add(10 * time.Minute),
+					Attempts: []forwarding.Attempt{{Backend: forwarding.KernelNFT, Reason: forwarding.ReasonEgressPortsEphemeral},
+						{Backend: forwarding.UserspaceStream, Selected: true}}},
 				{ID: "lease-a", Principal: member, TargetNode: "node-u", Protocol: forwarding.UDP, Backend: forwarding.KernelNFT, Bytes: 1, State: "active"},
 			},
 			Failures: map[string]string{"lease-z": "uncertain", "lease-y": "recovery_required"},
@@ -85,7 +88,13 @@ func TestTransitViewNamesAccountsAndNodesWithoutSecrets(t *testing.T) {
 		lease.Bytes == nil || *lease.Bytes != 9000 || lease.Flows != 2 || lease.CreatedAt == nil || lease.CreatedAt.Location() != time.UTC {
 		t.Fatalf("lease = %+v", lease)
 	}
-	if first := provided.Leases[0]; first.Requester.Realm != string(own) || first.Requester.Tier != "full_control" || first.Bytes != nil || first.CreatedAt != nil {
+	// A lease names every backend tried for it, and why one was passed
+	// over; the list is never null.
+	if want := []controlapi.BackendAttempt{{Backend: "kernel_nftables", Reason: "kernel_egress_ports_ephemeral"}, {Backend: "userspace_stream", Selected: true}}; !reflect.DeepEqual(lease.Attempts, want) {
+		t.Fatalf("attempts = %+v", lease.Attempts)
+	}
+	if first := provided.Leases[0]; first.Requester.Realm != string(own) || first.Requester.Tier != "full_control" || first.Bytes != nil || first.CreatedAt != nil ||
+		first.Attempts == nil || len(first.Attempts) != 0 {
 		t.Fatalf("lease without counters = %+v", first)
 	}
 	if len(provided.LeaseFailures) != 2 || provided.LeaseFailures[0].ID != "lease-y" || provided.Revoked["idle"] != 2 ||

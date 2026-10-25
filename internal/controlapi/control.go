@@ -239,6 +239,20 @@ type ServiceStatus struct {
 	State    string `json:"state"`
 	Failure  string `json:"failure,omitempty"`
 	Sessions int    `json:"sessions"`
+	// Backend and Attempts are a forwarding lease's: the backend it runs
+	// on and every backend tried for it, in order.
+	Backend  string           `json:"backend,omitempty"`
+	Attempts []BackendAttempt `json:"attempts,omitempty"`
+}
+
+// BackendAttempt is one backend tried for a forwarding lease: Reason says
+// why it was not used (kernel_egress_ports_ephemeral,
+// kernel_egress_port_in_use, kernel_reservation_held, ...); Selected marks
+// the backend the lease runs on. It names no address and no secret.
+type BackendAttempt struct {
+	Backend  string `json:"backend"`
+	Reason   string `json:"reason,omitempty"`
+	Selected bool   `json:"selected,omitempty"`
 }
 
 type StatusProvider interface {
