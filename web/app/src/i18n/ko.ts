@@ -3591,4 +3591,11 @@ export const ko: Dictionary = {
   'transit.reason.ownership': '다른 소유자가 매핑을 보유하고 있습니다',
   'transit.reason.uncertain': '결과가 불확실합니다',
   'transit.reason.failed': '백엔드가 실패했습니다',
+  'transit.reason.reservationHeld': '다른 커널 매핑이 transit.kernel이 예약한 conntrack 영역과 마크를 점유하고 있습니다',
+  'transit.reason.ipForwarding': '이 호스트에서 IP 포워딩이 꺼져 있습니다',
+  'transit.reason.interfaceDown': 'transit.kernel 인터페이스가 없거나 내려가 있습니다',
+  'transit.reason.interfaceMismatch': 'transit.kernel 인터페이스에 매핑이 쓰는 주소가 없습니다',
+  'transit.reason.snatCapacity': '커널 출구 포트 범위가 매핑의 흐름 한도보다 작습니다',
+  'transit.reason.installFailed': '커널 규칙을 설치할 수 없어 설치된 부분을 제거했습니다',
+  'transit.reason.notLinux': '커널 백엔드에는 Linux가 필요합니다',
 };

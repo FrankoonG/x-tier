@@ -3591,4 +3591,11 @@ export const zh: Dictionary = {
   'transit.reason.ownership': '映射由另一个所有者持有',
   'transit.reason.uncertain': '结果不确定',
   'transit.reason.failed': '后端失败',
+  'transit.reason.reservationHeld': '另一个内核映射占用了 transit.kernel 预留的 conntrack 区和标记',
+  'transit.reason.ipForwarding': '本机未开启 IP 转发',
+  'transit.reason.interfaceDown': 'transit.kernel 指定的接口不存在或未启用',
+  'transit.reason.interfaceMismatch': 'transit.kernel 指定的接口上没有该映射使用的地址',
+  'transit.reason.snatCapacity': '内核出口端口范围小于该映射的流数上限',
+  'transit.reason.installFailed': '无法安装内核规则；已安装的部分已移除',
+  'transit.reason.notLinux': '内核后端需要 Linux',
 };

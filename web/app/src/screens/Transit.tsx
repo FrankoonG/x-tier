@@ -60,6 +60,13 @@ const REASON: Record<string, MessageKey> = {
   ownership_mismatch: 'transit.reason.ownership',
   outcome_uncertain: 'transit.reason.uncertain',
   backend_failed: 'transit.reason.failed',
+  kernel_reservation_held: 'transit.reason.reservationHeld',
+  kernel_ip_forwarding_disabled: 'transit.reason.ipForwarding',
+  kernel_interface_unavailable: 'transit.reason.interfaceDown',
+  kernel_interface_source_mismatch: 'transit.reason.interfaceMismatch',
+  kernel_snat_port_capacity: 'transit.reason.snatCapacity',
+  kernel_install_failed_cleaned: 'transit.reason.installFailed',
+  kernel_nftables_requires_linux: 'transit.reason.notLinux',
 };
 
 const NOT_OBSERVED: Record<string, MessageKey> = {

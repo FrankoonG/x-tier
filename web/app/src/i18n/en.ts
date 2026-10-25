@@ -3591,6 +3591,13 @@ export const en = {
   'transit.reason.ownership': 'another owner holds the mapping',
   'transit.reason.uncertain': 'the outcome was uncertain',
   'transit.reason.failed': 'the backend failed',
+  'transit.reason.reservationHeld': 'another kernel mapping holds the conntrack zone and mark transit.kernel reserves',
+  'transit.reason.ipForwarding': 'IP forwarding is turned off on this host',
+  'transit.reason.interfaceDown': 'a transit.kernel interface is missing or down',
+  'transit.reason.interfaceMismatch': 'a transit.kernel interface does not hold the address the mapping uses',
+  'transit.reason.snatCapacity': 'the kernel egress port range is smaller than the mapping’s flow limit',
+  'transit.reason.installFailed': 'the kernel rules could not be installed; what was installed was removed',
+  'transit.reason.notLinux': 'the kernel backend needs Linux',
 } as const;
 
 export type MessageKey = keyof typeof en;
