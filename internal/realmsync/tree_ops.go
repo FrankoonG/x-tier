@@ -283,6 +283,7 @@ func (s *Service) Release(ctx context.Context, parent, child realm.RealmID) (rea
 	}
 	_ = s.store.NoteTree(parent, realmstate.EventReleased, child)
 	s.keysChanged()
+	s.refreshRoutes()
 	s.scheduleReconcile(tree)
 	info, _ := s.store.Realm(parent)
 	return info, nil

@@ -9,6 +9,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
+	"github.com/FrankoonG/x-tier/internal/realmdir"
 )
 
 func members(t *testing.T, node *testNode, id realm.RealmID) []identity.NodeID {
@@ -85,6 +86,34 @@ func TestJoinSyncsTheDirectoryBothWays(t *testing.T) {
 		if m.Node == a.id() && len(m.Inbounds) != 1 {
 			t.Fatalf("joiner does not see the seed's inbound")
 		}
+	}
+}
+
+// A join brings the seed's directory with it: the members in it are route
+// inputs at once, so what follows the route generation (the daemon's link
+// samples, transit leases) sees them without waiting for the next
+// maintenance round, which would leave a freshly joined node reading every
+// link unobserved for up to that long.
+func TestJoinMovesTheRouteGeneration(t *testing.T) {
+	n := newNetwork(t)
+	a, b := n.node("a"), n.node("b")
+	created, err := a.svc.Create("R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, moves := b.svc.RouteGeneration(), b.routeMoves()
+	join(t, a, b, created.ID)
+	if b.svc.RouteGeneration() == before || b.routeMoves() == moves {
+		t.Fatal("the join did not move the joiner's route generation")
+	}
+	seen := false
+	for _, view := range b.svc.RouteRealms().Trees {
+		if rv, ok := view.Realm(created.ID); ok {
+			seen = slices.ContainsFunc(rv.Members, func(m realmdir.Member) bool { return m.Node == a.id() && len(m.Inbounds) > 0 })
+		}
+	}
+	if !seen {
+		t.Fatal("the joiner's route inputs do not hold the seed and its inbound")
 	}
 }
 
