@@ -3568,4 +3568,6 @@ export const zh: Dictionary = {
   'realm.event.underLast': '父域 {realm}，标为末层',
   'realm.event.top': '顶层域',
   'realm.event.topLast': '顶层域，标为末层',
+  'realm.effect.rotationReplaces': '纪元 {from} 的域密钥将被替换；本域的所有入站账户随之更新。',
+  'realm.effect.rotationUnstepped': '域密钥将被替换；本域的所有入站账户随之更新。',
 };

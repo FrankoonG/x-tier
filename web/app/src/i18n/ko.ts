@@ -3568,4 +3568,6 @@ export const ko: Dictionary = {
   'realm.event.underLast': '상위 영역 {realm}, 마지막 계층',
   'realm.event.top': '최상위 영역',
   'realm.event.topLast': '최상위 영역, 마지막 계층 표시',
+  'realm.effect.rotationReplaces': '에포크 {from}의 영역 키가 교체됩니다. 영역의 모든 인바운드 계정이 따라 바뀝니다.',
+  'realm.effect.rotationUnstepped': '영역 키가 교체됩니다. 영역의 모든 인바운드 계정이 따라 바뀝니다.',
 };

@@ -3568,6 +3568,8 @@ export const en = {
   'realm.event.underLast': 'Under {realm}, as a last layer',
   'realm.event.top': 'Top realm',
   'realm.event.topLast': 'Top realm, marked last layer',
+  'realm.effect.rotationReplaces': 'The realm key of epoch {from} is replaced; every inbound account of the realm follows it.',
+  'realm.effect.rotationUnstepped': 'The realm key is replaced; every inbound account of the realm follows it.',
 } as const;
 
 export type MessageKey = keyof typeof en;

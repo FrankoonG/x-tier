@@ -13,27 +13,7 @@ import type { RealmChange } from '../../api/realms';
 import type { MessageKey } from '../../i18n';
 import { useT } from '../../i18n';
 import { shortNodeId, shortRealmId } from './realmView';
-
-const EFFECTS: Record<string, MessageKey> = {
-  rotation: 'realm.effect.rotation',
-  removed_connections_close: 'realm.effect.removedConnectionsClose',
-  members_reconnect: 'realm.effect.membersReconnect',
-  removed_keep_old_view: 'realm.effect.removedKeepOldView',
-  token_grants_membership: 'realm.effect.tokenGrantsMembership',
-  trust_every_member: 'realm.effect.trustEveryMember',
-  keys_deleted: 'realm.effect.keysDeleted',
-  others_must_kick: 'realm.effect.othersMustKick',
-  parent_controls_child: 'realm.effect.parentControlsChild',
-  child_forwards_up: 'realm.effect.childForwardsUp',
-  child_rotates: 'realm.effect.childRotates',
-  ancestors_cut: 'realm.effect.ancestorsCut',
-  forward_grants_end: 'realm.effect.forwardGrantsEnd',
-  descendants_unrecognised: 'realm.effect.descendantsUnrecognised',
-  descendants_rotate: 'realm.effect.descendantsRotate',
-  descendants_via_forward: 'realm.effect.descendantsViaForward',
-  policy_line_only: 'realm.effect.policyLineOnly',
-  descendants_recognised: 'realm.effect.descendantsRecognised',
-};
+import { TREE_ACTIONS, effectKey } from './realmChange';
 
 const LEAVE: Record<string, MessageKey> = {
   remove_local_record: 'realm.leave.removeRecord',
@@ -42,24 +22,10 @@ const LEAVE: Record<string, MessageKey> = {
   request_rotation: 'realm.leave.requestRotation',
 };
 
-/** Tree operations: `realm_id` names the parent, and their facts are the realms they touch. */
-const TREE_ACTIONS: ReadonlySet<string> = new Set(['realm-adopt', 'realm-release', 'realm-detach', 'realm-mark-last-layer', 'realm-unmark-last-layer']);
-
 /** The daemon's change, from a dry-run or applied response. */
 export function realmChangeOf(payload: unknown): RealmChange | null {
   const result = (payload as { result?: unknown } | null)?.result;
   return result && typeof result === 'object' && !Array.isArray(result) ? result as RealmChange : null;
-}
-
-/**
- * The effect a code stands for in this change. A mark with nothing below the
- * child yet speaks of realms the child adopts later; a release names the
- * realms whose keys this node deletes rather than "the realm".
- */
-export function effectKey(change: RealmChange, code: string): MessageKey | undefined {
-  if (code === 'descendants_via_forward' && !(change.deletes?.length)) return 'realm.effect.descendantsViaForwardLater';
-  if (code === 'keys_deleted' && TREE_ACTIONS.has(change.action) && change.deletes?.length) return 'realm.effect.keysDeletedOf';
-  return EFFECTS[code];
 }
 
 interface Props {
