@@ -3602,4 +3602,9 @@ export const zh: Dictionary = {
   'err.route.hop_relay_tier_denied.guidance': '路径中间的节点只转发到它自己有权使用的节点。请选择与下一跳在同一分支上的节点：同一域，或它的上层、下层域。',
   'realm.link.handoffAny': '交接',
   'routes.st.handoffNote': '{node} 结束本节点的会话，再以它所在域的权限另起一段到 {next}。{node} 之后怎么走，这里观测不到。',
+  'transit.col.scope': '范围',
+  'transit.scope.realm': '域账户',
+  'transit.scope.tree': '树内中转',
+  'transit.scope.treeProvided': '下层的域用它的转发授权把本节点当中转。',
+  'transit.scope.treeUsing': '本节点用自己的转发授权把上层的节点当中转。',
 };

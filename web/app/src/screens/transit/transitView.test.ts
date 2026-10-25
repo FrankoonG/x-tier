@@ -74,3 +74,13 @@ test('a lease that fell back names each backend it passed over and why; one that
   // The selected backend is never a fallback reason, even if it carries one.
   assert.deepEqual(passedOver([{ backend: 'a', reason: 'x' }, { backend: 'b', reason: 'y', selected: true }, { backend: 'c' }]), [{ backend: 'a', reason: 'x' }]);
 });
+
+test('tree transit is transit on a forward grant: a grant asked here, or this node\'s grant at a relay above', () => {
+  const rows = transitRows(view);
+  assert.deepEqual(rows.map((row) => [row.key, row.scope]), [
+    ['using:tr:n-m', 'tree'],
+    ['using:tr:n-n', 'realm'],
+    ['providing:lease:l1', 'tree'],
+    ['providing:nesting:tr:realm-p:realm:0', 'realm'],
+  ]);
+});

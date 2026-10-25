@@ -7,11 +7,20 @@ import type { TransitBackendAttempt, TransitMapping, TransitView } from '../../a
 
 export type TransitDirection = 'using' | 'providing';
 export type TransitWay = 'mapping' | 'nesting';
+/**
+ * What the transit runs on (13 §5.3, 14 WP5.2): a realm account, or a forward
+ * grant, which is tree transit, a realm below using a node above it. Provided
+ * transit is tree transit when the requester's account is a grant; transit in
+ * use is when this node's tier over the relay is direct forward, so it is
+ * this node's own grant that the relay accepts.
+ */
+export type TransitScope = 'realm' | 'tree';
 
 export interface TransitRow {
   key: string;
   direction: TransitDirection;
   method: TransitWay;
+  scope: TransitScope;
   /** The other side: the relay this node uses, or the realm whose account asked. */
   peer: { node?: string; realm?: string; tier?: string; class?: string };
   /** The node the transit reaches; absent for nesting this node carries (it names no target). */
@@ -64,6 +73,7 @@ export function transitRows(view: TransitView): TransitRow[] {
       key: `using:${target.tree}:${target.target.node_id}`,
       direction: 'using',
       method: target.method,
+      scope: target.relay.tier === 'direct_forward' ? 'tree' : 'realm',
       peer: { node: target.relay.node_id, ...(target.relay.realm ? { realm: target.relay.realm } : {}), ...(target.relay.tier ? { tier: target.relay.tier } : {}) },
       target: target.target.node_id,
       ...(target.method === 'mapping' ? (target.listen ?? mapping?.listen ? { port: target.listen ?? mapping?.listen } : {})
@@ -81,6 +91,7 @@ export function transitRows(view: TransitView): TransitRow[] {
       key: `providing:lease:${lease.id}`,
       direction: 'providing',
       method: 'mapping',
+      scope: lease.requester.class === 'grant' ? 'tree' : 'realm',
       peer: { realm: lease.requester.realm, class: lease.requester.class, ...(lease.requester.tier ? { tier: lease.requester.tier } : {}) },
       target: lease.target_node_id,
       port: lease.listen,
@@ -101,6 +112,7 @@ export function transitRows(view: TransitView): TransitRow[] {
       key: `providing:nesting:${nesting.requester.tree}:${nesting.requester.realm}:${nesting.requester.class}:${index}`,
       direction: 'providing',
       method: 'nesting',
+      scope: nesting.requester.class === 'grant' ? 'tree' : 'realm',
       peer: { realm: nesting.requester.realm, class: nesting.requester.class, ...(nesting.requester.tier ? { tier: nesting.requester.tier } : {}) },
       bytes: nesting.bytes_to_target + nesting.bytes_from_target,
       open: nesting.active,

@@ -3602,6 +3602,11 @@ export const en = {
   'err.route.hop_relay_tier_denied.guidance': 'A node in the middle of a path forwards only to nodes it may use itself. Choose one in the next hop’s own branch: its realm, or a realm above or below it.',
   'realm.link.handoffAny': 'Handed off',
   'routes.st.handoffNote': '{node} ends this node’s session and starts its own towards {next}, with the rights of its own realm. How it goes on from {node} is not observed here.',
+  'transit.col.scope': 'Scope',
+  'transit.scope.realm': 'Realm account',
+  'transit.scope.tree': 'Tree transit',
+  'transit.scope.treeProvided': 'A realm below uses this node with its forward grant.',
+  'transit.scope.treeUsing': 'This node uses a node above it with its own forward grant.',
 } as const;
 
 export type MessageKey = keyof typeof en;

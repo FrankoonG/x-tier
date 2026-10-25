@@ -3602,4 +3602,9 @@ export const ko: Dictionary = {
   'err.route.hop_relay_tier_denied.guidance': '패스 중간 노드는 자신이 쓸 수 있는 노드로만 전달합니다. 다음 홉과 같은 가지에 있는 노드를 고르세요: 그 영역이나 그 위 또는 아래 영역.',
   'realm.link.handoffAny': '인계',
   'routes.st.handoffNote': '{node}이(가) 이 노드의 세션을 끝내고 자기 영역의 권한으로 {next}까지 새 세션을 엽니다. {node} 이후의 경로는 여기서 관측되지 않습니다.',
+  'transit.col.scope': '범위',
+  'transit.scope.realm': '영역 계정',
+  'transit.scope.tree': '트리 내 중계',
+  'transit.scope.treeProvided': '아래 영역이 전달 권한으로 이 노드를 중계로 씁니다.',
+  'transit.scope.treeUsing': '이 노드가 자신의 전달 권한으로 위쪽 노드를 중계로 씁니다.',
 };

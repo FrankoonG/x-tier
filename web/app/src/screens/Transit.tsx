@@ -87,6 +87,7 @@ export function Transit() {
   const [search, setSearch] = useState('');
   const [directions, setDirections] = useState<Set<string>>(new Set());
   const [methods, setMethods] = useState<Set<string>>(new Set());
+  const [scopes, setScopes] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
   const view = read.failure ? null : read.data ?? null;
   const notObserved = read.failure && NOT_OBSERVED[read.failure.code] ? t(NOT_OBSERVED[read.failure.code]!) : null;
@@ -116,10 +117,11 @@ export function Transit() {
     return (rows ?? []).filter((row) => {
       if (directions.size && !directions.has(row.direction)) return false;
       if (methods.size && !methods.has(row.method)) return false;
+      if (scopes.size && !scopes.has(row.scope)) return false;
       return !needle || [row.target, row.target && nodeNames.get(row.target), row.peer.node, row.peer.node && nodeNames.get(row.peer.node),
         row.peer.realm, row.peer.realm && realmNames.get(row.peer.realm), row.port].some((value) => value?.toLowerCase().includes(needle));
     });
-  }, [rows, search, directions, methods, nodeNames, realmNames]);
+  }, [rows, search, directions, methods, scopes, nodeNames, realmNames]);
   const count = (pick: (row: TransitRow) => boolean) => rows ? rows.filter(pick).length : null;
   const chosen = (rows ?? []).find((row) => row.key === open) ?? null;
 
@@ -167,7 +169,18 @@ export function Transit() {
     if (row.peer.node) items.push({ key: 'relay', label: t('transit.field.relay'), value: nodeLabel(row.peer.node) });
     if (row.peer.realm) items.push({ key: 'realm', label: t('transit.field.realm'), value: realmLabel(row.peer.realm) });
     if (row.peer.tier) items.push({ key: 'tier', label: t('realm.col.tier'), value: <TierBadge fields={{ tier: row.peer.tier as Tier }} /> });
-    if (row.peer.class) items.push({ key: 'class', label: t('transit.field.account'), value: t(row.peer.class === 'grant' ? 'transit.peer.grant' : row.peer.class === 'stale' ? 'transit.peer.stale' : 'transit.peer.realm') });
+    // A grant is what makes the row tree transit; the scope line below says so once.
+    if (row.peer.class && row.scope !== 'tree') items.push({ key: 'class', label: t('transit.field.account'), value: t(row.peer.class === 'grant' ? 'transit.peer.grant' : row.peer.class === 'stale' ? 'transit.peer.stale' : 'transit.peer.realm') });
+    // Tree transit (14 WP5.2): a realm below on its forward grant, through a
+    // node above it. Said once here; the facet lists every such row.
+    if (row.scope === 'tree') items.push({ key: 'scope', label: t('transit.col.scope'), value: (
+      <div style={{ display: 'grid', gap: 2 }}>
+        <span>{t('transit.scope.tree')}</span>
+        <span style={{ color: 'var(--stratum-text-muted)', fontSize: 'var(--stratum-text-xs)' }}>
+          {t(row.direction === 'providing' ? 'transit.scope.treeProvided' : 'transit.scope.treeUsing')}
+        </span>
+      </div>
+    ) });
     if (row.target) items.push({ key: 'target', label: t('transit.col.target'), value: nodeLabel(row.target) });
     if (row.inbound) items.push({ key: 'inbound', label: t('transit.field.inbound'), value: <Code variant="plain">{row.inbound}</Code> });
     if (row.address) items.push({ key: 'address', label: t('transit.field.address'), value: <Code variant="plain">{row.address}</Code> });
@@ -214,8 +227,12 @@ export function Transit() {
             { value: 'mapping', label: t('transit.method.mapping'), count: count((row) => row.method === 'mapping') },
             { value: 'nesting', label: t('transit.method.nesting'), count: count((row) => row.method === 'nesting') },
           ]} />
+          <FacetMenu label={t('transit.col.scope')} value={[...scopes]} onChange={(next) => setScopes(new Set(next))} options={[
+            { value: 'realm', label: t('transit.scope.realm'), count: count((row) => row.scope === 'realm') },
+            { value: 'tree', label: t('transit.scope.tree'), count: count((row) => row.scope === 'tree') },
+          ]} />
         </>}
-        resetPageKey={`${search}|${[...directions].join()}|${[...methods].join()}`}
+        resetPageKey={`${search}|${[...directions].join()}|${[...methods].join()}|${[...scopes].join()}`}
         onRowClick={(row) => setOpen(row.key)} activeRowKey={open}
         loading={read.pristine && read.loading} aria-label={t('transit.caption')}
         emptyState={<EmptyState headingLevel={2} size="sm"
