@@ -152,6 +152,7 @@ func TestLeaveGoesThroughAnotherMember(t *testing.T) {
 	if info := c.info("b", id); info.Status != StatusLeft {
 		t.Fatalf("leaver status %s", info.Status)
 	}
+	c.expectRemoved(id, []string{"a"}, "b")
 	events, _ := c.node("c").store.Events(id)
 	if last := events[len(events)-1]; last.Kind != EventLeft || last.Actor != c.node("b").id() {
 		t.Fatalf("event = %+v", last)

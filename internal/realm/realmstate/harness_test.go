@@ -467,5 +467,22 @@ func (c *cluster) expectRemoved(id realm.RealmID, by []string, names ...string) 
 		if by != nil && !slices.Equal(info.RemovedBy, want) {
 			c.t.Fatalf("%s: removed by %v, want %v", name, info.RemovedBy, want)
 		}
+		// The node's own event names it as the subject and who removed
+		// it (or itself, when it left) as the actor.
+		self := c.node(name).id()
+		events, _ := c.node(name).store.Events(id)
+		var own *Event
+		for i := len(events) - 1; i >= 0; i-- {
+			if events[i].Kind == EventRemovedSelf || events[i].Kind == EventLeft {
+				own = &events[i]
+				break
+			}
+		}
+		if own == nil || !slices.Equal(own.Nodes, []identity.NodeID{self}) {
+			c.t.Fatalf("%s: own removal event %+v, want subject %s", name, own, self)
+		}
+		if own.Kind == EventLeft && own.Actor != self || own.Kind == EventRemovedSelf && !slices.Contains(info.RemovedBy, own.Actor) {
+			c.t.Fatalf("%s: own removal event actor %s, removed by %v", name, own.Actor, info.RemovedBy)
+		}
 	}
 }
