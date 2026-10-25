@@ -34,14 +34,18 @@ type Rotation struct {
 //     the tree; the streams that members of cut ancestors wrote in a rotated
 //     realm and its descendants are deleted too.
 //   - Above a rotated realm, the first link to a cut ancestor that is not a
-//     last-layer mark is voided: that ancestor released or lost the realm
-//     on the way up (11 §11.3), so it is no ancestor any more. A node that
-//     does not hold that realm's key would otherwise keep the link in force
-//     and still see the ancestors cut off (15 tree/release-detach: d1 kept
-//     seeing A and B after C detached). A mark is kept: ancestors above a
-//     last layer are cut but stay above it (10 §6). The link is voided,
-//     not deleted: a mark that cut the ancestor but reaches this node after
-//     the rotation is a newer version of it and takes effect.
+//     last-layer mark is voided: that ancestor may have released or lost
+//     the realm on the way up (11 §11.3), so it is no ancestor any more. A
+//     node that does not hold that realm's key would otherwise keep the
+//     link in force and still see the ancestors cut off (15
+//     tree/release-detach: d1 kept seeing A and B after C detached). A mark
+//     is kept: ancestors above a last layer are cut but stay above it (10
+//     §6). The link is voided, not deleted, and the void takes effect only
+//     once the realm is seen past the epoch the link was written under
+//     (voidedLink): what ends a link rotates the realm itself, a mark does
+//     not. A mark that cut the ancestor but reaches this node after the
+//     rotation is a newer version of the link and takes effect, and so
+//     does the link that lifted it when the mark's rotation arrives late.
 //   - Removal and cut events are logged on each rotated realm.
 //
 // The same epoch may be followed twice, when the convergence rule replaces
@@ -127,7 +131,7 @@ func (d Directory) ApplyRotations(env Env, rotations []Rotation, at time.Time) (
 			}
 			if cut[link.ParentRealmID] {
 				if x != r.Realm {
-					next.voided[x] = *link
+					next.voided[x] = voidedLink{Link: *link, Epoch: current.linkEpoch[x]}
 				}
 				break
 			}

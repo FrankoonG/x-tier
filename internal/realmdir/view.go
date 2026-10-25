@@ -106,6 +106,7 @@ type analysis struct {
 	facts      map[realm.RealmID]*realmFacts
 	parent     map[realm.RealmID]realm.RealmID
 	link       map[realm.RealmID]*ChildLink
+	linkEpoch  map[realm.RealmID]realm.Epoch
 	info       map[realm.RealmID]*RealmInfo
 	duplicates map[identity.NodeID]bool
 	eligible   map[addressbook.Digest]bool
@@ -116,7 +117,7 @@ type analysis struct {
 
 func (d Directory) analyze(env Env, opts analyzeOptions) *analysis {
 	a := &analysis{d: d, env: env, opts: opts, facts: map[realm.RealmID]*realmFacts{}, parent: map[realm.RealmID]realm.RealmID{},
-		link: map[realm.RealmID]*ChildLink{}, info: map[realm.RealmID]*RealmInfo{}, duplicates: map[identity.NodeID]bool{},
+		link: map[realm.RealmID]*ChildLink{}, linkEpoch: map[realm.RealmID]realm.Epoch{}, info: map[realm.RealmID]*RealmInfo{}, duplicates: map[identity.NodeID]bool{},
 		eligible: map[addressbook.Digest]bool{}, inView: map[realm.RealmID]bool{}}
 	ids := map[realm.RealmID]bool{d.self: true}
 	for id := range d.realms {
@@ -233,8 +234,9 @@ type candidate struct {
 // with none, the value carried over the last rotation; with no carry, the
 // newest older epoch's values. Within the chosen epoch the smallest group
 // (the parent, for links) is kept and the greatest (version, signer,
-// digest) wins.
-func pick(cands []candidate, epoch realm.Epoch, carry *carried, fromCarry func(carried) any) (any, bool) {
+// digest) wins. The epoch returned is the one the value was written (or
+// carried) under.
+func pick(cands []candidate, epoch realm.Epoch, carry *carried, fromCarry func(carried) any) (any, realm.Epoch, bool) {
 	var level []candidate
 	for _, c := range cands {
 		if c.epoch == epoch {
@@ -243,7 +245,7 @@ func pick(cands []candidate, epoch realm.Epoch, carry *carried, fromCarry func(c
 	}
 	if len(level) == 0 && carry != nil && carry.Epoch == epoch {
 		value := fromCarry(*carry)
-		return value, value != nil
+		return value, carry.Epoch, value != nil
 	}
 	if len(level) == 0 {
 		best := realm.Epoch(0)
@@ -259,7 +261,7 @@ func pick(cands []candidate, epoch realm.Epoch, carry *carried, fromCarry func(c
 		}
 	}
 	if len(level) == 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	winner := level[0]
 	for _, c := range level[1:] {
@@ -280,7 +282,7 @@ func pick(cands []candidate, epoch realm.Epoch, carry *carried, fromCarry func(c
 			winner = c
 		}
 	}
-	return winner.value, true
+	return winner.value, winner.epoch, true
 }
 
 func (a *analysis) carryOf(id realm.RealmID) *carried {
@@ -310,14 +312,14 @@ func (a *analysis) links() {
 			if !ok || !a.member(link.ParentRealmID, signerOf(r)) {
 				continue
 			}
-			if void, voided := a.d.voided[id]; voided && !a.opts.ignoreVoid && link.ParentRealmID == void.ParentRealmID && link.Version <= void.Version {
+			if void, voided := a.d.voided[id]; voided && !a.opts.ignoreVoid && void.covers(link, r.view.Header.RealmEpoch, f.epoch) {
 				continue
 			}
 			a.eligible[r.view.Header.StreamID] = true
 			cands = append(cands, candidate{epoch: r.view.Header.RealmEpoch, version: link.Version, signer: signerOf(r),
 				digest: r.view.Digest, group: link.ParentRealmID, value: link})
 		}
-		value, ok := pick(cands, f.epoch, a.carryOf(id), func(c carried) any {
+		value, epoch, ok := pick(cands, f.epoch, a.carryOf(id), func(c carried) any {
 			if c.Link == nil {
 				return nil
 			}
@@ -331,6 +333,7 @@ func (a *analysis) links() {
 			continue
 		}
 		a.link[id] = &link
+		a.linkEpoch[id] = epoch
 		a.parent[id] = link.ParentRealmID
 	}
 }
@@ -413,7 +416,7 @@ func (a *analysis) realmInfo() {
 			cands = append(cands, candidate{epoch: r.view.Header.RealmEpoch, version: info.Version, signer: signerOf(r),
 				digest: r.view.Digest, value: info})
 		}
-		value, ok := pick(cands, f.epoch, a.carryOf(id), func(c carried) any {
+		value, _, ok := pick(cands, f.epoch, a.carryOf(id), func(c carried) any {
 			if c.Info == nil {
 				return nil
 			}
