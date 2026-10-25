@@ -85,6 +85,9 @@ type Compiled struct {
 	Listeners         map[string]string
 	RequiredListeners map[string]bool
 	RouteIntents      map[string]DirectRouteBinding
+	// Handoffs are the compiled onward legs of via-forward hand-offs
+	// (RouteRealms.Handoffs), keyed by Handoff.Key.
+	Handoffs          map[string]DirectRouteBinding
 	ManagedPrincipals map[string]map[string]string
 	InboundIDs        map[string]string
 	Users             map[string]configstore.User
@@ -179,6 +182,12 @@ func CompileWith(cfg configstore.Config, options CompileOptions) (Compiled, erro
 		result.RouteIntents[id] = binding
 		outbounds = append(outbounds, outbound...)
 	}
+	handoffs, handoffOutbounds, err := compileHandoffs(cfg, options.Routes)
+	if err != nil {
+		return Compiled{}, err
+	}
+	result.Handoffs = handoffs
+	outbounds = append(outbounds, handoffOutbounds...)
 	for _, inbound := range cfg.Inbounds {
 		tag := configstore.InboundRuntimeTag(inbound)
 		result.InboundIDs[tag] = configstore.EffectiveInboundID(inbound)

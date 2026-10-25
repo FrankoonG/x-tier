@@ -55,6 +55,10 @@ type RouteRealms struct {
 	// port. Nil compiles every automatic path direct and every later hop of
 	// a hand-written one nested.
 	Transit route.Realiser
+	// Handoffs are the onward legs this node compiles as the hand-off node
+	// of via-forward sessions (13 §8.2), each in its own tree. Only the
+	// data plane names them, and only after route.CheckHandoff passed.
+	Handoffs []Handoff
 }
 
 // Idle timeouts of a carrier's tunnel (13 §9.5). Rendr keeps a passive

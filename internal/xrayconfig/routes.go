@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
 	"github.com/FrankoonG/x-tier/internal/route"
@@ -43,9 +44,6 @@ const (
 	// RouteCodeTopologyUnavailable: the realm directories do not describe
 	// this node.
 	RouteCodeTopologyUnavailable = "route.topology_unavailable"
-	// RouteCodeHandoffUnavailable: a path is handed off by a last-layer
-	// member, which arrives with via-forward routing (M5).
-	RouteCodeHandoffUnavailable = "route.handoff_unavailable"
 	// RouteCodeOutboundInvalid: a derived hop could not be turned into an
 	// outbound.
 	RouteCodeOutboundInvalid = "route.outbound_invalid"
@@ -85,6 +83,11 @@ type DirectRouteBinding struct {
 	SecurityDigest string      `json:"-"`
 	Strategy       string      `json:"strategy,omitempty"`
 	Lanes          []RouteLane `json:"lanes,omitempty"`
+	// Exit is the hand-off sequence of a ready route whose paths end at a
+	// last-layer member that hands them off (13 §8.2): every session of
+	// the route names it in its business OPEN. All paths share it
+	// (route.PlanRoute). Plan shows it; the security digest binds it.
+	Exit []identity.NodeID `json:"-"`
 }
 
 type RouteLane struct {
@@ -146,21 +149,27 @@ func planIntent(intent configstore.RouteIntent) route.Intent {
 // planner's choices: a new realisation publishes new outbounds for new
 // sessions only, and sessions already open keep the lanes they pinned
 // (13 §4.1). A change of tier, credential or pinned server still retires
-// them. Until hand-off (M5) exists, a handed-off path leaves the whole
-// route unavailable rather than quietly dropping that path. Errors are
-// returned only for an invalid configuration; realm-side failures become
-// the binding's state.
+// them. A handed-off path (13 §8) ends at the last-layer member that hands
+// it off; its Exit rides in the business OPEN of the route's sessions
+// (DirectRouteBinding.Exit). Errors are returned only for an invalid
+// configuration; realm-side failures become the binding's state.
 func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteRealms) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
 	intent, err := configstore.ResolveRouteIntent(cfg, id)
 	if err != nil {
 		return nil, DirectRouteBinding{}, err
 	}
+	return compileIntent(cfg, intent, directRouteTag(intent.ID), "", realms)
+}
+
+// compileIntent binds intent with outbound tag tag (compileRouteIntentWith).
+// A non-empty tree plans every path in that tree only (route.Options.Tree).
+func compileIntent(cfg configstore.Config, intent configstore.RouteIntent, tag string, tree realm.TreeID, realms *RouteRealms) ([]*core.OutboundHandlerConfig, DirectRouteBinding, error) {
 	binding := DirectRouteBinding{
 		ID:             intent.ID,
 		Revision:       cfg.Revision,
 		TerminalNodeID: intent.TerminalNodeID,
 		Networks:       slices.Clone(intent.Networks),
-		OutboundTag:    directRouteTag(intent.ID),
+		OutboundTag:    tag,
 		Assurance:      DirectRouteAssurance,
 		Strategy:       string(intent.Strategy),
 	}
@@ -182,6 +191,7 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 	plan, err := route.PlanRoute(topology, planIntent(intent), route.Options{
 		MaxHops: settings.ApplyDefaults(cfg.System).MaxPathHops,
 		Accept:  directory.accept,
+		Tree:    tree,
 	})
 	if err != nil {
 		var compile *route.CompileError
@@ -189,11 +199,6 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 			return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeTopologyUnavailable}, nil)
 		}
 		return refuse(RouteStateUnavailable, &RouteError{Code: compile.Code, PathID: compile.Path, NodeID: string(compile.Node)}, nil)
-	}
-	for _, path := range plan.Paths {
-		if path.Handoff() {
-			return refuse(RouteStateUnavailable, &RouteError{Code: RouteCodeHandoffUnavailable, PathID: path.ID, NodeID: string(path.RendrTerminal)}, &plan)
-		}
 	}
 	tags := make([]string, len(plan.Paths))
 	planned := make([]pathChain, len(plan.Paths))
@@ -265,6 +270,11 @@ func compileRouteIntentWith(cfg configstore.Config, id string, realms *RouteReal
 			FateGroup: path.FateGroup, Observer: observers[index]})
 	}
 	binding.State, binding.Plan, binding.Lanes = RouteStateReady, &realised, lanes
+	if len(realised.Paths) > 0 {
+		for _, node := range realised.Paths[0].Exit {
+			binding.Exit = append(binding.Exit, identity.NodeID(node))
+		}
+	}
 	var removed []realm.TreeID
 	for _, path := range realised.Paths {
 		if slices.Contains(realms.Removed, path.Tree) && !slices.Contains(removed, path.Tree) {
