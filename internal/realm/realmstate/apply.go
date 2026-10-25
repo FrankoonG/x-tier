@@ -441,11 +441,14 @@ func (s *Store) removeSelfLocked(value *entry, current *level, decided outcome, 
 		status = StatusLeft
 	}
 	if value.Status != status || !slices.Equal(value.RemovedBy, by) {
-		kind := EventRemovedSelf
+		// The event names this node as its subject, as the other members'
+		// kicked and left events name the removed nodes; the actor is who
+		// removed it, or this node itself when it left (as rotationEvent).
+		kind, actor := EventRemovedSelf, by[0]
 		if status == StatusLeft {
-			kind = EventLeft
+			kind, actor = EventLeft, s.self()
 		}
-		value.event(Event{At: now, Kind: kind, Actor: by[0], Nodes: by, FromEpoch: current.From, ToEpoch: current.From + 1})
+		value.event(Event{At: now, Kind: kind, Actor: actor, Nodes: []identity.NodeID{s.self()}, FromEpoch: current.From, ToEpoch: current.From + 1})
 		s.noteCutLocked(value, current, decided, by, now)
 	}
 	value.Status, value.RemovedBy, value.Leaving = status, by, false

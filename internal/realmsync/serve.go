@@ -438,6 +438,7 @@ func (s *Service) serveTree(_ context.Context, p realm.Principal, body []byte) (
 		}
 		s.cutFromDirectory(p.Tree, request.Realm, info.Epoch, realmstate.CutAbove(request.Realm, view))
 		s.keysChanged()
+		s.refreshRoutes()
 	default:
 		return refuse(http.StatusForbidden, CodeForbidden)
 	}

@@ -136,6 +136,10 @@ func (s *Service) Join(ctx context.Context, token realmkey.JoinToken, dryRun boo
 	s.publishLocked(info.Tree)
 	s.mu.Unlock()
 	s.keysChanged()
+	// The members the seed's directory brought are new route inputs: what
+	// follows the route generation (link samples, transit leases) sees
+	// them now rather than at the next maintenance round.
+	s.refreshRoutes()
 	// Announce the card on the seed connection, then to the others.
 	_ = s.pushDirectory(ctx, info.Tree, sess, theirs)
 	s.schedulePush(info.Tree)
