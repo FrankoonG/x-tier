@@ -206,6 +206,11 @@ func realiseAutomatic(t Topology, tree realm.TreeID, base HopPlan, choice Realis
 	if m.Tree != tree || !usableTier(m.Decision) || !m.Relay || m.Behind {
 		return nil, false
 	}
+	// The relay must still reach the terminal itself (14 WP5.2): a choice
+	// made before a tree change that cut it off is stale.
+	if !usableTier(t.SegmentTier(tree, m.Realm, base.Realm)) {
+		return nil, false
+	}
 	last := terminal.hop(base.Online)
 	if choice.Shape == ShapeMapped {
 		if !RelayListens(m, choice.Listen) {

@@ -3598,6 +3598,8 @@ export const en = {
   'transit.reason.snatCapacity': 'the kernel egress port range is smaller than the mapping’s flow limit',
   'transit.reason.installFailed': 'the kernel rules could not be installed; what was installed was removed',
   'transit.reason.notLinux': 'the kernel backend needs Linux',
+  'err.route.hop_relay_tier_denied.title': 'A hop may not forward to the next one',
+  'err.route.hop_relay_tier_denied.guidance': 'A node in the middle of a path forwards only to nodes it may use itself. Choose one in the next hop’s own branch: its realm, or a realm above or below it.',
 } as const;
 
 export type MessageKey = keyof typeof en;

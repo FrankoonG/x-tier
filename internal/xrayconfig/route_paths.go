@@ -152,6 +152,9 @@ func newRouteDirectory(realms *RouteRealms) (*routeDirectory, route.Topology, er
 		d.epochs[id] = epochs
 	}
 	topology := route.Topology{Local: route.NodeID(view.Self), Nodes: map[route.NodeID]route.Node{}}
+	for _, tree := range realms.Trees {
+		topology.AddTree(tree.Tree)
+	}
 	for _, n := range view.Nodes {
 		id := route.NodeID(n.ID)
 		if n.ID == view.Self {

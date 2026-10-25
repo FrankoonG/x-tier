@@ -52,8 +52,8 @@ func TestSegmentsSayHowEachStepCarries(t *testing.T) {
 // later hop is nested (13 §7.2).
 func TestSegmentsOfAHandWrittenPath(t *testing.T) {
 	_, topo := exampleTransit()
-	plan := planFor(t, topo, single("D2", path("hand", "C2", "P1", "D2")))
-	if _, err := Realise(topo, &plan, &fakeRealiser{mappings: map[NodeID]string{"C2": "203.0.113.10:41234"}}, nil); err != nil {
+	plan := planFor(t, topo, single("D2", path("hand", "P1", "C2", "D2")))
+	if _, err := Realise(topo, &plan, &fakeRealiser{mappings: map[NodeID]string{"P1": "203.0.113.10:41234"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	DescribeSegments(&plan, topo.Local)
@@ -62,7 +62,7 @@ func TestSegmentsOfAHandWrittenPath(t *testing.T) {
 	for _, segment := range got {
 		methods = append(methods, string(segment.From)+">"+string(segment.To)+":"+string(segment.Method))
 	}
-	if strings.Join(methods, " ") != "C1>C2:direct C2>P1:mapping P1>D2:nesting" {
+	if strings.Join(methods, " ") != "C1>P1:direct P1>C2:mapping C2>D2:nesting" {
 		t.Fatalf("segments = %v", methods)
 	}
 	if got[0].InboundID != "" || got[1].Listen != "203.0.113.10:41234" || got[2].Listen != "" || got[2].InboundID == "" {
@@ -71,7 +71,7 @@ func TestSegmentsOfAHandWrittenPath(t *testing.T) {
 
 	// Without a mapping the relay is dialled at its inbound and every later
 	// hop is nested.
-	plan = planFor(t, topo, single("D2", path("hand", "C2", "P1", "D2")))
+	plan = planFor(t, topo, single("D2", path("hand", "P1", "C2", "D2")))
 	DescribeSegments(&plan, topo.Local)
 	if m := plan.Paths[0].Segments; len(m) != 3 || m[0].Method != MethodDirect || m[0].InboundID == "" || m[1].Method != MethodNesting || m[2].Method != MethodNesting {
 		t.Fatalf("segments = %+v", m)

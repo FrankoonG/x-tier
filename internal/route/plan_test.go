@@ -48,6 +48,7 @@ func nodeInbound(id string, addresses ...string) Inbound {
 // tier of every member comes from realm.Evaluate on the example tree.
 func (x exampleTree) topologyFrom(selfNode string, self realm.RealmID) Topology {
 	t := Topology{Local: NodeID(selfNode)}
+	t.AddTree(x.snapshot)
 	for _, r := range x.snapshot.Realms {
 		decision := realm.Evaluate(self, r.ID, x.snapshot)
 		if decision.Tier == realm.TierInvisible {
@@ -319,6 +320,7 @@ func TestPlanKeepsAPathInsideOneTree(t *testing.T) {
 	b := topo.Nodes["D2"]
 	b.Memberships = append(b.Memberships, both)
 	topo.AddNode(b)
+	topo.AddTree(realm.TreeSnapshot{Tree: other, Realms: []realm.TreeRealm{{ID: both.Realm, Epoch: 1, Members: []identity.NodeID{"D1", "D2", "Q1"}}}})
 	_, err := PlanRoute(topo, single("Q1", path("a", "C1", "Q1")), Options{MaxHops: 5})
 	expectCode(t, err, CodePathCrossesTrees, "")
 	plan, err := PlanRoute(topo, single("Q1", path("a", "D2", "Q1")), Options{MaxHops: 5})

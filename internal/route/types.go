@@ -87,6 +87,9 @@ type Topology struct {
 	Local NodeID          `json:"local"`
 	Nodes map[NodeID]Node `json:"nodes"`
 	Edges []Edge          `json:"edges"`
+	// Trees evaluates this node's view of each tree, for the tier of one
+	// hop over another (SegmentTier, AddTree).
+	Trees map[realm.TreeID]*realm.Evaluator `json:"-"`
 }
 
 func (t *Topology) AddNode(n Node) {

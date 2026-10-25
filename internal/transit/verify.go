@@ -53,6 +53,12 @@ var (
 	// ErrTargetUnverified reports CodeTargetUnverified for a target this
 	// node could not prove: no credential, no pin, or a failed probe.
 	ErrTargetUnverified = &TargetError{code: CodeTargetUnverified, reason: "target is not verified"}
+	// ErrTargetTier reports a target the requester's own tier does not
+	// reach (14 WP5.2: the tier holds on every segment): a grant principal
+	// asking for a node its grantee realm may not use directly, such as a
+	// sibling branch below this node or an ancestor beyond a last layer.
+	// Its code is CodeTargetUnverified: this node may not forward to it.
+	ErrTargetTier = &TargetError{code: CodeTargetUnverified, reason: "requester's tier does not reach the target"}
 	// ErrPrincipal reports a requester that may not use transit: only
 	// realm and grant principals may (12 §10.2).
 	ErrPrincipal = errors.New("transit: principal may not use transit")
@@ -233,7 +239,7 @@ func (v *Verifier) VerifyAddress(ctx context.Context, principal realm.Principal,
 	}
 	var last error = ErrTargetUnverified
 	for _, candidate := range candidates {
-		verified, err := v.verify(ctx, idx, tree, candidate, address, network)
+		verified, err := v.verify(ctx, idx, tree, principal, candidate, address, network)
 		if err == nil {
 			return verified, nil
 		}
@@ -264,14 +270,15 @@ func (v *Verifier) VerifyLocator(ctx context.Context, principal realm.Principal,
 	if idx.selfHosts[hostKey] {
 		return Verified{}, ErrTargetRefused
 	}
-	return v.verify(ctx, idx, tree, candidate, address, network)
+	return v.verify(ctx, idx, tree, principal, candidate, address, network)
 }
 
 // Still reports whether a verified target still holds in the current realm
 // state, without dialling: the principal's tree still lists the same
 // inbound record with the address, this node still holds a tier over the
-// target that lets it verify, and the target is not this node. A mapping
-// lease is revoked once it does not (13 §5.5, §5.7).
+// target that lets it verify, the principal's own tier still reaches the
+// target, and the target is not this node. A mapping lease is revoked once
+// it does not (13 §5.5, §5.7).
 func (v *Verifier) Still(principal realm.Principal, verified Verified) bool {
 	tree, idx, err := v.treeFor(principal)
 	if err != nil || tree.id != verified.Tree {
@@ -279,6 +286,9 @@ func (v *Verifier) Still(principal realm.Principal, verified Verified) bool {
 	}
 	candidate, ok := tree.byInbound[inboundKey{node: verified.Node, inbound: verified.InboundID}]
 	if !ok || candidate.digest != verified.Digest || !slices.Contains(candidate.addresses, verified.Address) {
+		return false
+	}
+	if !tree.reaches(principal, candidate) {
 		return false
 	}
 	if _, ok := tree.credentialSource(idx.keys, candidate); !ok {
@@ -332,10 +342,39 @@ func (tree *treeIndex) current(keys *realmkey.KeyRing, principal realm.Principal
 		realm.Evaluate(principal.Grantee, principal.Realm, tree.snapshot).Tier == realm.TierDirectForward
 }
 
-// verify proves one candidate inbound at one published address.
-func (v *Verifier) verify(ctx context.Context, idx *index, tree *treeIndex, candidate candidate, address string, network Network) (Verified, error) {
+// actingRealm is the realm a principal's tier over another node is taken
+// from (12 §9.1): this node's realm for a realm account, whose holders are
+// its members and the ancestors that recognise it, and the grantee for a
+// forward grant.
+func actingRealm(principal realm.Principal) realm.RealmID {
+	if principal.Class == realm.ClassGrant {
+		return principal.Grantee
+	}
+	return principal.Realm
+}
+
+// reaches reports whether principal's own tier over the candidate's realm is
+// full control or direct forward, evaluated on this node's view of the tree
+// (10 §4.2, the one evaluator). A realm principal's tier is this node's, so
+// only a grant can fall short: a descendant that may use this node may still
+// not use a node beside it (a sibling branch, an ancestor beyond a last
+// layer); the target's inbound would refuse it, and this node does not send
+// it there (14 WP5.2, 15 transit/tree-relay).
+func (tree *treeIndex) reaches(principal realm.Principal, c candidate) bool {
+	return usable(tree.tiers.Evaluate(actingRealm(principal), c.realm))
+}
+
+// verify proves one candidate inbound at one published address for
+// principal. Both segments of the forward must hold a tier before anything
+// is dialled (14 WP5.2): this node over the target, so it can prove the
+// address with its own credential (13 §5.4 rule 3), and the principal over
+// the target, so the bytes it sends are ones the target's inbound may take.
+func (v *Verifier) verify(ctx context.Context, idx *index, tree *treeIndex, principal realm.Principal, candidate candidate, address string, network Network) (Verified, error) {
 	if candidate.node == idx.self || !usable(candidate.decision) {
 		return Verified{}, ErrTargetUnverified
+	}
+	if !tree.reaches(principal, candidate) {
+		return Verified{}, ErrTargetTier
 	}
 	if !carries(candidate.locator, network) || !pinned(candidate.locator.Security) {
 		return Verified{}, ErrTargetUnverified
@@ -646,9 +685,12 @@ type index struct {
 }
 
 type treeIndex struct {
-	id        realm.TreeID
-	self      realm.RealmID
-	snapshot  realm.TreeSnapshot
+	id       realm.TreeID
+	self     realm.RealmID
+	snapshot realm.TreeSnapshot
+	// tiers evaluates the snapshot; it fails closed when the snapshot is
+	// malformed.
+	tiers     *realm.Evaluator
 	epochs    map[realm.RealmID]realm.Epoch
 	byAddress map[string][]candidate
 	byInbound map[inboundKey]candidate
@@ -694,7 +736,8 @@ func buildIndex(snapshot *Snapshot) *index {
 		if err != nil {
 			continue
 		}
-		tree := &treeIndex{id: view.Tree.Tree, self: view.Self, snapshot: view.Tree, epochs: map[realm.RealmID]realm.Epoch{},
+		tiers, _ := realm.NewEvaluator(view.Tree)
+		tree := &treeIndex{id: view.Tree.Tree, self: view.Self, snapshot: view.Tree, tiers: tiers, epochs: map[realm.RealmID]realm.Epoch{},
 			byAddress: map[string][]candidate{}, byInbound: map[inboundKey]candidate{}}
 		for _, r := range view.Tree.Realms {
 			tree.epochs[r.ID] = r.Epoch

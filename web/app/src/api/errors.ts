@@ -214,6 +214,7 @@ const CATALOGUE: Record<string, Rule> = {
   'route.path_crosses_trees': { severity: 'warning', blocked: true },
   'route.hop_tier_denied': { severity: 'warning', blocked: true },
   'route.hop_relay_disabled': { severity: 'warning', blocked: true },
+  'route.hop_relay_tier_denied': { severity: 'warning', blocked: true },
   'route.terminal_tier_denied': { severity: 'warning', blocked: true },
   'route.handoff_invalid': { severity: 'warning', blocked: true },
   'route.paths_terminal_mismatch': { severity: 'warning', blocked: true },

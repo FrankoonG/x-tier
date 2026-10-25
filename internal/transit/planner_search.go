@@ -231,9 +231,12 @@ type relayChoice struct {
 // relays lists the transit nodes for the target (13 §4.2 step 2): usable
 // from here, offering transit, in the target's tree, holding at least
 // direct forward over the target (they verify its address themselves,
-// 13 §5.4) and reached directly from here. The one that last carried a
-// lane to the target comes first, then by the latency of this node's
-// trial; at most MaxRelays.
+// 13 §5.4) and reached directly from here. With the target usable from
+// here (search), every segment holds a tier (14 WP5.2): a descendant may
+// take an ancestor's node, with its forward grant, towards a node that
+// ancestor reaches; a node beside the target's branch is never a relay.
+// The one that last carried a lane to the target comes first, then by the
+// latency of this node's trial; at most MaxRelays.
 func (p *Planner) relays(ctx context.Context, planning plan, facts treeFacts, key targetKey, target route.Membership, lastRelay route.NodeID) []relayChoice {
 	topology := planning.Topology()
 	var candidates []relayChoice
@@ -502,7 +505,7 @@ func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (strin
 	}
 	relay, ok1 := membershipIn(relayNode, key.tree)
 	next, ok2 := membershipIn(nextNode, key.tree)
-	if !ok1 || !ok2 || !usable(relay.Decision) || !relay.Relay {
+	if !ok1 || !ok2 || !usable(relay.Decision) || !relay.Relay || !usable(realm.Evaluate(relay.Realm, next.Realm, facts.snapshot)) {
 		return none(TrialFailureTTL)
 	}
 	candidates := route.Candidates(key.tree, key.node, next, planning.Accept)
