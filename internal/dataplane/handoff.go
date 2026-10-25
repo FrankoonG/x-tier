@@ -35,13 +35,24 @@ import (
 
 // Hand-off bounds (default and changeable). Every onward session is a
 // client session of this node, and MaxClientSessions is shared with its
-// own users: hand-offs may hold half of it, and the sessions handed over
-// under one grant a quarter of that.
+// own users: hand-offs may hold half of it, and one branch below this
+// node's realm a quarter of that. Likewise one branch may want a quarter
+// of the onward legs.
+//
+// The share is the branch, not the grant: the realm right below this
+// node's realm whose subtree holds the grantee (handoffShareOf). A
+// descendant may adopt realms of its own, each of which this node
+// recognises and serves a grant account for; counted by grant, it could
+// take every slot through realms it made and leave nothing for its
+// siblings. Only this node's realm adopts the branches, so their number is
+// its own choice.
 const (
-	maxHandoffSessions           = rendradapter.MaxClientSessions / 2
-	maxHandoffSessionsPerGrantee = maxHandoffSessions / 4
+	maxHandoffSessions          = rendradapter.MaxClientSessions / 2
+	maxHandoffSessionsPerBranch = maxHandoffSessions / 4
+	maxHandoffLegsPerBranch     = xrayconfig.MaxHandoffs / 4
 	// handoffDemandHold keeps a leg used this recently from being evicted
-	// for a new one once xrayconfig.MaxHandoffs legs are wanted.
+	// for a new one once a bound on the legs is reached. A leg that carries
+	// sessions is never evicted.
 	handoffDemandHold = 10 * time.Minute
 )
 
@@ -74,34 +85,59 @@ func handoffViewsFrom(realms *xrayconfig.RouteRealms) map[realm.TreeID]handoffVi
 	return views
 }
 
-// handoffGrantee groups the sessions handed over under one grant.
-type handoffGrantee struct {
-	tree    realm.TreeID
-	grantee realm.RealmID
+// handoffShare is what the hand-off bounds count by: one branch below this
+// node's realm in one tree.
+type handoffShare struct {
+	tree   realm.TreeID
+	branch realm.RealmID
+}
+
+// handoffShareOf is the share of grantee: the realm right below self in
+// tree on grantee's line of ancestors (grantee itself when it is a child
+// of self). ok is false when self is not an ancestor of grantee, which it
+// always is for a hand-off the rules allowed.
+func handoffShareOf(tree realm.TreeSnapshot, self, grantee realm.RealmID) (handoffShare, bool) {
+	current := grantee
+	for range len(tree.Realms) {
+		entry, ok := tree.Realm(current)
+		if !ok || entry.Parent == "" {
+			return handoffShare{}, false
+		}
+		if entry.Parent == self {
+			return handoffShare{tree: tree.Tree, branch: current}, true
+		}
+		current = entry.Parent
+	}
+	return handoffShare{}, false
 }
 
 type handoffLeg struct {
 	leg  xrayconfig.Handoff
 	used time.Time
+	// owner is the share that first wanted the leg; the leg counts against
+	// its maxHandoffLegsPerBranch. active counts the leg's sessions.
+	owner  handoffShare
+	active int
 }
 
 // handoffDemand is the set of onward legs wanted, bounded by
-// xrayconfig.MaxHandoffs, and the onward sessions in flight. Only a
-// hand-off that passed the rules adds a leg, so a principal that may not
-// hand off cannot grow it.
+// xrayconfig.MaxHandoffs and per share by maxHandoffLegsPerBranch, and the
+// onward sessions in flight. Only a hand-off that passed the rules adds a
+// leg, so a principal that may not hand off cannot grow it.
 type handoffDemand struct {
 	mu         sync.Mutex
 	legs       map[string]handoffLeg
 	generation uint64
 	hook       func()
-	active     map[handoffGrantee]int
+	active     map[handoffShare]int
 	total      int
 }
 
-// want records demand for leg at now. changed reports a new leg, which
-// moves the generation; ok is false when the set is full of legs used
-// within handoffDemandHold.
-func (d *handoffDemand) want(leg xrayconfig.Handoff, now time.Time) (changed, ok bool) {
+// want records demand for leg by owner at now. changed reports a new leg,
+// which moves the generation. ok is false when owner already wants its
+// share of legs, or the set is full, and no leg counted there is idle:
+// unused for handoffDemandHold and carrying no session.
+func (d *handoffDemand) want(leg xrayconfig.Handoff, owner handoffShare, now time.Time) (changed, ok bool) {
 	key := leg.Key()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -113,21 +149,40 @@ func (d *handoffDemand) want(leg xrayconfig.Handoff, now time.Time) (changed, ok
 	if d.legs == nil {
 		d.legs = map[string]handoffLeg{}
 	}
-	if len(d.legs) >= xrayconfig.MaxHandoffs {
-		oldest := ""
-		for candidate, entry := range d.legs {
-			if oldest == "" || entry.used.Before(d.legs[oldest].used) {
-				oldest = candidate
-			}
+	owned := 0
+	for _, entry := range d.legs {
+		if entry.owner == owner {
+			owned++
 		}
-		if now.Sub(d.legs[oldest].used) < handoffDemandHold {
-			return false, false
-		}
-		delete(d.legs, oldest)
 	}
-	d.legs[key] = handoffLeg{leg: xrayconfig.Handoff{Tree: leg.Tree, Exit: slices.Clone(leg.Exit)}, used: now}
+	if owned >= maxHandoffLegsPerBranch && !d.evictIdleLocked(now, func(entry handoffLeg) bool { return entry.owner == owner }) {
+		return false, false
+	}
+	if len(d.legs) >= xrayconfig.MaxHandoffs && !d.evictIdleLocked(now, func(handoffLeg) bool { return true }) {
+		return false, false
+	}
+	d.legs[key] = handoffLeg{leg: xrayconfig.Handoff{Tree: leg.Tree, Exit: slices.Clone(leg.Exit)}, used: now, owner: owner}
 	d.generation++
 	return true, true
+}
+
+// evictIdleLocked removes the least recently used idle leg among those
+// counted and reports whether there was one.
+func (d *handoffDemand) evictIdleLocked(now time.Time, counted func(handoffLeg) bool) bool {
+	oldest := ""
+	for key, entry := range d.legs {
+		if !counted(entry) || entry.active > 0 || now.Sub(entry.used) < handoffDemandHold {
+			continue
+		}
+		if oldest == "" || entry.used.Before(d.legs[oldest].used) {
+			oldest = key
+		}
+	}
+	if oldest == "" {
+		return false
+	}
+	delete(d.legs, oldest)
+	return true
 }
 
 // snapshot returns the legs wanted, in key order, and their generation.
@@ -153,27 +208,36 @@ func (d *handoffDemand) changedHook() func() {
 	return d.hook
 }
 
-// acquire takes a session slot for grantee.
-func (d *handoffDemand) acquire(grantee handoffGrantee) bool {
+// acquire takes a session slot for share on the leg named key; the leg is
+// not evicted until the session is released.
+func (d *handoffDemand) acquire(share handoffShare, key string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.total >= maxHandoffSessions || d.active[grantee] >= maxHandoffSessionsPerGrantee {
+	if d.total >= maxHandoffSessions || d.active[share] >= maxHandoffSessionsPerBranch {
 		return false
 	}
 	if d.active == nil {
-		d.active = map[handoffGrantee]int{}
+		d.active = map[handoffShare]int{}
 	}
-	d.active[grantee]++
+	d.active[share]++
 	d.total++
+	if entry, known := d.legs[key]; known {
+		entry.active++
+		d.legs[key] = entry
+	}
 	return true
 }
 
-func (d *handoffDemand) release(grantee handoffGrantee) {
+func (d *handoffDemand) release(share handoffShare, key string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.total--
-	if d.active[grantee]--; d.active[grantee] <= 0 {
-		delete(d.active, grantee)
+	if d.active[share]--; d.active[share] <= 0 {
+		delete(d.active, share)
+	}
+	if entry, known := d.legs[key]; known && entry.active > 0 {
+		entry.active--
+		d.legs[key] = entry
 	}
 }
 
@@ -271,10 +335,17 @@ func (p *Plane) prepareHandoff(ctx context.Context, request rendradapter.EgressR
 			p.principalCounts.refusal(tag, principal)
 			return nil, errHandoffRefused
 		}
+		share, shared := handoffShareOf(view.tree, view.self, principal.Grantee)
+		if !shared {
+			p.applyMu.RUnlock()
+			p.egressDenials.Add(1)
+			p.principalCounts.refusal(tag, principal)
+			return nil, errHandoffRefused
+		}
 		changed := false
 		if !asked {
 			var ok bool
-			if changed, ok = p.handoffs.want(leg, time.Now()); !ok {
+			if changed, ok = p.handoffs.want(leg, share, time.Now()); !ok {
 				p.applyMu.RUnlock()
 				p.principalCounts.refusal(tag, principal)
 				return nil, errHandoffCapacity
@@ -284,7 +355,7 @@ func (p *Plane) prepareHandoff(ctx context.Context, request rendradapter.EgressR
 		binding, compiled := routes.handoffs[key]
 		switch {
 		case compiled && binding.State == xrayconfig.RouteStateReady:
-			flow, err := p.handoffFlowLocked(routes, key, binding, network, request.Destination, handoffGrantee{tree: principal.Tree, grantee: principal.Grantee})
+			flow, err := p.handoffFlowLocked(routes, key, binding, network, request.Destination, share)
 			p.applyMu.RUnlock()
 			if err == nil {
 				p.principalCounts.handoff(tag, principal)
@@ -310,17 +381,17 @@ func (p *Plane) prepareHandoff(ctx context.Context, request rendradapter.EgressR
 
 // handoffFlowLocked pins the leg's outbound and builds its carrier under
 // applyMu, which the caller holds, as a user route's flow does.
-func (p *Plane) handoffFlowLocked(routes *routeTable, key string, binding xrayconfig.DirectRouteBinding, network string, destination rendradapter.Destination, grantee handoffGrantee) (*handoffFlow, error) {
+func (p *Plane) handoffFlowLocked(routes *routeTable, key string, binding xrayconfig.DirectRouteBinding, network string, destination rendradapter.Destination, share handoffShare) (*handoffFlow, error) {
 	life := routes.handoffLifetimes[key]
 	if life == nil || life.ctx.Err() != nil || !slices.Contains(binding.Networks, network) || p.xray == nil {
 		return nil, errHandoffUnavailable
 	}
-	if !p.handoffs.acquire(grantee) {
+	if !p.handoffs.acquire(share, key) {
 		return nil, errHandoffCapacity
 	}
 	pin, err := p.xray.PinStream(binding.OutboundTag)
 	if err != nil {
-		p.handoffs.release(grantee)
+		p.handoffs.release(share, key)
 		return nil, err
 	}
 	life.active.Add(1)
@@ -334,7 +405,7 @@ func (p *Plane) handoffFlowLocked(routes *routeTable, key string, binding xrayco
 			releaseErr = pin.Close()
 			life.count.Add(-1)
 			life.active.Done()
-			p.handoffs.release(grantee)
+			p.handoffs.release(share, key)
 		})
 		return releaseErr
 	}

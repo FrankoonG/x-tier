@@ -539,37 +539,137 @@ func TestHandoffGivesUpWithItsHandshake(t *testing.T) {
 	h.noOnward(t)
 }
 
+func testLeg(name string) xrayconfig.Handoff {
+	return xrayconfig.Handoff{Tree: realm.TreeID(name), Exit: []identity.NodeID{"n"}}
+}
+
+func testShare(branch int) handoffShare {
+	return handoffShare{tree: "t", branch: realm.RealmID("b" + strconv.Itoa(branch))}
+}
+
 // The demand is bounded: once MaxHandoffs legs were wanted recently, a new
 // one is refused for capacity rather than evicting a leg in use.
 func TestHandoffDemandIsBounded(t *testing.T) {
 	var d handoffDemand
 	now := time.Now()
+	branches := xrayconfig.MaxHandoffs / maxHandoffLegsPerBranch
 	for index := range xrayconfig.MaxHandoffs {
-		if changed, ok := d.want(xrayconfig.Handoff{Tree: realm.TreeID("t" + strconv.Itoa(index)), Exit: []identity.NodeID{"n"}}, now); !changed || !ok {
+		if changed, ok := d.want(testLeg("t"+strconv.Itoa(index)), testShare(index%branches), now); !changed || !ok {
 			t.Fatalf("leg %d: changed %v ok %v", index, changed, ok)
 		}
 	}
-	if _, ok := d.want(xrayconfig.Handoff{Tree: "extra", Exit: []identity.NodeID{"n"}}, now); ok {
+	if _, ok := d.want(testLeg("extra"), testShare(branches), now); ok {
 		t.Fatal("a leg past the bound was taken while every leg is in use")
 	}
-	if changed, ok := d.want(xrayconfig.Handoff{Tree: "extra", Exit: []identity.NodeID{"n"}}, now.Add(handoffDemandHold+time.Second)); !changed || !ok {
+	if changed, ok := d.want(testLeg("extra"), testShare(branches), now.Add(handoffDemandHold+time.Second)); !changed || !ok {
 		t.Fatal("an idle leg was not evicted for a new one")
 	}
 	if legs, generation := d.snapshot(); len(legs) != xrayconfig.MaxHandoffs || generation != xrayconfig.MaxHandoffs+1 {
 		t.Fatalf("legs %d generation %d", len(legs), generation)
 	}
-	grantee := handoffGrantee{tree: "t", grantee: "g"}
-	for range maxHandoffSessionsPerGrantee {
-		if !d.acquire(grantee) {
+	share := testShare(0)
+	for range maxHandoffSessionsPerBranch {
+		if !d.acquire(share, "") {
 			t.Fatal("a session slot was refused under the bound")
 		}
 	}
-	if d.acquire(grantee) {
-		t.Fatal("one grant took more than its share of hand-off sessions")
+	if d.acquire(share, "") {
+		t.Fatal("one branch took more than its share of hand-off sessions")
 	}
-	d.release(grantee)
-	if !d.acquire(grantee) {
+	d.release(share, "")
+	if !d.acquire(share, "") {
 		t.Fatal("a released slot was not reusable")
+	}
+}
+
+// One branch below the hand-off node's realm cannot want every leg: past
+// its share it waits for one of its own to go idle, and the other branches
+// still get theirs.
+func TestHandoffLegsAreSharedOutPerBranch(t *testing.T) {
+	var d handoffDemand
+	now := time.Now()
+	greedy, other := testShare(0), testShare(1)
+	for index := range maxHandoffLegsPerBranch {
+		if _, ok := d.want(testLeg("g"+strconv.Itoa(index)), greedy, now); !ok {
+			t.Fatalf("leg %d of the branch's share was refused", index)
+		}
+	}
+	if _, ok := d.want(testLeg("g-extra"), greedy, now); ok {
+		t.Fatal("a branch wanted more than its share of legs")
+	}
+	if changed, ok := d.want(testLeg("o"), other, now); !changed || !ok {
+		t.Fatal("another branch was left without a leg")
+	}
+	// Another branch reusing a leg the greedy one wants takes nothing new.
+	if changed, ok := d.want(testLeg("g0"), other, now); changed || !ok {
+		t.Fatalf("a shared leg: changed %v ok %v", changed, ok)
+	}
+	later := now.Add(handoffDemandHold + time.Second)
+	d.want(testLeg("o"), other, later)
+	if changed, ok := d.want(testLeg("g-extra"), greedy, later); !changed || !ok {
+		t.Fatal("the branch's own idle leg was not evicted for its new one")
+	}
+	legs, _ := d.snapshot()
+	if len(legs) != maxHandoffLegsPerBranch+1 || !slices.ContainsFunc(legs, func(leg xrayconfig.Handoff) bool { return leg.Tree == "o" }) {
+		t.Fatalf("the branch evicted another branch's leg: %v", legs)
+	}
+}
+
+// A leg that carries sessions is never evicted, however long ago it was
+// wanted: a long session is not cut for somebody else's new leg.
+func TestHandoffLegInUseIsNotEvicted(t *testing.T) {
+	var d handoffDemand
+	now := time.Now()
+	branches := xrayconfig.MaxHandoffs / maxHandoffLegsPerBranch
+	keys := make([]string, 0, xrayconfig.MaxHandoffs)
+	for index := range xrayconfig.MaxHandoffs {
+		leg := testLeg("t" + strconv.Itoa(index))
+		share := testShare(index % branches)
+		d.want(leg, share, now)
+		// Sessions are held on every leg; within one branch's bound.
+		if index < maxHandoffSessionsPerBranch*branches && !d.acquire(share, leg.Key()) {
+			t.Fatalf("leg %d: no session slot", index)
+		}
+		keys = append(keys, leg.Key())
+	}
+	later := now.Add(2 * handoffDemandHold)
+	if _, ok := d.want(testLeg("extra"), testShare(branches), later); ok {
+		t.Fatal("a leg carrying sessions was evicted")
+	}
+	d.release(testShare(5%branches), keys[5])
+	if changed, ok := d.want(testLeg("extra"), testShare(branches), later); !changed || !ok {
+		t.Fatal("the leg whose session ended was not evicted")
+	}
+	legs, _ := d.snapshot()
+	if slices.ContainsFunc(legs, func(leg xrayconfig.Handoff) bool { return leg.Key() == keys[5] }) {
+		t.Fatal("another leg than the idle one was evicted")
+	}
+}
+
+// The share is the branch right below the hand-off node's realm: realms a
+// descendant adopts under itself count as that descendant.
+func TestHandoffShareIsTheBranch(t *testing.T) {
+	ids := map[string]realm.RealmID{}
+	var tree realm.TreeSnapshot
+	for _, r := range handoffRealms {
+		ids[r.name] = realm.RealmID("realm-" + r.name)
+		entry := realm.TreeRealm{ID: ids[r.name]}
+		if r.parent != "" {
+			entry.Parent = realm.RealmID("realm-" + r.parent)
+		}
+		tree.Realms = append(tree.Realms, entry)
+	}
+	tree.Tree = realm.TreeOf(ids["C"])
+	for grantee, branch := range map[string]string{"D": "D", "E": "D", "F": "F"} {
+		share, ok := handoffShareOf(tree, ids["C"], ids[grantee])
+		if !ok || share != (handoffShare{tree: tree.Tree, branch: ids[branch]}) {
+			t.Fatalf("share of %s = %+v %v, want branch %s", grantee, share, ok, branch)
+		}
+	}
+	for _, outside := range []string{"P", "S", "C"} {
+		if share, ok := handoffShareOf(tree, ids["C"], ids[outside]); ok {
+			t.Fatalf("%s, not below C, has share %+v", outside, share)
+		}
 	}
 }
 
