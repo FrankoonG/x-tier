@@ -54,7 +54,9 @@ func newTreePlan(t *testing.T, tree *realmtest.Tree, local string) *treePlan {
 	return p
 }
 
-func (p *treePlan) name(node route.NodeID) string { return treeNodeByID(p.t, p.tree, identity.NodeID(node)).Name }
+func (p *treePlan) name(node route.NodeID) string {
+	return treeNodeByID(p.t, p.tree, identity.NodeID(node)).Name
+}
 
 // describe names hops: "direct c1", "mapped a1>c1", "nested a1>c1".
 func (p *treePlan) describe(hops []route.HopPlan) string {

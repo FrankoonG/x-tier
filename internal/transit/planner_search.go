@@ -482,7 +482,9 @@ func (p *Planner) evaluateMapping(ctx context.Context, key mappingKey) {
 // verifies the hop after it, 13 §5.4). It returns the listen address and
 // the target it maps to, or why not with when to ask again.
 func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (string, route.MappingTarget, time.Duration) {
-	none := func(retry time.Duration) (string, route.MappingTarget, time.Duration) { return "", route.MappingTarget{}, retry }
+	none := func(retry time.Duration) (string, route.MappingTarget, time.Duration) {
+		return "", route.MappingTarget{}, retry
+	}
 	gen := p.generation()
 	realms := p.cfg.Realms()
 	if realms == nil || p.cfg.Mapper == nil {

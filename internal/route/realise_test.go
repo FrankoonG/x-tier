@@ -15,10 +15,10 @@ type fakeRealiser struct {
 	realisations map[NodeID]Realisation
 	mappings     map[NodeID]string
 	// targets answers a mapping with another target than asked for.
-	targets map[NodeID]MappingTarget
-	stale        []NodeID
-	asked        []MappingTarget
-	observed     []PathPlan
+	targets  map[NodeID]MappingTarget
+	stale    []NodeID
+	asked    []MappingTarget
+	observed []PathPlan
 }
 
 func (f *fakeRealiser) Realise(_ realm.TreeID, target NodeID) (Realisation, bool) {

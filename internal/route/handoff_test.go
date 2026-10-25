@@ -101,14 +101,14 @@ func TestCheckHandoffRules(t *testing.T) {
 		// Rule 2: S, a sibling, uses P1 to reach C, which it only sees.
 		"sibling through P": check("P", x.grant("P", "S"), "C1"),
 		// D asks C1 for D's sibling realm S, for F under C, for C itself.
-		"D to sibling S":       check("C", x.grant("C", "D"), "S1"),
-		"D to F under C":       check("C", x.grant("C", "D"), "F1"),
-		"D to its first hop":   check("C", x.grant("C", "D"), "C2"),
-		"D to P, then S":       check("C", x.grant("C", "D"), "P1", "S1"),
-		"D to P, then back D":  check("C", x.grant("C", "D"), "P1", "D2"),
-		"unknown node":         check("C", x.grant("C", "D"), "Q1"),
-		"repeated node":        check("C", x.grant("C", "D"), "P1", "P1"),
-		"no hand-off at all":   check("C", x.grant("C", "D")),
+		"D to sibling S":      check("C", x.grant("C", "D"), "S1"),
+		"D to F under C":      check("C", x.grant("C", "D"), "F1"),
+		"D to its first hop":  check("C", x.grant("C", "D"), "C2"),
+		"D to P, then S":      check("C", x.grant("C", "D"), "P1", "S1"),
+		"D to P, then back D": check("C", x.grant("C", "D"), "P1", "D2"),
+		"unknown node":        check("C", x.grant("C", "D"), "Q1"),
+		"repeated node":       check("C", x.grant("C", "D"), "P1", "P1"),
+		"no hand-off at all":  check("C", x.grant("C", "D")),
 		// Rule 3: E's first hop towards P is C, not D.
 		"E hands off at D": check("D", x.grant("D", "E"), "P1"),
 	} {

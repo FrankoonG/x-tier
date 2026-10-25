@@ -28,16 +28,16 @@ import (
 const CarrierTarget = "carrier.xtier.invalid:1"
 
 const (
-	xrayStreamFactory                            = "xray-stream"
-	carrierTarget                                = CarrierTarget
-	openVersion                                  = 1
-	openNetworkTCP                               = 1
+	xrayStreamFactory = "xray-stream"
+	carrierTarget     = CarrierTarget
+	openVersion       = 1
+	openNetworkTCP    = 1
 	// openFlagExit marks a business OPEN that carries a hand-off sequence
 	// after its host (Destination.Exit).
 	openFlagExit = 1
 	// maxExitNodeID bounds one node of a hand-off sequence on the wire; a
 	// canonical NodeID is far shorter.
-	maxExitNodeID = 128
+	maxExitNodeID                                = 128
 	maxTargetHost                                = 253
 	maxOpenError                                 = 1024
 	openHandshakeTimeout                         = 15 * time.Second
