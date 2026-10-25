@@ -153,11 +153,16 @@ const (
 	LinkUnobserved = "unobserved"
 )
 
-// Ways of reaching a node (13 §4: the planner's realisations).
+// Ways of reaching a node (13 §4: the planner's realisations). LinkHandoff
+// is the way to a node this node's tier reaches only by forwarding
+// (via_forward, 13 §8): a session ends at a member of the first-hop realm,
+// which starts its own. Which member is chosen per session, so Via is
+// empty, and what comes after the hand-off is not observed here.
 const (
-	LinkDirect = "direct"
-	LinkMapped = "mapped"
-	LinkNested = "nested"
+	LinkDirect  = "direct"
+	LinkMapped  = "mapped"
+	LinkNested  = "nested"
+	LinkHandoff = "handoff"
 )
 
 // PlannedLink is the way the transit planner decided for a target (13
@@ -348,8 +353,14 @@ func (r *realmReader) tier(tree realm.TreeID, id realm.RealmID) *TierView {
 // link is how this node reaches node in tree: the way the planner decided
 // there, with the direct sample's health and latency when the way is
 // direct; the direct sample alone without a decided way; unobserved
-// without either.
-func (r *realmReader) link(tree realm.TreeID, node identity.NodeID) LinkView {
+// without either. A node of a realm this node reaches only by forwarding
+// (tier via_forward) is always handed off: its realm holds no account of
+// this node's, so a direct sample says only that its port answers, and
+// showing it as a direct way would be wrong (13 §8, 16 §4.7).
+func (r *realmReader) link(tree realm.TreeID, node identity.NodeID, tier *TierView) LinkView {
+	if tier != nil && tier.Tier == string(realm.TierViaForward) {
+		return LinkView{Shape: LinkHandoff}
+	}
 	sample, sampled := r.links[node]
 	sampled = sampled && sample.Shape != ""
 	way, decided := r.ways[tree][node]
@@ -519,7 +530,7 @@ func RealmMembers(runtime RealmRuntime, cfg configstore.Config, id realm.RealmID
 	uses := routeUses(cfg)
 	out := MemberList{RealmID: id, Members: []MemberView{}}
 	add := func(node identity.NodeID, epoch realm.Epoch, behind, self bool) {
-		member := MemberView{NodeID: node, Epoch: epoch, Behind: behind, Self: self, RoutesUsing: uses[node], Link: r.link(summary.Tree, node)}
+		member := MemberView{NodeID: node, Epoch: epoch, Behind: behind, Self: self, RoutesUsing: uses[node], Link: r.link(summary.Tree, node, summary.TierView)}
 		if entry, ok := directory[node]; ok {
 			online := entry.Presence != nil
 			member.Online = &online
@@ -716,7 +727,7 @@ func (r *realmReader) treeView(tree realm.TreeID, self identity.NodeID) TreeView
 		out.Realms = append(out.Realms, summary)
 		for _, m := range listed.Members {
 			node := TreeNodeView{NodeID: m.Node, RealmID: listed.ID, Self: m.Node == self, TierView: summary.TierView,
-				Online: m.Presence != nil, Behind: m.Behind, Addresses: addressesOf(m.Inbounds), Link: r.link(tree, m.Node)}
+				Online: m.Presence != nil, Behind: m.Behind, Addresses: addressesOf(m.Inbounds), Link: r.link(tree, m.Node, summary.TierView)}
 			if m.Profile != nil {
 				node.DisplayName, node.Transit = m.Profile.DisplayName, m.Profile.Transit
 			}

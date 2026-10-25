@@ -69,7 +69,9 @@ func TestRealmTreeGivesEachNodeItsTierAndReasons(t *testing.T) {
 			t.Fatalf("%s=%+v (tier %+v)", name, node, node.TierView)
 		}
 	}
-	if !nodes["d1"].Self || nodes["p1"].Link.Shape != configops.LinkUnobserved {
+	// p1 is above C's last layer: whatever was sampled, the way to it is a
+	// hand-off at a member of C (13 §8).
+	if !nodes["d1"].Self || nodes["p1"].Link.Shape != configops.LinkHandoff || nodes["p1"].Link.Via != "" {
 		t.Fatalf("d1=%+v p1 link=%+v", nodes["d1"], nodes["p1"].Link)
 	}
 	for _, name := range []string{"P", "E", "D"} {
@@ -95,7 +97,8 @@ func TestRealmTreeGivesEachNodeItsTierAndReasons(t *testing.T) {
 // The ways come from the planner per tree: a planned mapped way names its
 // relay and port and replaces the direct sample; a planned direct way keeps
 // the sample's health and latency; a sample alone still shows; a node
-// without either stays unobserved.
+// without either stays unobserved. A node this node reaches only by
+// forwarding is handed off whatever was sampled or planned for it.
 func TestRealmTreeShowsObservedWays(t *testing.T) {
 	tree, realms := exampleTree(t)
 	rt := realmfake.New(t, tree, "d1")
@@ -115,6 +118,7 @@ func TestRealmTreeShowsObservedWays(t *testing.T) {
 		tree.Node("c1").ID: {Shape: "direct", Healthy: &healthy, LatencyMS: &latency, SampledAt: &sampled},
 		tree.Node("e1").ID: {Shape: "direct", Healthy: &unhealthy, SampledAt: &sampled},
 		tree.Node("s1").ID: {Shape: "direct", Healthy: &unhealthy, SampledAt: &sampled},
+		tree.Node("p1").ID: {Shape: "direct", Healthy: &healthy, LatencyMS: &latency, SampledAt: &sampled},
 	}
 	list, err := configops.RealmTrees(rt, "")
 	if err != nil {
@@ -132,12 +136,21 @@ func TestRealmTreeShowsObservedWays(t *testing.T) {
 	if s1 := nodes["s1"].Link; s1.Shape != "direct" || s1.Healthy == nil || *s1.Healthy {
 		t.Fatalf("s1 link=%+v", s1)
 	}
-	if p1 := nodes["p1"].Link; p1.Shape != configops.LinkUnobserved {
-		t.Fatalf("p1 took another tree's way: %+v", p1)
+	if p1 := nodes["p1"].Link; p1.Shape != configops.LinkHandoff || p1.Healthy != nil || p1.LatencyMS != nil || p1.SampledAt != nil {
+		t.Fatalf("p1 is above the last layer, yet its link is %+v", p1)
 	}
 	members, err := configops.RealmMembers(rt, tree.NodeConfig("d1").Config, realms["E"].ID)
 	if err != nil || len(members.Members) != 1 || members.Members[0].Link.Shape != "mapped" {
 		t.Fatalf("members of E=%+v err=%v", members, err)
+	}
+	members, err = configops.RealmMembers(rt, tree.NodeConfig("d1").Config, realms["P"].ID)
+	if err != nil || len(members.Members) == 0 {
+		t.Fatalf("members of P=%+v err=%v", members, err)
+	}
+	for _, member := range members.Members {
+		if member.Link.Shape != configops.LinkHandoff {
+			t.Fatalf("member %s of P, above the last layer, has link %+v", member.NodeID, member.Link)
+		}
 	}
 }
 
