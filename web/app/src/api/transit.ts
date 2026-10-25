@@ -43,6 +43,19 @@ export interface TransitLease {
   bytes: number | null;
   created_at?: string;
   expires_at: string;
+  /**
+   * Every backend tried for the mapping, in order (13 §5.1); absent from a
+   * daemon that does not report them. A mapping that runs on userspace while
+   * transit.kernel is set names here why the kernel backend was passed over.
+   */
+  attempts?: TransitBackendAttempt[];
+}
+
+/** One backend tried for a mapping: why it was not used, or that the mapping runs on it. */
+export interface TransitBackendAttempt {
+  backend: string;
+  reason?: string;
+  selected?: boolean;
 }
 
 export interface TransitNesting {
@@ -116,6 +129,10 @@ export interface TransitView {
 
 const list = <T,>(value: unknown): T[] => (Array.isArray(value) ? value as T[] : []);
 
+function isAttempt(value: unknown): value is TransitBackendAttempt {
+  return !!value && typeof value === 'object' && typeof (value as TransitBackendAttempt).backend === 'string';
+}
+
 function invalid(): never {
   throw new TransportFailure('control.response_invalid: transit view is invalid');
 }
@@ -134,7 +151,14 @@ export async function getTransit(): Promise<TransitView> {
       serve: provided.serve === true,
       port_mapping: provided.port_mapping === true,
       mapping_capacity: typeof provided.mapping_capacity === 'number' ? provided.mapping_capacity : 0,
-      leases: list<TransitLease>(provided.leases).map((lease) => ({ ...lease, bytes: typeof lease.bytes === 'number' ? lease.bytes : null })),
+      leases: list<TransitLease>(provided.leases).map((lease) => {
+        const { attempts, ...rest } = lease;
+        return {
+          ...rest, bytes: typeof lease.bytes === 'number' ? lease.bytes : null,
+          // Kept absent when the daemon does not report them, so the page can tell "none tried" from "not said".
+          ...(Array.isArray(attempts) ? { attempts: attempts.filter(isAttempt) } : {}),
+        };
+      }),
       nesting: list<TransitNesting>(provided.nesting),
       lease_failures: list(provided.lease_failures),
       ...(provided.revoked ? { revoked: provided.revoked } : {}),

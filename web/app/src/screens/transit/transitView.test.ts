@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TransitView } from '../../api/transit.ts';
-import { transitOffer, transitRows } from './transitView.ts';
+import { passedOver, transitOffer, transitRows } from './transitView.ts';
 
 const view: TransitView = {
   observed_at: '2026-10-24T00:00:00Z',
@@ -57,4 +57,20 @@ test('provided leases and nesting keep the requester as a realm and tier, and by
 test('the offer is read only while the transit service runs', () => {
   assert.deepEqual(transitOffer(view), { serve: true, portMapping: true, capacity: 30 });
   assert.equal(transitOffer({ ...view, provided: { ...view.provided, available: false } }), null);
+});
+
+test('a lease that fell back names each backend it passed over and why; one that did not, or a daemon that does not say, shows none', () => {
+  const lease = view.provided.leases[0]!;
+  const withAttempts = (attempts: typeof lease.attempts): TransitView => ({ ...view, provided: { ...view.provided, leases: [{ ...lease, attempts }] } });
+  const fellBack = transitRows(withAttempts([
+    { backend: 'kernel_nftables', reason: 'kernel_egress_ports_ephemeral' },
+    { backend: 'userspace_stream', selected: true },
+  ])).find((row) => row.key === 'providing:lease:l1')!;
+  assert.deepEqual(fellBack.passedOver, [{ backend: 'kernel_nftables', reason: 'kernel_egress_ports_ephemeral' }]);
+  const first = transitRows(withAttempts([{ backend: 'kernel_nftables', selected: true }])).find((row) => row.key === 'providing:lease:l1')!;
+  assert.equal(first.passedOver, undefined, 'the first backend tried was used: nothing fell back');
+  const silent = transitRows(view).find((row) => row.key === 'providing:lease:l1')!;
+  assert.equal(silent.passedOver, undefined, 'a daemon without attempts shows nothing');
+  // The selected backend is never a fallback reason, even if it carries one.
+  assert.deepEqual(passedOver([{ backend: 'a', reason: 'x' }, { backend: 'b', reason: 'y', selected: true }, { backend: 'c' }]), [{ backend: 'a', reason: 'x' }]);
 });

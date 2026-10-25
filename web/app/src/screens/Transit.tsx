@@ -35,6 +35,33 @@ import { transitOffer, transitRows, type TransitRow } from './transit/transitVie
 
 const LIVE_INTERVAL_MS = 5000;
 
+/** The forwarding backends (13 §5.1); an unknown one shows as the daemon names it. */
+const BACKEND: Record<string, MessageKey> = {
+  kernel_nftables: 'transit.backend.kernel',
+  userspace_stream: 'transit.backend.stream',
+  userspace_packet: 'transit.backend.packet',
+};
+
+/** Why a backend was not used (forwarding attempt reasons); an unknown code is shown as given. */
+const REASON: Record<string, MessageKey> = {
+  kernel_driver_or_reserved_resources: 'transit.reason.kernelUnset',
+  kernel_driver_unavailable: 'transit.reason.kernelDriver',
+  kernel_resources_not_reserved: 'transit.reason.kernelNotReserved',
+  kernel_udp_unsupported: 'transit.reason.kernelUdp',
+  kernel_egress_ports_ephemeral: 'transit.reason.egressEphemeral',
+  kernel_local_ports_unreadable: 'transit.reason.localPorts',
+  kernel_egress_port_in_use: 'transit.reason.egressInUse',
+  listen_port_in_use: 'transit.reason.listenInUse',
+  port_reservation_failed: 'transit.reason.reservation',
+  stream_split_or_wire_packet_rate: 'transit.reason.streamUnfit',
+  udp_datagrams_not_wire_fragments: 'transit.reason.packetUnfit',
+  capacity: 'transit.reason.capacity',
+  denied: 'transit.reason.denied',
+  ownership_mismatch: 'transit.reason.ownership',
+  outcome_uncertain: 'transit.reason.uncertain',
+  backend_failed: 'transit.reason.failed',
+};
+
 const NOT_OBSERVED: Record<string, MessageKey> = {
   'transit.runtime_required': 'transit.why.required',
   'transit.runtime_unavailable': 'transit.why.unavailable',
@@ -43,7 +70,7 @@ const NOT_OBSERVED: Record<string, MessageKey> = {
 
 export function Transit() {
   const { revision, epoch, daemonError } = useControl();
-  const { t, stateWord } = useT();
+  const { t, tx, stateWord } = useT();
   const [live, setLive] = useState(false);
   const read = useDomainRead<TransitView>('transit', getTransit, [revision, epoch]);
   // Names only: the realm routes always answer for this node.
@@ -74,6 +101,7 @@ export function Transit() {
   const realmNames = useMemo(() => new Map((realms.data?.realms ?? []).map((realm) => [realm.realm_id, realm.name])), [realms.data]);
   const nodeLabel = (id: string) => nodeNames.get(id) || shortNodeId(id);
   const realmLabel = (id: string) => realmNames.get(id) || shortRealmId(id);
+  const backendWord = (backend: string) => BACKEND[backend] ? t(BACKEND[backend]!) : stateWord(backend);
 
   const rows = useMemo(() => view ? transitRows(view) : null, [view]);
   const shown = useMemo(() => {
@@ -137,7 +165,17 @@ export function Transit() {
     if (row.inbound) items.push({ key: 'inbound', label: t('transit.field.inbound'), value: <Code variant="plain">{row.inbound}</Code> });
     if (row.address) items.push({ key: 'address', label: t('transit.field.address'), value: <Code variant="plain">{row.address}</Code> });
     if (row.port) items.push({ key: 'port', label: t(row.direction === 'providing' ? 'transit.field.listen' : row.method === 'mapping' ? 'transit.field.mapped' : 'transit.field.relayAddress'), value: <Code variant="plain">{row.port}</Code> });
-    if (row.backend) items.push({ key: 'backend', label: t('transit.field.backend'), value: stateWord(row.backend) });
+    if (row.backend) items.push({ key: 'backend', label: t('transit.field.backend'), value: backendWord(row.backend) });
+    // Why the mapping is not on a backend tried before it, in the daemon's
+    // words: a kernel mapping that fell back to userspace says why here.
+    if (row.passedOver) items.push({ key: 'fallback', label: t('transit.field.fallback'), value: (
+      <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: 'var(--stratum-space-2)' }}>
+        {row.passedOver.map((attempt, index) => (
+          <li key={index}>{tx('transit.fallback.line', { backend: backendWord(attempt.backend),
+            reason: REASON[attempt.reason] ? t(REASON[attempt.reason]!) : <Code variant="plain">{attempt.reason}</Code> })}</li>
+        ))}
+      </ul>
+    ) });
     if (row.state) items.push({ key: 'state', label: t('realm.col.state'), value: stateWord(row.state) });
     if (row.failure) items.push({ key: 'failure', label: t('transit.field.failure'), value: <Code variant="plain">{row.failure}</Code> });
     if (row.open !== undefined) items.push({ key: 'open', label: t(row.method === 'nesting' ? 'transit.field.activeDials' : row.direction === 'using' ? 'transit.field.carriers' : 'transit.field.flows'), value: String(row.open) });

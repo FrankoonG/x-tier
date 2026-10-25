@@ -3,7 +3,7 @@
  * screen puts the words on. Nothing here decides who may use transit: every
  * row is a lease, a nesting count, or a planner realisation the daemon
  * reported. */
-import type { TransitMapping, TransitView } from '../../api/transit.ts';
+import type { TransitBackendAttempt, TransitMapping, TransitView } from '../../api/transit.ts';
 
 export type TransitDirection = 'using' | 'providing';
 export type TransitWay = 'mapping' | 'nesting';
@@ -32,6 +32,18 @@ export interface TransitRow {
   address?: string;
   /** Nesting this node carried: dials made, refused, failed. */
   dials?: { made: number; refused: number; failed: number };
+  /** Backends tried for a lease and not used, each with the daemon's reason (the fallback). */
+  passedOver?: { backend: string; reason: string }[];
+}
+
+/**
+ * The backends a lease tried and did not run on, in the order tried, each
+ * with the reason the daemon gave: why a mapping fell back. Empty when the
+ * daemon does not report attempts or the first backend tried was used.
+ */
+export function passedOver(attempts: readonly TransitBackendAttempt[] | undefined): { backend: string; reason: string }[] {
+  return (attempts ?? []).filter((attempt) => !attempt.selected && attempt.reason)
+    .map((attempt) => ({ backend: attempt.backend, reason: attempt.reason! }));
 }
 
 function mappingOf(mappings: readonly TransitMapping[], relay: string, target: string): TransitMapping | undefined {
@@ -64,6 +76,7 @@ export function transitRows(view: TransitView): TransitRow[] {
   }
   const failures = new Map(view.provided.lease_failures.map((failure) => [failure.id, failure.reason]));
   for (const lease of view.provided.leases) {
+    const fallback = passedOver(lease.attempts);
     rows.push({
       key: `providing:lease:${lease.id}`,
       direction: 'providing',
@@ -78,6 +91,7 @@ export function transitRows(view: TransitView): TransitRow[] {
       ...(failures.has(lease.id) ? { failure: failures.get(lease.id) } : {}),
       open: lease.active_flows,
       backend: lease.backend,
+      ...(fallback.length ? { passedOver: fallback } : {}),
       inbound: lease.target_inbound_id,
       address: lease.target_address,
     });
