@@ -53,6 +53,13 @@ func (f treeFacts) offersMapping(node route.NodeID) bool {
 	return ok && m.Profile != nil && m.Profile.Transit.Serve && m.Profile.Transit.PortMapping && m.Presence != nil && m.Presence.MappingCapacity > 0
 }
 
+// mappingStarting reports a member whose card offers port mapping while its
+// presence has no capacity: a transit service still starting, or full.
+func (f treeFacts) mappingStarting(node route.NodeID) bool {
+	m, ok := f.members[identity.NodeID(node)]
+	return ok && m.Profile != nil && m.Profile.Transit.Serve && m.Profile.Transit.PortMapping && (m.Presence == nil || m.Presence.MappingCapacity == 0)
+}
+
 func membershipIn(n route.Node, tree realm.TreeID) (route.Membership, bool) {
 	for _, m := range n.Memberships {
 		if m.Tree == tree {
@@ -86,7 +93,7 @@ func (p *Planner) evaluate(ctx context.Context, key targetKey) {
 		parked = t.parked
 	}
 	p.mu.Unlock()
-	choice, ok, gen := p.search(ctx, key)
+	choice, ok, gen, pending := p.search(ctx, key)
 	if ctx.Err() == nil && gen != p.generation() {
 		// The realm keys changed while it ran: every trial was built from
 		// the keys it started with. Search again at once.
@@ -98,7 +105,7 @@ func (p *Planner) evaluate(ctx context.Context, key targetKey) {
 		p.mu.Unlock()
 		return
 	}
-	p.decide(key, choice, ok && ctx.Err() == nil, parked)
+	p.decide(key, choice, ok && ctx.Err() == nil, parked, pending)
 }
 
 // search finds the target's best realisation (13 §4.2): its first direct
@@ -108,33 +115,33 @@ func (p *Planner) evaluate(ctx context.Context, key targetKey) {
 // would not vouch for the target rather than only that nothing worked).
 // False when the target cannot be planned at all (no realm state, not
 // usable from here). It also returns the realm generation it planned at.
-func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation, bool, uint64) {
+func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation, bool, uint64, bool) {
 	gen := p.generation()
 	realms := p.cfg.Realms()
 	if realms == nil {
-		return route.Realisation{}, false, gen
+		return route.Realisation{}, false, gen, false
 	}
 	built, err := xrayconfig.NewRoutePlanning(realms)
 	if err != nil {
-		return route.Realisation{}, false, gen
+		return route.Realisation{}, false, gen, false
 	}
 	planning := plan{RoutePlanning: built, gen: gen}
 	facts, ok := factsOf(realms, key.tree)
 	if !ok {
-		return route.Realisation{}, false, gen
+		return route.Realisation{}, false, gen, false
 	}
 	topology := planning.Topology()
 	node, ok := topology.Node(key.node)
 	if !ok {
-		return route.Realisation{}, false, gen
+		return route.Realisation{}, false, gen, false
 	}
 	m, ok := membershipIn(node, key.tree)
 	if !ok || !usable(m.Decision) {
-		return route.Realisation{}, false, gen
+		return route.Realisation{}, false, gen, false
 	}
 	direct := route.Candidates(key.tree, key.node, m, planning.Accept)
 	if len(direct) == 0 {
-		return route.Realisation{}, false, gen
+		return route.Realisation{}, false, gen, false
 	}
 	p.mu.Lock()
 	var lastRelay route.NodeID
@@ -149,7 +156,7 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 		tries[index] = []route.HopPlan{hopOf(c, route.ShapeDirect)}
 	}
 	if index, _, ok := p.firstWorking(ctx, planning, key.tree, tries); ok {
-		return route.Realisation{Shape: route.ShapeDirect, Inbound: direct[index].Inbound.ID, Address: direct[index].Address}, true, gen
+		return route.Realisation{Shape: route.ShapeDirect, Inbound: direct[index].Inbound.ID, Address: direct[index].Address}, true, gen, false
 	}
 	var refused refusals
 	for _, relay := range p.relays(ctx, planning, facts, key, m, lastRelay) {
@@ -157,23 +164,32 @@ func (p *Planner) search(ctx context.Context, key targetKey) (route.Realisation,
 		// 13 §4.2 prefers, when the relay offers one (13 §4.4, 15
 		// transit/mapping-blocked: the fallback shows in the derivation).
 		fallback := ""
-		if !parked && p.cfg.Mapper != nil && facts.offersMapping(relay.node) {
-			if p.isUnmappable(key.tree, relay.node) {
+		// pending: the relay is to offer a mapping but does not yet (no
+		// capacity in its presence: its transit service is still starting,
+		// 15 transit/mapping-cleanup after r1's restart), or did not answer
+		// the request. A nesting through it stands in only until the
+		// mapping is asked for again soon (decide), not for DirectRetry.
+		pending := false
+		if !parked && p.cfg.Mapper != nil {
+			switch {
+			case facts.offersMapping(relay.node) && p.isUnmappable(key.tree, relay.node):
 				fallback = route.FallbackMappingUnreachable
-			} else {
+			case facts.offersMapping(relay.node):
 				choice, ok, why := p.tryMapping(ctx, planning, key, relay, direct, &refused)
 				if ok {
-					return choice, true, gen
+					return choice, true, gen, false
 				}
-				fallback = why
+				fallback, pending = why, why == ""
+			case facts.mappingStarting(relay.node):
+				pending = true
 			}
 		}
 		if choice, ok := p.tryNested(ctx, planning, key, relay, direct); ok {
 			choice.Fallback = fallback
-			return choice, true, gen
+			return choice, true, gen, pending
 		}
 	}
-	return route.Realisation{Shape: route.ShapeNone, Reason: refused.reason()}, true, gen
+	return route.Realisation{Shape: route.ShapeNone, Reason: refused.reason()}, true, gen, false
 }
 
 // refusals collects the codes transit nodes refused mappings with during
@@ -362,8 +378,10 @@ func (p *Planner) isUnmappable(tree realm.TreeID, node route.NodeID) bool {
 // old one, but not within MinRealisationInterval of the last change, when
 // the target is evaluated again once that has passed. A target on a
 // transit node is tried directly again after DirectRetry; one nothing
-// reaches, after TrialFailureTTL.
-func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked bool) {
+// reaches, after TrialFailureTTL. A nesting that stands in for a pending
+// mapping is evaluated again after MappingPendingRetry, doubling up to
+// DirectRetry, and the mapping replaces it at once.
+func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked, pending bool) {
 	now := p.cfg.Now()
 	p.mu.Lock()
 	t := p.targets[key]
@@ -403,12 +421,19 @@ func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked boo
 		return
 	default:
 		t.current, t.decided, t.changed, moved = choice, true, now, true
-		t.stopgap, t.failed = parked, false
+		t.stopgap, t.failed = parked || pending, false
 	}
-	switch choice.Shape {
-	case route.ShapeDirect:
-	case route.ShapeNone:
+	if !pending {
+		t.pendingRetry = 0
+	}
+	switch {
+	case choice.Shape == route.ShapeDirect:
+	case choice.Shape == route.ShapeNone:
 		later(now.Add(TrialFailureTTL))
+	case pending && t.current == choice:
+		t.stopgap = true
+		t.pendingRetry = min(max(2*t.pendingRetry, MappingPendingRetry), DirectRetry)
+		later(now.Add(t.pendingRetry))
 	default:
 		later(now.Add(DirectRetry))
 	}

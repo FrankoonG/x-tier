@@ -86,11 +86,40 @@ func (s *Store) ApplyRotation(record RotationRecord, view View) (Applied, error)
 	if err != nil {
 		return Applied{}, err
 	}
+	if result.KeysChanged && s.reachedNoticedEpochLocked(value) {
+		value.Status = StatusCurrent
+		value.event(Event{At: s.now(), Kind: EventCaughtUp, ToEpoch: value.Epoch})
+		result.Status = value.Status
+	}
 	result.Suspects = suspects
 	if err := s.commitLocked(true, true, false); err != nil {
 		return Applied{}, err
 	}
 	return result, nil
+}
+
+// reachedNoticedEpochLocked reports whether value is behind only because a
+// peer told of an epoch it has now reached: the record that leads there,
+// pushed a moment after the peer's epoch (15 web/kicked-and-behind: n2
+// noticed epoch 2 from one of n1's sessions, took n1's rotation 5 ms later,
+// and stayed behind for good, never republishing, as nothing was left for
+// a catch-up to bring). A node behind for another reason (restored from a
+// backup, a keyring that does not match its ledger, a record it holds no
+// copy of) still proves itself current by a catch-up.
+func (s *Store) reachedNoticedEpochLocked(value *entry) bool {
+	if value.Status != StatusBehind {
+		return false
+	}
+	for i := len(value.Events) - 1; i >= 0; i-- {
+		e := value.Events[i]
+		switch {
+		case e.Kind == EventBehind:
+			return e.ToEpoch != 0 && e.ToEpoch <= value.Epoch
+		case e.Kind == EventRestored || e.Kind == EventSecurity && (e.Code == "keyring_mismatch" || e.Code == "missing_copy"):
+			return false
+		}
+	}
+	return false
 }
 
 // suspectsLocked checks, on a node holding a descendant's key as an
