@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -38,6 +40,24 @@ func validateKernelLease(k KernelLease) error {
 		return ErrOwnership
 	}
 	return nil
+}
+
+// portReservationError names why a port could not be pinned: inUse when a
+// socket on this host holds it, else a generic reservation failure.
+func portReservationError(err error, inUse string) error {
+	if addrInUse(err) {
+		return &UnsupportedError{inUse}
+	}
+	return &UnsupportedError{ReasonPortReservation}
+}
+
+// wsaAddrInUse is WSAEADDRINUSE, which Windows returns where POSIX
+// systems return EADDRINUSE.
+const wsaAddrInUse = syscall.Errno(10048)
+
+func addrInUse(err error) bool {
+	var errno syscall.Errno
+	return errors.Is(err, syscall.EADDRINUSE) || runtime.GOOS == "windows" && errors.As(err, &errno) && errno == wsaAddrInUse
 }
 
 type kernelResource struct {
@@ -73,12 +93,12 @@ func startKernel(ctx context.Context, driver KernelDriver, lease KernelLease) (r
 		return err
 	}
 	if err := reserve(lease.Spec.Listen.String()); err != nil {
-		return nil, err
+		return nil, portReservationError(err, ReasonListenPortInUse)
 	}
 	for port := uint32(lease.Spec.Kernel.EgressPorts.First); port <= uint32(lease.Spec.Kernel.EgressPorts.Last); port++ {
 		if err := reserve(net.JoinHostPort(lease.Spec.SourceIP.String(), portString(uint16(port)))); err != nil {
 			closePins()
-			return nil, err
+			return nil, portReservationError(err, ReasonEgressPortInUse)
 		}
 	}
 	if err := driver.Install(ctx, lease); err != nil {

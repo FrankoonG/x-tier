@@ -80,7 +80,7 @@ func startUserspace(parent context.Context, spec Spec, e Evidence, backend Backe
 	}
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, portReservationError(err, ReasonListenPortInUse)
 	}
 	l.wg.Add(1)
 	if backend == UserspaceStream {
