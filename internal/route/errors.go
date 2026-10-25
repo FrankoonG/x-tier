@@ -23,6 +23,10 @@ const (
 	// CodeNoPath: nothing reaches the terminal of an automatic path, neither
 	// directly nor through a transit node (13 §4.2, 15 transit/no-path).
 	CodeNoPath = "route.no_path"
+	// CodeHopRelayTierDenied: a relay hop holds neither full control nor
+	// direct forward over the hop after it, so it cannot prove where it
+	// would send the bytes (13 §5.4, 14 WP5.2). The error names the relay.
+	CodeHopRelayTierDenied = "route.hop_relay_tier_denied"
 )
 
 type CompileError struct {

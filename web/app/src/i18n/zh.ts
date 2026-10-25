@@ -3598,4 +3598,6 @@ export const zh: Dictionary = {
   'transit.reason.snatCapacity': '内核出口端口范围小于该映射的流数上限',
   'transit.reason.installFailed': '无法安装内核规则；已安装的部分已移除',
   'transit.reason.notLinux': '内核后端需要 Linux',
+  'err.route.hop_relay_tier_denied.title': '某一跳无权转发到下一跳',
+  'err.route.hop_relay_tier_denied.guidance': '路径中间的节点只转发到它自己有权使用的节点。请选择与下一跳在同一分支上的节点：同一域，或它的上层、下层域。',
 };

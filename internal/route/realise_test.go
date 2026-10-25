@@ -183,20 +183,22 @@ func TestRealiseNoPathFailsTheRoute(t *testing.T) {
 }
 
 // A hand-written path is never rewritten: only its first intermediate node
-// may map its port to the hop after it (13 §7.2).
+// may map its port to the hop after it (13 §7.2). P1 relays to C2, which P
+// controls, and C2 to D2, which C controls: every relay reaches the hop
+// after it (14 WP5.2).
 func TestRealiseMapsOnlyTheFirstHandWrittenHop(t *testing.T) {
 	_, topo := exampleTransit()
-	plan := planFor(t, topo, single("D2", path("hand", "C2", "P1", "D2")))
-	r := &fakeRealiser{mappings: map[NodeID]string{"C2": "203.0.113.10:41234", "P1": "203.0.113.10:1"}}
+	plan := planFor(t, topo, single("D2", path("hand", "P1", "C2", "D2")))
+	r := &fakeRealiser{mappings: map[NodeID]string{"P1": "203.0.113.10:41234", "C2": "203.0.113.10:1"}}
 	if _, err := Realise(topo, &plan, r, nil); err != nil {
 		t.Fatal(err)
 	}
 	hops := plan.Paths[0].Hops
-	if len(hops) != 3 || hops[0].Node != "C2" || hops[0].Shape != ShapeRelay || hops[0].Address != "203.0.113.10:41234" || hops[0].InboundID != "" ||
-		hops[1].Node != "P1" || hops[1].Shape != ShapeMapped || hops[2].Node != "D2" || hops[2].Shape != "" {
+	if len(hops) != 3 || hops[0].Node != "P1" || hops[0].Shape != ShapeRelay || hops[0].Address != "203.0.113.10:41234" || hops[0].InboundID != "" ||
+		hops[1].Node != "C2" || hops[1].Shape != ShapeMapped || hops[2].Node != "D2" || hops[2].Shape != "" {
 		t.Fatalf("hops=%+v", hops)
 	}
-	if len(r.asked) != 1 || r.asked[0].Node != "P1" || r.asked[0].Inbound != "node-main" || r.asked[0].Address != "203.0.113.10:443" {
+	if len(r.asked) != 1 || r.asked[0].Node != "C2" || r.asked[0].Inbound != "node-main" || r.asked[0].Address != "203.0.113.10:443" {
 		t.Fatalf("asked %+v", r.asked)
 	}
 

@@ -256,6 +256,9 @@ func planInTree(t Topology, tree realm.TreeID, path PathIntent, opts Options) (P
 			return PathPlan{}, errf(CodeHopRelayDisabled, path.ID, hops[i], "the node does not offer transit")
 		}
 	}
+	if err := checkRelaySegments(t, tree, path, members, local-1); err != nil {
+		return PathPlan{}, err
+	}
 	if !t.Nodes[hops[local-1]].RendrCapable {
 		return PathPlan{}, errf(CodeTerminalNotRendr, path.ID, hops[local-1], "the node does not run rendr")
 	}

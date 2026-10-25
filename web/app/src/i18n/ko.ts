@@ -3598,4 +3598,6 @@ export const ko: Dictionary = {
   'transit.reason.snatCapacity': '커널 출구 포트 범위가 매핑의 흐름 한도보다 작습니다',
   'transit.reason.installFailed': '커널 규칙을 설치할 수 없어 설치된 부분을 제거했습니다',
   'transit.reason.notLinux': '커널 백엔드에는 Linux가 필요합니다',
+  'err.route.hop_relay_tier_denied.title': '한 홉이 다음 홉으로 전달할 수 없습니다',
+  'err.route.hop_relay_tier_denied.guidance': '패스 중간 노드는 자신이 쓸 수 있는 노드로만 전달합니다. 다음 홉과 같은 가지에 있는 노드를 고르세요: 그 영역이나 그 위 또는 아래 영역.',
 };
