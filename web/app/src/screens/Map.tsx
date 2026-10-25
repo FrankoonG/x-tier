@@ -106,7 +106,12 @@ export function RealmMapScreen() {
     const wanted = selected ? view.nodes.find((node) => node.node_id === selected) : undefined;
     if (wanted) open = revealRealm(view, wanted.realm_id, open);
     setExpanded(open);
-    if (wanted) window.setTimeout(() => api.current?.centerOn(wanted.node_id), 60);
+    // A node named in the address is shown with the way to it from this node,
+    // as a click on its card does, so a hand-off's member is in view too.
+    if (wanted) {
+      const keep = [...(linkOverlay(view, wanted.node_id)?.through ?? []).filter((id) => id !== wanted.node_id), wanted.node_id];
+      window.setTimeout(() => api.current?.centerOn(keep), 60);
+    }
   }, [view, selected]);
 
   const select = (node: string | null) => {
