@@ -10,10 +10,12 @@ import (
 	"sync"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/routingpolicy"
 	"github.com/FrankoonG/x-tier/internal/userruntime"
 	"github.com/FrankoonG/x-tier/internal/xraybridge"
+	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 	"github.com/xtls/xray-core/common/session"
 )
 
@@ -41,14 +43,24 @@ func (p *Plane) isManagedRequest(tag string) bool {
 	return ok
 }
 func (p *Plane) publishChoiceLifetimesLocked(previous, next *routeTable) {
-	next.choiceLifetimes = map[string]*intentRouteLifetime{}
-	for id, binding := range next.choices {
-		var old *intentRouteLifetime
-		if previous != nil {
-			old = previous.choiceLifetimes[id]
-		}
+	var old map[string]*intentRouteLifetime
+	if previous != nil {
+		old = previous.choiceLifetimes
+	}
+	next.choiceLifetimes = p.publishBindingLifetimesLocked(old, next.choices)
+}
+
+// publishBindingLifetimesLocked returns the lifetimes of bindings, keyed as
+// they are: a binding whose authority did not change keeps the lifetime it
+// had in previous, every other one gets a new lifetime, and a lifetime of
+// previous that is not kept ends with its sessions joined as retirements.
+// The caller holds applyMu.
+func (p *Plane) publishBindingLifetimesLocked(previous map[string]*intentRouteLifetime, bindings map[string]xrayconfig.DirectRouteBinding) map[string]*intentRouteLifetime {
+	next := map[string]*intentRouteLifetime{}
+	for id, binding := range bindings {
+		old := previous[id]
 		if old != nil && old.ctx.Err() == nil && sameIntentAuthority(old.binding, binding) {
-			next.choiceLifetimes[id] = old
+			next[id] = old
 			continue
 		}
 		parent := p.ctx
@@ -56,28 +68,36 @@ func (p *Plane) publishChoiceLifetimesLocked(previous, next *routeTable) {
 			parent = context.Background()
 		}
 		ctx, cancel := context.WithCancel(parent)
-		next.choiceLifetimes[id] = &intentRouteLifetime{binding: binding, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+		next[id] = &intentRouteLifetime{binding: binding, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	}
-	if previous != nil {
-		for id, old := range previous.choiceLifetimes {
-			if next.choiceLifetimes[id] == old {
-				continue
-			}
-			old.cancel()
-			p.intentRetirements = append(p.intentRetirements, old)
-			go func() { old.active.Wait(); close(old.done) }()
+	for id, old := range previous {
+		if next[id] == old {
+			continue
 		}
+		old.cancel()
+		p.intentRetirements = append(p.intentRetirements, old)
+		go func() { old.active.Wait(); close(old.done) }()
 	}
+	return next
 }
 
 type preparedUserFlow struct {
-	ctx       context.Context
-	finish    func()
-	user      *userruntime.Lease
-	peer      string
-	carrier   *rendradapter.CarrierBinding
+	ctx     context.Context
+	finish  func()
+	user    *userruntime.Lease
+	peer    string
+	carrier *rendradapter.CarrierBinding
+	// exit is the hand-off sequence of the selected route (13 §8.2),
+	// named in the OPEN of the flow's session.
+	exit      []identity.NodeID
 	addresses []netip.Addr
 	port      uint16
+}
+
+// destination is what a flow's session asks its terminal for: host and
+// port, and the route's hand-off sequence when it has one.
+func (flow preparedUserFlow) destination(host string, port uint16) rendradapter.Destination {
+	return rendradapter.Destination{Host: host, Port: port, Exit: slices.Clone(flow.exit)}
 }
 
 func (p *Plane) prepareUserFlow(parent context.Context, request xraybridge.UserRequest, network string) (flow preparedUserFlow, resultErr error) {
@@ -184,7 +204,7 @@ func (p *Plane) prepareUserFlow(parent context.Context, request xraybridge.UserR
 		if err != nil {
 			return flow, err
 		}
-		flow.peer = binding.OutboundTag
+		flow.peer, flow.exit = binding.OutboundTag, binding.Exit
 		life.active.Add(1)
 		life.count.Add(1)
 		owned, cancel := context.WithCancel(flow.ctx)
@@ -253,7 +273,7 @@ func (p *Plane) dialManagedUser(ctx context.Context, request xraybridge.UserRequ
 			finishUserFlow(flow)
 			return nil, errors.New("dataplane: selected runtime cannot pin carrier")
 		}
-		raw, err = runtime.DialWithCarrier(flow.ctx, flow.peer, rendradapter.Destination{Host: request.Target.Address.String(), Port: uint16(request.Target.Port)}, flow.carrier)
+		raw, err = runtime.DialWithCarrier(flow.ctx, flow.peer, flow.destination(request.Target.Address.String(), uint16(request.Target.Port)), flow.carrier)
 	} else {
 		for _, ip := range flow.addresses {
 			raw, err = (&net.Dialer{}).DialContext(flow.ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(int(flow.port))))
@@ -316,7 +336,7 @@ func (p *Plane) dialManagedPacket(ctx context.Context, request xraybridge.UserRe
 			finishUserFlow(flow)
 			return nil, errors.New("dataplane: selected runtime has no packet carrier")
 		}
-		raw, err = runtime.DialPacketWithCarrier(flow.ctx, flow.peer, rendradapter.Destination{Host: request.Target.Address.String(), Port: uint16(request.Target.Port)}, flow.carrier)
+		raw, err = runtime.DialPacketWithCarrier(flow.ctx, flow.peer, flow.destination(request.Target.Address.String(), uint16(request.Target.Port)), flow.carrier)
 	} else {
 		for _, ip := range flow.addresses {
 			var conn net.Conn

@@ -16,6 +16,30 @@ type realmInputs struct {
 	node       *xrayconfig.NodeRealms
 	routes     *xrayconfig.RouteRealms
 	generation uint64
+	// handoffs are the onward legs compiled with this input and
+	// handoffGeneration the demand generation they were taken at
+	// (handoffDemand). The realm service does not know them: the data
+	// plane adds them to every compile (withHandoffs).
+	handoffs          []xrayconfig.Handoff
+	handoffGeneration uint64
+}
+
+// withHandoffs is r with the onward legs of demand generation generation;
+// nil for a nil r, which compiles no route at all.
+func (r *realmInputs) withHandoffs(legs []xrayconfig.Handoff, generation uint64) *realmInputs {
+	if r == nil {
+		return nil
+	}
+	next := *r
+	next.handoffs, next.handoffGeneration = legs, generation
+	return &next
+}
+
+// handoffsBehind reports whether r was compiled with other onward legs
+// than those of demand generation generation. Without realm input there
+// are no routes and nothing to compile them into.
+func (r *realmInputs) handoffsBehind(generation uint64) bool {
+	return r != nil && r.handoffGeneration != generation
 }
 
 // generationDiffers reports whether candidate is a realm generation other
@@ -44,6 +68,11 @@ func (r *realmInputs) compileOptions(certificates xrayconfig.CertificateSource) 
 	options := xrayconfig.CompileOptions{Certificates: certificates}
 	if r != nil {
 		options.Realms, options.Routes = r.node.WithTreesFrom(r.routes), r.routes
+		if r.routes != nil && len(r.handoffs) > 0 {
+			routes := *r.routes
+			routes.Handoffs = r.handoffs
+			options.Routes = &routes
+		}
 	}
 	return options
 }

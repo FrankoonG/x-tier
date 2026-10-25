@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -109,6 +110,13 @@ type routeTable struct {
 	// fence keeps the flows each principal carries out of the hosts of
 	// this node's other trees (tree_fence.go). It goes with nodePrincipals.
 	fence *treeFence
+	// handoffs are the compiled onward legs of via-forward hand-offs by
+	// leg key, with their lifetimes, and handoffViews this node's realm
+	// and tree snapshot in each tree, which the hand-off rules read
+	// (handoff.go).
+	handoffs         map[string]xrayconfig.DirectRouteBinding
+	handoffLifetimes map[string]*intentRouteLifetime
+	handoffViews     map[realm.TreeID]handoffView
 }
 
 type Status struct {
@@ -193,11 +201,16 @@ type Plane struct {
 	carriers     admissionTable
 	// principalCounts are the cumulative per-principal counters
 	// (principal_counts.go).
-	principalCounts   principalCounters
-	serviceMu         sync.Mutex
-	services          admissionTable
-	realmHandler      atomic.Pointer[RealmHandler]
-	nest              nestState // the protocol-nesting relay (transit_dial.go)
+	principalCounts principalCounters
+	serviceMu       sync.Mutex
+	services        admissionTable
+	realmHandler    atomic.Pointer[RealmHandler]
+	nest            nestState // the protocol-nesting relay (transit_dial.go)
+	// handoffs is the demand for onward legs of via-forward hand-offs and
+	// the sessions carried on along them (handoff.go); routeSignal wakes
+	// a hand-off waiting for its leg to be compiled.
+	handoffs          handoffDemand
+	routeSignal       routeSignal
 	nativeRetirements []*nativeRouteLifetime
 	intentRetirements []*intentRouteLifetime
 
@@ -642,7 +655,11 @@ func (p *Plane) applyGated(ctx context.Context, cfg configstore.Config, candidat
 	if candidateRealms != nil {
 		realms = candidateRealms
 	}
-	candidateRequired := configRequired || p.realms.generationDiffers(candidateRealms)
+	// The onward legs this node hands off along (handoff.go) go into every
+	// compile; new demand compiles again like a new realm generation.
+	legs, handoffGeneration := p.handoffs.snapshot()
+	realms = realms.withHandoffs(legs, handoffGeneration)
+	candidateRequired := configRequired || p.realms.generationDiffers(candidateRealms) || p.realms.handoffsBehind(handoffGeneration)
 	previousAuthorizationRevision := int64(-1)
 	if previousRoutes := p.routes.Load(); previousRoutes != nil {
 		previousAuthorizationRevision = previousRoutes.authorizationRevision
@@ -843,10 +860,14 @@ func (p *Plane) Dial(ctx context.Context, request xraybridge.UserRequest) (net.C
 			return nil, err
 		}
 	}
+	// A route handed off at a last-layer member names the nodes after it
+	// in its sessions' OPEN (13 §8.2).
+	exit := slices.Clone(routes.intents[request.InboundTag].Exit)
 	p.applyMu.RUnlock()
 	target := rendradapter.Destination{
 		Host: request.Target.Address.String(),
 		Port: uint16(request.Target.Port),
+		Exit: exit,
 	}
 	if runtime == nil {
 		return nil, errors.New("dataplane: rendr runtime unavailable")
@@ -1219,6 +1240,9 @@ func (p *Plane) bindRendrDialers(runtime rendrRuntime) error {
 func (p *Plane) dialEgress(ctx context.Context, request rendradapter.EgressRequest) (net.Conn, error) {
 	if p == nil || p.xray == nil || request.Validate() != nil {
 		return nil, errors.New("dataplane: egress flow claim is not authorized")
+	}
+	if request.Destination.Handoff() {
+		return p.dialHandoff(ctx, request)
 	}
 	policy, authorized := p.forwardPolicy(request.Claim.Origin)
 	if !authorized {
@@ -1675,6 +1699,12 @@ func routesFrom(compiled xrayconfig.Compiled, authorizationRevision int64, realm
 		binding.Networks = append([]string(nil), binding.Networks...)
 		routes.choices[id] = binding
 	}
+	routes.handoffs = make(map[string]xrayconfig.DirectRouteBinding, len(compiled.Handoffs))
+	for key, binding := range compiled.Handoffs {
+		binding.Networks = append([]string(nil), binding.Networks...)
+		routes.handoffs[key] = binding
+	}
+	routes.handoffViews = handoffViewsFrom(realms)
 	if err := validatePrincipalTable(routes.nodePrincipals, routes.nodeFingerprints, routes.kinds); err != nil {
 		return nil, err
 	}
