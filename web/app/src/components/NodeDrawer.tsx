@@ -54,7 +54,12 @@ interface Props {
   onClose: () => void;
 }
 
-function linkHops(node: NodeFacts, selfLabel: string, nameOf: Props['nameOf']): PathHop[] {
+/**
+ * The way to the node as a chain from this node. A hand-off the daemon names
+ * no member for (it picks one per session) goes through the first-hop realm,
+ * named as the hop before the ⇒.
+ */
+function linkHops(node: NodeFacts, selfLabel: string, nameOf: Props['nameOf'], firstHopName?: string): PathHop[] {
   const link = node.link;
   const status = link.healthy === false ? 'degraded' : link.healthy === true ? 'ok' : 'unknown';
   const name = node.display_name || nameOf(node.node_id) || node.node_id.slice(-8);
@@ -66,8 +71,11 @@ function linkHops(node: NodeFacts, selfLabel: string, nameOf: Props['nameOf']): 
     case 'mapped':
     case 'nested':
       return via ? [self, { id: 'via', label: via, status }, { id: node.node_id, label: name, status, joint: 'transit' }] : [self, { id: node.node_id, label: name, status }];
-    case 'handoff':
-      return via ? [self, { id: 'via', label: via, status }, { id: node.node_id, label: name, status: 'unknown', joint: 'handoff' }] : [self, { id: node.node_id, label: name, status: 'unknown' }];
+    case 'handoff': {
+      const carrier = via ?? firstHopName;
+      return carrier ? [self, { id: 'via', label: carrier, status: via ? status : 'unknown' }, { id: node.node_id, label: name, status: 'unknown', joint: 'handoff' }]
+        : [self, { id: node.node_id, label: name, status: 'unknown', joint: 'handoff' }];
+    }
     default:
       return [];
   }
@@ -81,7 +89,7 @@ export function NodeDrawer({ node, realm, modal, nameOf, firstHopName, onManage,
   const cell = (answer: string): CapabilityValue => answer === 'yes' ? 'confirmed' : answer === 'no' ? 'unsupported'
     : { state: 'confirmed', note: t('tier.cap.viaFirstHop', { realm: firstHopName ?? realm?.first_hop_realm ?? '' }) };
   const manageable = node && !node.self && onManage && canOperate(realm);
-  const hops = node && !node.self ? linkHops(node, t('realm.member.thisNode'), nameOf) : [];
+  const hops = node && !node.self ? linkHops(node, t('realm.member.thisNode'), nameOf, firstHopName) : [];
   const yesNo = (value: boolean | null | undefined, yes: Parameters<typeof t>[0], no: Parameters<typeof t>[0]) =>
     value === null || value === undefined ? null : t(value ? yes : no);
 
@@ -116,7 +124,7 @@ export function NodeDrawer({ node, realm, modal, nameOf, firstHopName, onManage,
           {!node.self && <section style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
             <PageHeader level={2} size="sm" title={t('node.link')} description={t(node.link.shape === 'handoff' ? 'node.linkHelpHandoff' : 'node.linkHelp')} />
             <Row gap="var(--stratum-space-6)">
-              <LinkCell link={node.link} viaName={node.link.via ? nameOf(node.link.via) : undefined} />
+              <LinkCell link={node.link} viaName={node.link.via ? nameOf(node.link.via) : undefined} handoffRealm={firstHopName} />
               {hops.length > 0 && <PathChain hops={hops} size="sm" separator="→" />}
             </Row>
             {node.routes_using !== undefined && (

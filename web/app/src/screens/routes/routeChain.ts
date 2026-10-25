@@ -36,6 +36,21 @@ export function derivedChain(path: PathPlan, label: (nodeId: string) => string, 
   return hops;
 }
 
+/**
+ * A derived path as route explain shows it (13 §12.3, 16 §6.2): from this
+ * node, so a hand-off reads `D → C1 ⇒ P1` with the joint on the first node
+ * after it.
+ */
+export function explainChain(path: PathPlan, localId: string, label: (nodeId: string) => string, t: Translate): PathHop[] {
+  return [{ id: `self:${localId}`, label: label(localId), detail: localId, status: 'ok' }, ...derivedChain(path, label, t)];
+}
+
+/** The hand-off node of a path and the first node after it, or null when the path is not handed off. */
+export function handoffOf(path: PathPlan): { node: string; next: string } | null {
+  const next = path.exit?.[0];
+  return next ? { node: path.rendr_terminal || path.hops[path.hops.length - 1]?.node_id || '', next } : null;
+}
+
 /** The binding of the route an explanation is about, with its plan if it has one. */
 export function routeBinding(explain: RouteExplainResponse | null | undefined): RouteBindingView | null {
   if (!explain) return null;

@@ -188,7 +188,9 @@ export function linkOverlay(view: TreeView, target: string): OverlaySpec | null 
   const realm = realmIndex(view).get(node.realm_id);
   const viaForward = (node.tier ?? realm?.tier) === 'via_forward';
   const firstHopRealm = node.first_hop_realm ?? realm?.first_hop_realm;
-  if (link.shape === 'handoff' || (viaForward && !drawable(link))) {
+  // A via-forward node is never reached directly: its realm holds no account
+  // of this node's, so a sampled port says nothing about the way (13 §8).
+  if (link.shape === 'handoff' || viaForward) {
     const hop = link.shape === 'handoff' && link.via ? nodes.get(link.via) ?? null : handoffMember(view, node);
     if (!hop) return null;
     const leg = drawable(hop.link) ? waySegments(self.node_id, hop, nodes)

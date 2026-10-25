@@ -3045,7 +3045,7 @@ export const en = {
   'realm.link.direct': 'Direct',
   'realm.link.mapped': 'Mapped via {via}',
   'realm.link.nested': 'Nested via {via}',
-  'realm.link.handoff': 'Handoff at {via}',
+  'realm.link.handoff': 'Hand-off at {via}',
   'realm.link.none': 'Not connected',
   'realm.member.state': 'Member state',
   'realm.member.public': 'Public address',
@@ -3273,7 +3273,7 @@ export const en = {
   'node.manage': 'Manage this node',
   'node.link': 'How this node reaches it',
   'node.linkHelp': 'The link this node observes now.',
-  'node.linkHelpHandoff': 'The link this node observes now. Past the handoff the traffic is the other realm\'s and is not observed here.',
+  'node.linkHelpHandoff': 'The link this node observes now. Past the hand-off the traffic is the other realm\'s and is not observed here.',
   'node.usedBy': 'Used by {count} of this node\'s routes',
   'node.unused': 'No route of this node uses it',
   'map.search': 'Find a node',
@@ -3600,6 +3600,8 @@ export const en = {
   'transit.reason.notLinux': 'the kernel backend needs Linux',
   'err.route.hop_relay_tier_denied.title': 'A hop may not forward to the next one',
   'err.route.hop_relay_tier_denied.guidance': 'A node in the middle of a path forwards only to nodes it may use itself. Choose one in the next hop’s own branch: its realm, or a realm above or below it.',
+  'realm.link.handoffAny': 'Handed off',
+  'routes.st.handoffNote': '{node} ends this node’s session and starts its own towards {next}, with the rights of its own realm. How it goes on from {node} is not observed here.',
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -28,7 +28,7 @@ import { MutationDialog, useMutationDialog } from '../components/MutationDialog'
 import { reviewBulk } from '../components/bulkReview';
 import { RouteEditor } from './routes/RouteEditor';
 import { buildRouteIntent, newRouteDraft, routeNodes, STRATEGY_LABEL, type RouteDraft } from './routes/routeDraft';
-import { derivedChains, routeBinding, routeFailure, sharedFate } from './routes/routeChain';
+import { derivedChains, explainChain, handoffOf, routeBinding, routeFailure, sharedFate } from './routes/routeChain';
 import { useScreenQuery } from '../shell/view';
 import { useTablePrefs } from '../state/useTablePrefs';
 import { useT, type MessageKey } from '../i18n';
@@ -252,7 +252,7 @@ export function Routes() {
             {editing.existing && (
               <TabPanel value="status">
                 {explaining?.id === editing.existing.id
-                  ? <RouteStatus explaining={explaining} nodeLabel={nodeLabel} onRetry={() => void loadExplain(editing.existing!.id)} />
+                  ? <RouteStatus explaining={explaining} nodeLabel={nodeLabel} localId={read.data?.local_node_id ?? ''} onRetry={() => void loadExplain(editing.existing!.id)} />
                   : <Row gap="var(--stratum-space-4)"><Spinner size="sm" /> {t('routes.checking')}</Row>}
               </TabPanel>
             )}
@@ -274,7 +274,7 @@ const SEGMENT_WORD: Record<string, MessageKey> = {
 };
 
 /** The derived route (13 §7.2, §12.3): per path, every segment, the inbound and address it uses, and how it is carried. */
-function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explaining; nodeLabel: (id: string) => string; onRetry: () => void }) {
+function RouteStatus({ explaining, nodeLabel, localId, onRetry }: { explaining: Explaining; nodeLabel: (id: string) => string; localId: string; onRetry: () => void }) {
   const { t, stateWord } = useT();
   const { data, failure } = explaining;
   if (failure) return <FailureNotice failure={failure} actions={<Button size="sm" variant="default" onClick={onRetry}>{t('routes.tryAgain')}</Button>} />;
@@ -311,21 +311,27 @@ function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explainin
               : path.hops.map((hop, index) => ({ from: index ? path.hops[index - 1]!.node_id : '', to: hop.node_id, method: index ? 'nesting' : 'direct',
                 inbound_id: hop.inbound_id, protocol: hop.protocol, address: hop.address }));
             const online = new Map(path.hops.map((hop) => [hop.node_id, hop.online]));
+            const handoff = handoffOf(path);
             return (
-              <div key={path.id} style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
+              <div key={path.id} style={{ display: 'grid', gap: 'var(--stratum-space-4)' }}>
                 <PageHeader level={3} size="sm" title={path.automatic ? t('routes.ed.autoPath') : t('routes.st.pathNamed', { path: path.id })}
                   description={shared.length ? t('routes.st.sharedFate', { paths: shared.join(t('bulk.separator')) }) : undefined} />
+                {/* The path as one line from this node, D → C1 ⇒ P1 (13 §7.1);
+                  * the table below says how each segment of it is carried. */}
+                <PathChain hops={explainChain(path, localId, nodeLabel, t)} separator="→" maxInlineHops={8} size="sm" />
                 {/* One row per segment, as derived: who sends to whom and how (13 §12.3).
                   * Sized to content, not fixed: the way names a mapped port
                   * ("mapping :44181") and must never be cut to an ellipsis, in
-                  * any language; the segment column is the one that wraps. */}
+                  * any language; a long node name is the one thing that wraps. */}
                 <Table<PathSegment> data={segments} rowKey={(segment, index) => `${index}:${segment.to}`} density="compact" aria-label={t('routes.st.hops')}
                   columns={[
                     { key: 'segment', header: t('routes.st.segment'), cell: (segment) => (
-                      <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 'var(--stratum-space-2) var(--stratum-space-3)', alignItems: 'center' }}>
-                        <span>{segment.from ? nodeLabel(segment.from) : t('routes.thisNode')}</span>
+                      // The segment by the node it reaches: where it starts is the
+                      // row above, and the chain above reads the whole path.
+                      <span style={{ display: 'inline-flex', gap: 'var(--stratum-space-3)', alignItems: 'center' }}
+                        title={`${segment.from ? nodeLabel(segment.from) : t('routes.thisNode')} ${segment.method === 'handoff' ? '⇒' : '→'} ${nodeLabel(segment.to)}`}>
                         <span aria-hidden="true" style={{ color: 'var(--stratum-text-muted)' }}>{segment.method === 'handoff' ? '⇒' : '→'}</span>
-                        <span>{nodeLabel(segment.to)}</span>
+                        <span style={{ overflowWrap: 'anywhere' }}>{nodeLabel(segment.to)}</span>
                         {online.get(segment.to) === false && <Badge size="xs">{t('realm.offline')}</Badge>}
                       </span>
                     ) },
@@ -336,6 +342,11 @@ function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explainin
                     { key: 'address', header: t('routes.st.address'), width: 176, cell: (segment) => segment.address
                       ? <Code variant="plain" style={{ whiteSpace: 'nowrap' }}>{segment.address}</Code> : <Absent /> },
                   ]} />
+                {handoff && (
+                  <span style={{ color: 'var(--stratum-text-secondary)', fontSize: 'var(--stratum-text-sm)' }}>
+                    {t('routes.st.handoffNote', { node: nodeLabel(handoff.node), next: nodeLabel(handoff.next) })}
+                  </span>
+                )}
               </div>
             );
           })}

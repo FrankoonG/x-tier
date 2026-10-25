@@ -3600,4 +3600,6 @@ export const ko: Dictionary = {
   'transit.reason.notLinux': '커널 백엔드에는 Linux가 필요합니다',
   'err.route.hop_relay_tier_denied.title': '한 홉이 다음 홉으로 전달할 수 없습니다',
   'err.route.hop_relay_tier_denied.guidance': '패스 중간 노드는 자신이 쓸 수 있는 노드로만 전달합니다. 다음 홉과 같은 가지에 있는 노드를 고르세요: 그 영역이나 그 위 또는 아래 영역.',
+  'realm.link.handoffAny': '인계',
+  'routes.st.handoffNote': '{node}이(가) 이 노드의 세션을 끝내고 자기 영역의 권한으로 {next}까지 새 세션을 엽니다. {node} 이후의 경로는 여기서 관측되지 않습니다.',
 };

@@ -113,8 +113,7 @@ export function RealmMap(props: RealmMapProps) {
       // Above a last layer this node reaches it only by a hand-off (16 §4.4);
       // the realm that carries it is the daemon's first_hop_realm.
       const firstHop = node.first_hop_realm ?? view.realms.find((realm) => realm.realm_id === node.realm_id)?.first_hop_realm;
-      if (node.link.shape !== 'direct' && node.link.shape !== 'mapped' && node.link.shape !== 'nested'
-        && (node.tier ?? view.realms.find((realm) => realm.realm_id === node.realm_id)?.tier) === 'via_forward' && firstHop) {
+      if ((node.tier ?? view.realms.find((realm) => realm.realm_id === node.realm_id)?.tier) === 'via_forward' && firstHop) {
         return t('map.handoffAt', { realm: realmName.get(firstHop) ?? shortRealmId(firstHop) });
       }
       switch (node.link.shape) {

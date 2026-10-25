@@ -133,8 +133,10 @@ export function RealmMapScreen() {
   const chosenRealm = chosen && view ? view.realms.find((realm) => realm.realm_id === chosen.realm_id) ?? null : null;
   // A node above a last layer is reached by a hand-off at a member of the
   // first-hop realm; the drawer names the member the map draws through.
+  // The daemon names no member for a hand-off (it picks one per session),
+  // so the drawer names the one the map draws through.
   const handoffAt = chosen && view && (chosen.tier ?? chosenRealm?.tier) === 'via_forward'
-    && !['direct', 'mapped', 'nested', 'handoff'].includes(chosen.link.shape) ? handoffMember(view, chosen) : null;
+    && !(chosen.link.shape === 'handoff' && chosen.link.via) ? handoffMember(view, chosen) : null;
   const facts: NodeFacts | null = chosen ? {
     node_id: chosen.node_id, display_name: chosen.display_name, self: chosen.self, online: chosen.online, behind: chosen.behind,
     epoch: chosenRealm?.epoch, public_address: chosen.public_address, addresses: chosen.addresses, transit: chosen.transit,

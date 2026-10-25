@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PathPlan, RouteExplainResponse } from '../../api/routes.ts';
 import { translate } from '../../i18n/core.ts';
-import { derivedChain, derivedChains, routeFailure, sharedFate } from './routeChain.ts';
+import { derivedChain, derivedChains, explainChain, handoffOf, routeFailure, sharedFate } from './routeChain.ts';
 
 const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('en', key, vars);
 const hop = (node_id: string, online = true) => ({ node_id, realm: 'realm-x', inbound_id: 'node-in', protocol: 'vless', address: '', online });
@@ -26,6 +26,15 @@ test('a hand-off joins with ⇒ and what follows is not observed', () => {
     segments: [{ from: 'd', to: 'c1', method: 'direct' }, { from: 'c1', to: 'p1', method: 'handoff' }, { from: 'p1', to: 'p2', method: 'onward' }] };
   const chain = derivedChain(path, label, t);
   assert.deepEqual(chain.map((item) => [item.label, item.joint, item.status]), [['C1', undefined, 'ok'], ['P1', 'handoff', 'unknown'], ['P2', undefined, 'unknown']]);
+});
+
+test('route explain reads from this node: D → C1 ⇒ P1, and names the hand-off node', () => {
+  const path: PathPlan = { id: 'auto', automatic: true, tree: 'tr', rendr_terminal: 'c1', hops: [hop('c1')], exit: ['p1'],
+    segments: [{ from: 'd', to: 'c1', method: 'direct' }, { from: 'c1', to: 'p1', method: 'handoff' }] };
+  const chain = explainChain(path, 'd', label, t);
+  assert.deepEqual(chain.map((item) => [item.label, item.joint ?? null]), [['D', null], ['C1', null], ['P1', 'handoff']]);
+  assert.deepEqual(handoffOf(path), { node: 'c1', next: 'p1' });
+  assert.equal(handoffOf({ ...path, exit: undefined }), null, 'a path that is not handed off has no hand-off node');
 });
 
 test('shared transit nodes and failures come from the route\'s own binding', () => {

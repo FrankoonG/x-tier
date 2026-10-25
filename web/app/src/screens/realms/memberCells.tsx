@@ -83,17 +83,24 @@ const LINK: Record<string, { key: MessageKey; variant: BadgeVariant }> = {
   handoff: { key: 'realm.link.handoff', variant: 'accent' },
 };
 
-export function LinkCell({ link, self, viaName }: { link: LinkView; self?: boolean; viaName?: string }) {
+/**
+ * How this node reaches a member, as the daemon reports it. A hand-off
+ * without a named member (the daemon chooses one per session) names the
+ * realm that carries it, `handoffRealm`, the realm's first-hop realm.
+ */
+export function LinkCell({ link, self, viaName, handoffRealm }: { link: LinkView; self?: boolean; viaName?: string; handoffRealm?: string }) {
   const { t } = useT();
   if (self) return <Absent />;
   if (link.shape === 'unobserved') return <Absent>{t('realm.notObserved')}</Absent>;
   const known = LINK[link.shape];
   if (!known) return <span style={{ color: 'var(--stratum-text-muted)' }}>{t('realm.link.none')}</span>;
+  const via = viaName ?? link.via;
+  const word = link.shape === 'handoff' && !via
+    ? (handoffRealm ? t('map.handoffAt', { realm: handoffRealm }) : t('realm.link.handoffAny'))
+    : t(known.key, { via: via ?? '' });
   return (
     <Row gap="var(--stratum-space-3)" wrap={false}>
-      <Badge size="xs" variant={link.healthy === false ? 'warning' : known.variant}>
-        {t(known.key, { via: viaName ?? link.via ?? '' })}
-      </Badge>
+      <Badge size="xs" variant={link.healthy === false ? 'warning' : known.variant}>{word}</Badge>
       {link.latency_ms !== undefined && <Latency ms={link.latency_ms} size="sm" />}
     </Row>
   );
