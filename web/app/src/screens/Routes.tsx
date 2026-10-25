@@ -315,8 +315,11 @@ function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explainin
               <div key={path.id} style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>
                 <PageHeader level={3} size="sm" title={path.automatic ? t('routes.ed.autoPath') : t('routes.st.pathNamed', { path: path.id })}
                   description={shared.length ? t('routes.st.sharedFate', { paths: shared.join(t('bulk.separator')) }) : undefined} />
-                {/* One row per segment, as derived: who sends to whom and how (13 §12.3). */}
-                <Table<PathSegment> data={segments} rowKey={(segment, index) => `${index}:${segment.to}`} density="compact" layout="fixed" aria-label={t('routes.st.hops')}
+                {/* One row per segment, as derived: who sends to whom and how (13 §12.3).
+                  * Sized to content, not fixed: the way names a mapped port
+                  * ("mapping :44181") and must never be cut to an ellipsis, in
+                  * any language; the segment column is the one that wraps. */}
+                <Table<PathSegment> data={segments} rowKey={(segment, index) => `${index}:${segment.to}`} density="compact" aria-label={t('routes.st.hops')}
                   columns={[
                     { key: 'segment', header: t('routes.st.segment'), cell: (segment) => (
                       <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 'var(--stratum-space-2) var(--stratum-space-3)', alignItems: 'center' }}>
@@ -326,10 +329,10 @@ function RouteStatus({ explaining, nodeLabel, onRetry }: { explaining: Explainin
                         {online.get(segment.to) === false && <Badge size="xs">{t('realm.offline')}</Badge>}
                       </span>
                     ) },
-                    { key: 'method', header: t('routes.st.method'), width: 96, cell: (segment) => <Tag size="sm">{segment.method === 'mapping' && segment.listen
+                    { key: 'method', header: t('routes.st.method'), cell: (segment) => <Tag size="sm">{segment.method === 'mapping' && segment.listen
                       ? t('routes.seg.mappingPort', { port: segment.listen.slice(segment.listen.lastIndexOf(':') + 1) })
                       : t(SEGMENT_WORD[segment.method] ?? 'routes.seg.direct')}</Tag> },
-                    { key: 'inbound', header: t('routes.st.inbound'), width: 100, cell: (segment) => segment.inbound_id ? <Code variant="plain">{segment.inbound_id}</Code> : <Absent /> },
+                    { key: 'inbound', header: t('routes.st.inbound'), width: 100, cell: (segment) => segment.inbound_id ? <Code variant="plain" style={{ whiteSpace: 'nowrap' }}>{segment.inbound_id}</Code> : <Absent /> },
                     { key: 'address', header: t('routes.st.address'), width: 176, cell: (segment) => segment.address
                       ? <Code variant="plain" style={{ whiteSpace: 'nowrap' }}>{segment.address}</Code> : <Absent /> },
                   ]} />
