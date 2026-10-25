@@ -125,6 +125,7 @@ func TestMappingTargetsRefusals(t *testing.T) {
 	}
 	if !errors.Is(mappingError(transit.ErrTargetRefused), forwarding.ErrTargetUnverified) ||
 		!errors.Is(mappingError(transit.ErrTargetUnverified), forwarding.ErrTargetUnverified) ||
+		!errors.Is(mappingError(transit.ErrTargetTier), forwarding.ErrTargetUnverified) ||
 		!errors.Is(mappingError(transit.ErrTargetUnknown), forwarding.ErrTargetUnknown) {
 		t.Fatal("refusal mapping")
 	}
