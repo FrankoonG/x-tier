@@ -2,8 +2,12 @@ package rendradapter
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
 	"reflect"
 	"testing"
 
@@ -115,5 +119,41 @@ func TestOpenRefusesMalformedHandoff(t *testing.T) {
 		if _, err := decodePacketOpen(frame); err == nil {
 			t.Errorf("packet %s: decodePacketOpen accepted the OPEN", name)
 		}
+	}
+}
+
+// Through a real pair of runtimes the terminal's egress dialer gets the
+// hand-off sequence the dialer named. A dialer error wrapping ErrRefused
+// resets the session unanswered; any other error is answered, which
+// TerminalAnswered tells apart.
+func TestHandoffReachesTheTerminalAndARefusalIsUnanswered(t *testing.T) {
+	p1 := testExitNode(t, 1)
+	server := newTestRuntime(t)
+	client := newTestRuntime(t)
+	refuse := make(chan bool, 4)
+	seen := make(chan []identity.NodeID, 4)
+	wireRuntimes(t, client, server, func(_ context.Context, request EgressRequest) (net.Conn, error) {
+		seen <- request.Destination.Exit
+		if <-refuse {
+			return nil, fmt.Errorf("hand-off rules: %w", ErrRefused)
+		}
+		return nil, errors.New("onward leg unavailable")
+	})
+	target := Destination{Host: "origin.example", Port: 443, Exit: []identity.NodeID{p1}}
+
+	refuse <- false
+	_, err := client.Dial(context.Background(), "peer-b", target)
+	if got := <-seen; !reflect.DeepEqual(got, target.Exit) {
+		t.Fatalf("terminal saw exit %v, want %v", got, target.Exit)
+	}
+	if err == nil || !TerminalAnswered(err) {
+		t.Fatalf("an unavailable hand-off: err %v, want answered", err)
+	}
+
+	refuse <- true
+	_, err = client.Dial(context.Background(), "peer-b", target)
+	<-seen
+	if err == nil || TerminalAnswered(err) {
+		t.Fatalf("a refused hand-off: err %v, want unanswered", err)
 	}
 }

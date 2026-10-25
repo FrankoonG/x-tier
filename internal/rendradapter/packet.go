@@ -402,6 +402,13 @@ func (c *trackedPacket) SetDeadline(t time.Time) error      { return c.packet.Se
 func (c *trackedPacket) SetReadDeadline(t time.Time) error  { return c.packet.SetReadDeadline(t) }
 func (c *trackedPacket) SetWriteDeadline(t time.Time) error { return c.packet.SetWriteDeadline(t) }
 
+// RemoteAddr is the frozen destination the terminal resolved and named in
+// its acknowledgement; every datagram of the session comes from it. A
+// hand-off node passes it on as its own endpoint's (PacketEndpoint).
+func (c *trackedPacket) RemoteAddr() net.Addr {
+	return &net.UDPAddr{IP: append(net.IP(nil), c.remote.IP...), Port: c.remote.Port}
+}
+
 // acceptedPacket is the part of a passive *rendr.PacketConn X-Tier serves.
 type acceptedPacket interface {
 	net.PacketConn
@@ -443,6 +450,10 @@ func (r *Runtime) servePacket(packet acceptedPacket, origin OriginClaim, dialer 
 		return categorized(runtimeErrorProtocol, err)
 	}
 	endpoint, err := dialer(ctx, request)
+	if errors.Is(err, ErrRefused) {
+		// No acknowledgement (12 §10.3); the session ends.
+		return categorized(runtimeErrorProtocol, err)
+	}
 	if err != nil {
 		code, category := ackEgressUnavailable, runtimeErrorEgressUnavailable
 		if errors.Is(err, context.DeadlineExceeded) {

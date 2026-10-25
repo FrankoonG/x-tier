@@ -294,7 +294,25 @@ func (r EgressRequest) Validate() error {
 // EgressDialer opens the final TCP connection on the accepting node. The
 // destination remains a domain until this callback, so the terminal node owns
 // resolution and authorization before handing a frozen literal to its dialer.
+// An error wrapping ErrRefused ends the session without an acknowledgement.
 type EgressDialer func(ctx context.Context, request EgressRequest) (net.Conn, error)
+
+// ErrRefused, wrapped by an egress dialer's error, refuses a session the way
+// a refused carrier is closed (12 §10.3): no acknowledgement is written and
+// the session is reset, so the dialer learns nothing about why. A hand-off
+// the hand-off rules refuse ends this way; an egress that merely failed
+// still answers egress unavailable.
+var ErrRefused = errors.New("rendradapter: session refused")
+
+// TerminalAnswered reports whether err, returned by a dial, came after the
+// session's terminal acknowledged the business OPEN with a refusal of its
+// egress (unavailable, timeout, invalid request, session failure): the
+// terminal took the session and could not complete it, rather than
+// resetting it unanswered. A nil err also counts as answered.
+func TerminalAnswered(err error) bool {
+	return err == nil || errors.Is(err, errTerminalUnavailable) || errors.Is(err, errTerminalTimeout) ||
+		errors.Is(err, errTerminalInvalidRequest) || errors.Is(err, errTerminalSessionFailure)
+}
 
 // MaxExitHops bounds Destination.Exit: a hand-off sequence is the tail of a
 // route path, which has at most settings.HardMaxPathHops hops.
@@ -1294,6 +1312,10 @@ func (r *Runtime) serveAcceptedContext(flowCtx context.Context, conn acceptedStr
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(handshakeCtx.Err(), context.Canceled) {
 			return categorized(runtimeErrorCanceled, errors.Join(err, handshakeCtx.Err()))
+		}
+		if errors.Is(err, ErrRefused) {
+			// No acknowledgement: the session is reset (12 §10.3).
+			return categorized(runtimeErrorProtocol, err)
 		}
 		category := runtimeErrorEgressUnavailable
 		code := ackEgressUnavailable
