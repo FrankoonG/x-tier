@@ -196,8 +196,8 @@ type realmInputs struct {
 	// handoff is the data plane's demand for onward legs of via-forward
 	// hand-offs (13 §8.2): a new leg compiles like a new realisation.
 	handoff uint64
-	// links is the generation of the members the link samples did not
-	// reach, which an automatic hand-off passes over.
+	// links digests the hand-off hop members the link samples did not
+	// reach (unreachableHops), which an automatic hand-off passes over.
 	links uint64
 }
 
@@ -326,7 +326,7 @@ func (d *Daemon) realmPending() bool {
 	current := realmInputsOf(service)
 	current.transit = d.transitPlanGeneration()
 	current.handoff = d.handoffGeneration()
-	_, current.links = d.links.unreachable()
+	_, current.links = d.unreachableHops(service)
 	d.realm.mu.Lock()
 	defer d.realm.mu.Unlock()
 	return !d.realm.appliedOK || d.realm.applied != current
@@ -349,7 +349,7 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		current := realmInputsOf(service)
 		current.transit = d.transitPlanGeneration()
 		current.handoff = d.handoffGeneration()
-		_, current.links = d.links.unreachable()
+		_, current.links = d.unreachableHops(service)
 		d.realm.mu.Lock()
 		if current != d.realm.lastSeen || d.realm.inputs == 0 {
 			d.realm.inputs++

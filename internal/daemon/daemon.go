@@ -106,6 +106,7 @@ type Daemon struct {
 	plane         runtimePlane
 	realm         realmState
 	links         linkSamples
+	hops          handoffHopCache
 	lease         *instanceLease
 	stateStore    *statestore.Store
 	reconcileDone chan struct{}
