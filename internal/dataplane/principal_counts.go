@@ -35,6 +35,9 @@ type PrincipalCount struct {
 	Carriers    uint64
 	Connections uint64
 	Refused     uint64
+	// Handoffs counts the sessions of the account this node carried on
+	// along a via-forward hand-off (13 §8.2) instead of leaving them here.
+	Handoffs uint64
 }
 
 type principalCountKey struct {
@@ -47,7 +50,7 @@ type principalCountKey struct {
 }
 
 type principalCounts struct {
-	carriers, connections, refused uint64
+	carriers, connections, refused, handoffs uint64
 }
 
 // principalCounters holds the counters; the zero value is ready.
@@ -86,6 +89,10 @@ func (c *principalCounters) refusal(tag string, p realm.Principal) {
 	c.add(tag, p, func(row *principalCounts) { row.refused++ })
 }
 
+func (c *principalCounters) handoff(tag string, p realm.Principal) {
+	c.add(tag, p, func(row *principalCounts) { row.handoffs++ })
+}
+
 // snapshot lists the rows sorted by inbound, tree, realm, class, grantee
 // and tier.
 func (c *principalCounters) snapshot() []PrincipalCount {
@@ -93,7 +100,7 @@ func (c *principalCounters) snapshot() []PrincipalCount {
 	out := make([]PrincipalCount, 0, len(c.rows))
 	for key, row := range c.rows {
 		out = append(out, PrincipalCount{InboundTag: key.inbound, Tree: key.tree, Realm: key.realm, Class: key.class,
-			Grantee: key.grantee, Tier: key.tier, Carriers: row.carriers, Connections: row.connections, Refused: row.refused})
+			Grantee: key.grantee, Tier: key.tier, Carriers: row.carriers, Connections: row.connections, Refused: row.refused, Handoffs: row.handoffs})
 	}
 	c.mu.Unlock()
 	slices.SortFunc(out, func(a, b PrincipalCount) int {

@@ -55,6 +55,15 @@ type RouteRealms struct {
 	// port. Nil compiles every automatic path direct and every later hop of
 	// a hand-written one nested.
 	Transit route.Realiser
+	// Handoffs are the onward legs this node compiles as the hand-off node
+	// of via-forward sessions (13 §8.2), each in its own tree. Only the
+	// data plane names them, and only after route.CheckHandoff passed.
+	Handoffs []Handoff
+	// Unreachable names the members this node's last reachability sample
+	// did not reach (the daemon's link samples). An automatic hand-off
+	// passes over them while another member of the last-layer realm is left
+	// (13 §8.1); nothing else reads it.
+	Unreachable map[identity.NodeID]bool
 }
 
 // Idle timeouts of a carrier's tunnel (13 §9.5). Rendr keeps a passive
@@ -482,4 +491,9 @@ func (p *RoutePlanning) Outbounds(tag string, tree realm.TreeID, hops []route.Ho
 		return nil, errRouteOutbound
 	}
 	return outbounds, nil
+}
+
+// unreachable reports whether the last sample did not reach node.
+func (r *RouteRealms) unreachable(node route.NodeID) bool {
+	return r != nil && r.Unreachable[identity.NodeID(node)]
 }

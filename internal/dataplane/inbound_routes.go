@@ -41,6 +41,8 @@ func (p *Plane) storeRoutesLocked(next *routeTable) {
 	previous := p.routes.Load()
 	p.publishIntentLifetimesLocked(previous, next)
 	p.publishChoiceLifetimesLocked(previous, next)
+	p.publishHandoffLifetimesLocked(previous, next)
+	defer p.routeSignal.broadcast()
 	next.nativeLifetimes = make(map[string]*nativeRouteLifetime)
 	for tag, config := range next.nativeInbounds {
 		if next.kinds[tag] != xrayconfig.RouteNativeDirect {

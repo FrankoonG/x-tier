@@ -165,6 +165,9 @@ type NodePrincipalCount struct {
 	Carriers    uint64 `json:"carriers"`
 	Connections uint64 `json:"connections"`
 	Refused     uint64 `json:"refused"`
+	// Handoffs counts the sessions this node handed off for the account
+	// along a via-forward hand-off (13 §8.2).
+	Handoffs uint64 `json:"handoffs"`
 }
 
 // NodeRefusal counts the requests refused on one inbound for one reason

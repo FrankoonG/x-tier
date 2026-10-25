@@ -40,7 +40,25 @@ type realmAwarePlane interface {
 var (
 	_ realmAwarePlane   = (*dataplane.Plane)(nil)
 	_ realmChannelPlane = (*dataplane.Plane)(nil)
+	_ handoffPlane      = (*dataplane.Plane)(nil)
 )
+
+// handoffPlane hands via-forward sessions off along onward legs it compiles
+// on demand (dataplane.Plane, 13 §8.2): the hook wakes the reconcile loop,
+// and the generation, part of the realm inputs, makes it compile them.
+type handoffPlane interface {
+	SetHandoffHook(func())
+	HandoffGeneration() uint64
+}
+
+// handoffGeneration is the plane's hand-off demand generation, 0 for a
+// plane that does not hand off.
+func (d *Daemon) handoffGeneration() uint64 {
+	if plane, ok := d.plane.(handoffPlane); ok {
+		return plane.HandoffGeneration()
+	}
+	return 0
+}
 
 // errRealmPlane reports a runtime plane that cannot apply realm state while
 // the realm service runs. It is an error, never a silent skip: the node's
@@ -175,6 +193,12 @@ type realmState struct {
 // generation).
 type realmInputs struct {
 	keys, routes, transit uint64
+	// handoff is the data plane's demand for onward legs of via-forward
+	// hand-offs (13 §8.2): a new leg compiles like a new realisation.
+	handoff uint64
+	// links digests the hand-off hop members the link samples did not
+	// reach (unreachableHops), which an automatic hand-off passes over.
+	links uint64
 }
 
 func realmInputsOf(service *realmsync.Service) realmInputs {
@@ -239,6 +263,9 @@ func (d *Daemon) ensureRealmRuntime(cfg configstore.Config) {
 			return service.ServeConn(ctx, conn)
 		})
 	}
+	if plane, ok := d.plane.(handoffPlane); ok {
+		plane.SetHandoffHook(d.wakeReconcile)
+	}
 	runtime.targets = d.newRuntimeTargets(runtime)
 	d.installTransitTargets(runtime)
 	d.attachTransit(runtime)
@@ -298,6 +325,8 @@ func (d *Daemon) realmPending() bool {
 	}
 	current := realmInputsOf(service)
 	current.transit = d.transitPlanGeneration()
+	current.handoff = d.handoffGeneration()
+	_, current.links = d.unreachableHops(service)
 	d.realm.mu.Lock()
 	defer d.realm.mu.Unlock()
 	return !d.realm.appliedOK || d.realm.applied != current
@@ -319,6 +348,8 @@ func (d *Daemon) applyPlane(ctx context.Context, cfg configstore.Config) error {
 		// is seen as pending and applied again.
 		current := realmInputsOf(service)
 		current.transit = d.transitPlanGeneration()
+		current.handoff = d.handoffGeneration()
+		_, current.links = d.unreachableHops(service)
 		d.realm.mu.Lock()
 		if current != d.realm.lastSeen || d.realm.inputs == 0 {
 			d.realm.inputs++

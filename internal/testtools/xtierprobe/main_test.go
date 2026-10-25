@@ -245,3 +245,27 @@ func TestProbeAsksTransitServicesTowardsTheTransitNode(t *testing.T) {
 		t.Fatal("services order")
 	}
 }
+
+// --handoff-to: a hand-off the target answered is accepted; one it reset
+// unanswered while the account passed Xray elsewhere was refused above
+// Xray; an account Xray rejected gets nothing anywhere.
+func TestClassifyHandoff(t *testing.T) {
+	c := credential{label: "grant:p:1:c:1", class: "grant"}
+	ok := answer{responded: true, status: http.StatusOK}
+	answers := map[string]answer{serviceCatchup: ok, "sync": ok, "control": {responded: true, status: http.StatusForbidden}, "carrier": {responded: true}, "transit": ok,
+		serviceHandoff: {responded: true, status: http.StatusOK, detail: "handed off"}}
+	if got := outcomes(classify(c, "node-in", "11.18.0.2:8443", answers)); got[serviceHandoff] != outcomeAccepted {
+		t.Fatalf("an answered hand-off = %s", got[serviceHandoff])
+	}
+	answers[serviceHandoff] = answer{detail: "reset unanswered"}
+	if got := outcomes(classify(c, "node-in", "11.18.0.2:8443", answers)); got[serviceHandoff] != outcomeBridgeDeny {
+		t.Fatalf("a reset hand-off = %s", got[serviceHandoff])
+	}
+	rejected := map[string]answer{}
+	for _, service := range (extras{handoffTo: "n"}).services() {
+		rejected[service] = answer{detail: "closed without an answer"}
+	}
+	if got := outcomes(classify(c, "node-in", "11.18.0.2:8443", rejected)); got[serviceHandoff] != outcomeXrayReject {
+		t.Fatalf("a hand-off on a rejected account = %s", got[serviceHandoff])
+	}
+}

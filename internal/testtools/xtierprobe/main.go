@@ -18,7 +18,7 @@
 //
 //	xtierprobe --config <copy>/xtier.json --target <node-id> --json
 //	    [--inbounds-from <other copy>/xtier.json] [--control-relay <node-id>]
-//	    [--transit-to <node-id>]
+//	    [--transit-to <node-id>] [--handoff-to <node-id>]
 //
 // Each published inbound is reached at the first of its addresses that
 // answers, public addresses first (13 §4.2). --inbounds-from reads the
@@ -30,7 +30,10 @@
 // (service control_relay; 11 §14.1: control is never passed on).
 // --transit-to asks the target for a port mapping to, and one nested dial
 // towards, that node's published inbound (services transit_map and
-// nesting; 13 §5.4, 10 §3.6).
+// nesting; 13 §5.4, 10 §3.6). --handoff-to opens one rendr session over a
+// carrier whose business OPEN names that node as its Exit (service
+// handoff; 13 §8.2): accepted when the target answers it, refused when it
+// resets the session unanswered, as the hand-off rules of 12 §10.2 do.
 //
 // The JSON contract is the one x-tier-regress pkg/xprobe codes against.
 package main
@@ -60,6 +63,7 @@ import (
 	"github.com/FrankoonG/x-tier/internal/realmdir"
 	"github.com/FrankoonG/x-tier/internal/realmkey"
 	"github.com/FrankoonG/x-tier/internal/realmsync"
+	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/statestore"
 	"github.com/FrankoonG/x-tier/internal/xraybridge"
@@ -83,6 +87,7 @@ const (
 	serviceControlRelay = "control_relay"
 	serviceTransitMap   = "transit_map"
 	serviceNesting      = "nesting"
+	serviceHandoff      = "handoff"
 )
 
 var services = []string{serviceCatchup, xraybridge.ServiceSync, xraybridge.ServiceControl, xraybridge.ServiceCarrier, xraybridge.ServiceTransit}
@@ -137,9 +142,10 @@ func run(args []string, out io.Writer) int {
 	inboundsFrom := flags.String("inbounds-from", "", "")
 	controlRelay := flags.String("control-relay", "", "")
 	transitTo := flags.String("transit-to", "", "")
+	handoffTo := flags.String("handoff-to", "", "")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *config == "" || *target == "" {
 		return fail(out, "probe.arguments", "usage: xtierprobe --config <state copy>/xtier.json --target <node-id> --json "+
-			"[--inbounds-from <state copy>/xtier.json] [--control-relay <node-id>] [--transit-to <node-id>]")
+			"[--inbounds-from <state copy>/xtier.json] [--control-relay <node-id>] [--transit-to <node-id>] [--handoff-to <node-id>]")
 	}
 	targetID, err := identity.ParseNodeID(*target)
 	if err != nil {
@@ -149,6 +155,11 @@ func run(args []string, out io.Writer) int {
 	if *controlRelay != "" {
 		if extra.relay, err = identity.ParseNodeID(*controlRelay); err != nil {
 			return fail(out, "probe.arguments", "--control-relay is not a NodeID")
+		}
+	}
+	if *handoffTo != "" {
+		if extra.handoffTo, err = identity.ParseNodeID(*handoffTo); err != nil {
+			return fail(out, "probe.arguments", "--handoff-to is not a NodeID")
 		}
 	}
 	if *transitTo != "" {
@@ -317,6 +328,7 @@ type extras struct {
 	relay           identity.NodeID
 	transitTo       identity.NodeID
 	transitInbounds []realmsync.PublishedInbound
+	handoffTo       identity.NodeID
 }
 
 // services lists the services probed with these extras.
@@ -327,6 +339,9 @@ func (e extras) services() []string {
 	}
 	if e.transitTo != "" {
 		out = append(out, serviceTransitMap, serviceNesting)
+	}
+	if e.handoffTo != "" {
+		out = append(out, serviceHandoff)
 	}
 	return out
 }
@@ -450,7 +465,7 @@ func classify(c credential, inbound, address string, answers map[string]answer) 
 	for service, a := range answers {
 		passedXray = passedXray || a.responded
 		switch service {
-		case serviceControlRelay, serviceTransitMap:
+		case serviceControlRelay, serviceTransitMap, serviceHandoff:
 			// These are accepted only by doing what they ask: a 2xx answer.
 			accepted[service] = a.responded && a.status >= 200 && a.status < 300
 		default:
@@ -460,7 +475,7 @@ func classify(c credential, inbound, address string, answers map[string]answer) 
 	}
 	catchupOnly := accepted[serviceCatchup] && !others
 	ordered := slices.Clone(services)
-	for _, service := range []string{serviceControlRelay, serviceTransitMap, serviceNesting} {
+	for _, service := range []string{serviceControlRelay, serviceTransitMap, serviceNesting, serviceHandoff} {
 		if _, asked := answers[service]; asked {
 			ordered = append(ordered, service)
 		}
@@ -500,6 +515,9 @@ func attempt(ctx context.Context, dialer serviceDialer, target realmsync.Target,
 	defer cancel()
 	var conn net.Conn
 	var err error
+	if service == serviceHandoff {
+		return handOff(dialCtx, dialer, target, extra.handoffTo)
+	}
 	if service == serviceNesting {
 		_, address := extra.transitTarget()
 		if address == "" {
@@ -628,4 +646,41 @@ func hold(conn net.Conn) answer {
 		return answer{responded: true, detail: "held open, waiting for the client"}
 	}
 	return result
+}
+
+// handoffTimeout bounds one hand-off attempt: the hand-off node may compile
+// its onward leg within the session's handshake (15 s) first.
+const handoffTimeout = 25 * time.Second
+
+// handoffProbeHost is the destination a hand-off attempt names. It never
+// resolves (RFC 6761): the exit, if the flow gets there, answers egress
+// unavailable, which still proves the hand-off node handed it off.
+const handoffProbeHost = "handoff-probe.invalid"
+
+// handOff opens one rendr session over a carrier to target whose business
+// OPEN names Exit [to] (13 §8.2) and reports whether the target answered
+// it. A hand-off node that refuses under the rules of 12 §10.2 resets the
+// session unanswered (rendradapter.ErrRefused); one that hands off answers,
+// with success or with the exit's egress failure.
+func handOff(ctx context.Context, dialer serviceDialer, target realmsync.Target, to identity.NodeID) answer {
+	ctx, cancel := context.WithTimeout(ctx, handoffTimeout)
+	defer cancel()
+	runtime, err := rendradapter.NewRuntime(ctx)
+	if err != nil {
+		return answer{detail: "the rendr runtime did not start"}
+	}
+	defer runtime.Close()
+	binding := &rendradapter.CarrierBinding{Dial: func(attempt context.Context) (net.Conn, error) {
+		return dialer.DialService(attempt, target, xraybridge.ServiceCarrier)
+	}}
+	conn, err := runtime.DialWithCarrier(ctx, "probe-handoff", rendradapter.Destination{Host: handoffProbeHost, Port: 9, Exit: []identity.NodeID{to}}, binding)
+	switch {
+	case err == nil:
+		_ = conn.Close()
+		return answer{responded: true, status: http.StatusOK, detail: "handed off"}
+	case rendradapter.TerminalAnswered(err):
+		return answer{responded: true, status: http.StatusOK, detail: "handed off, the exit's egress failed"}
+	default:
+		return answer{detail: "reset unanswered"}
+	}
 }

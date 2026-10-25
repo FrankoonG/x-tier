@@ -215,6 +215,12 @@ func (r *Runtime) openPacketSession(ctx context.Context, packet net.PacketConn, 
 	}
 }
 
+// maxPacketOpen bounds a packet OPEN: its header, the longest host and the
+// longest hand-off sequence.
+const maxPacketOpen = 9 + maxTargetHost + 1 + MaxExitHops*(1+maxExitNodeID)
+
+// encodePacketOpen writes the packet OPEN: header and host, then the
+// hand-off sequence (appendExit) when the destination has one.
 func encodePacketOpen(target Destination) []byte {
 	frame := make([]byte, 9+len(target.Host))
 	copy(frame, "XTP1")
@@ -222,17 +228,25 @@ func encodePacketOpen(target Destination) []byte {
 	binary.BigEndian.PutUint16(frame[5:7], target.Port)
 	binary.BigEndian.PutUint16(frame[7:9], uint16(len(target.Host)))
 	copy(frame[9:], target.Host)
-	return frame
+	return appendExit(frame, target.Exit)
 }
 func decodePacketOpen(frame []byte) (Destination, error) {
 	if len(frame) < 9 || string(frame[:4]) != "XTP1" || frame[4] != packetVersion {
 		return Destination{}, ErrPacketProtocol
 	}
 	size := int(binary.BigEndian.Uint16(frame[7:9]))
-	if size < 1 || size > maxTargetHost || len(frame) != 9+size {
+	if size < 1 || size > maxTargetHost || len(frame) < 9+size {
 		return Destination{}, ErrPacketProtocol
 	}
-	target := Destination{Host: string(frame[9:]), Port: binary.BigEndian.Uint16(frame[5:7])}
+	target := Destination{Host: string(frame[9 : 9+size]), Port: binary.BigEndian.Uint16(frame[5:7])}
+	if rest := frame[9+size:]; len(rest) > 0 {
+		reader := bytes.NewReader(rest)
+		exit, err := readExit(reader)
+		if err != nil || reader.Len() != 0 {
+			return Destination{}, ErrPacketProtocol
+		}
+		target.Exit = exit
+	}
 	return target, target.Validate()
 }
 func encodePacketAck(code ackCode, remote net.Addr) ([]byte, error) {
@@ -388,6 +402,13 @@ func (c *trackedPacket) SetDeadline(t time.Time) error      { return c.packet.Se
 func (c *trackedPacket) SetReadDeadline(t time.Time) error  { return c.packet.SetReadDeadline(t) }
 func (c *trackedPacket) SetWriteDeadline(t time.Time) error { return c.packet.SetWriteDeadline(t) }
 
+// RemoteAddr is the frozen destination the terminal resolved and named in
+// its acknowledgement; every datagram of the session comes from it. A
+// hand-off node passes it on as its own endpoint's (PacketEndpoint).
+func (c *trackedPacket) RemoteAddr() net.Addr {
+	return &net.UDPAddr{IP: append(net.IP(nil), c.remote.IP...), Port: c.remote.Port}
+}
+
 // acceptedPacket is the part of a passive *rendr.PacketConn X-Tier serves.
 type acceptedPacket interface {
 	net.PacketConn
@@ -410,7 +431,7 @@ func (r *Runtime) servePacket(packet acceptedPacket, origin OriginClaim, dialer 
 	}
 	watcher := watchConnectionCancellation(ctx, r.ctx, func() { r.schedulePacketInterrupt(packet) })
 	defer watcher.Stop()
-	frame := make([]byte, 512)
+	frame := make([]byte, maxPacketOpen)
 	n, _, err := packet.ReadFrom(frame)
 	if err != nil {
 		var timeout net.Error
@@ -429,6 +450,10 @@ func (r *Runtime) servePacket(packet acceptedPacket, origin OriginClaim, dialer 
 		return categorized(runtimeErrorProtocol, err)
 	}
 	endpoint, err := dialer(ctx, request)
+	if errors.Is(err, ErrRefused) {
+		// No acknowledgement (12 §10.3); the session ends.
+		return categorized(runtimeErrorProtocol, err)
+	}
 	if err != nil {
 		code, category := ackEgressUnavailable, runtimeErrorEgressUnavailable
 		if errors.Is(err, context.DeadlineExceeded) {

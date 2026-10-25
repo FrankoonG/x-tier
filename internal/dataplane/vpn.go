@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/FrankoonG/x-tier/internal/configstore"
-	"github.com/FrankoonG/x-tier/internal/rendradapter"
 	"github.com/FrankoonG/x-tier/internal/routingpolicy"
 	"github.com/FrankoonG/x-tier/internal/userruntime"
 	"github.com/FrankoonG/x-tier/internal/vpn"
@@ -116,7 +115,7 @@ func (p *Plane) prepareVPNFlow(ctx context.Context, session vpn.Session, target 
 		return err
 	}
 	flow.carrier, err = p.routeCarrierLocked(flow.ctx, routes, binding, network, pin, release)
-	flow.peer = binding.OutboundTag
+	flow.peer, flow.exit = binding.OutboundTag, binding.Exit
 	if err != nil {
 		return flow, err
 	}
@@ -135,7 +134,7 @@ func (p *Plane) dialVPNStream(ctx context.Context, session vpn.Session, target n
 			finishUserFlow(flow)
 			return nil, vpn.ErrDenied
 		}
-		raw, err = runtime.DialWithCarrier(flow.ctx, flow.peer, rendradapter.Destination{Host: target.Addr().String(), Port: target.Port()}, flow.carrier)
+		raw, err = runtime.DialWithCarrier(flow.ctx, flow.peer, flow.destination(target.Addr().String(), target.Port()), flow.carrier)
 	} else {
 		raw, err = (&net.Dialer{}).DialContext(flow.ctx, "tcp", target.String())
 	}
@@ -158,7 +157,7 @@ func (p *Plane) dialVPNPacket(ctx context.Context, session vpn.Session, target n
 			finishUserFlow(flow)
 			return nil, vpn.ErrDenied
 		}
-		raw, err = runtime.DialPacketWithCarrier(flow.ctx, flow.peer, rendradapter.Destination{Host: target.Addr().String(), Port: target.Port()}, flow.carrier)
+		raw, err = runtime.DialPacketWithCarrier(flow.ctx, flow.peer, flow.destination(target.Addr().String(), target.Port()), flow.carrier)
 	} else {
 		var socket net.Conn
 		socket, err = (&net.Dialer{}).DialContext(flow.ctx, "udp", target.String())

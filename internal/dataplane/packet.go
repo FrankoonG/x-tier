@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/FrankoonG/x-tier/internal/egresspolicy"
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
@@ -65,13 +66,15 @@ func (p *Plane) DialPacket(ctx context.Context, request xraybridge.UserRequest) 
 		return nil, net.ErrClosed
 	}
 	ctx, binding, err := p.pinIntentLocked(ctx, routes, request.InboundTag, "udp", lease)
+	exit := slices.Clone(routes.intents[request.InboundTag].Exit)
 	p.applyMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
 	attachInboundRelease(binding, finishInbound)
 	transferred = true
-	conn, err := runtime.DialPacketWithCarrier(ctx, peerTag, rendradapter.Destination{Host: request.Target.Address.String(), Port: uint16(request.Target.Port)}, binding)
+	target := rendradapter.Destination{Host: request.Target.Address.String(), Port: uint16(request.Target.Port), Exit: exit}
+	conn, err := runtime.DialPacketWithCarrier(ctx, peerTag, target, binding)
 	if err != nil || !explicit {
 		return conn, err
 	}
@@ -87,6 +90,9 @@ var ErrEgressAuthorizationInvalid = errors.New("dataplane: egress authorization 
 func (p *Plane) dialPacketEgress(ctx context.Context, request rendradapter.EgressRequest) (rendradapter.PacketEndpoint, error) {
 	if request.Validate() != nil {
 		return nil, ErrEgressAuthorizationInvalid
+	}
+	if request.Destination.Handoff() {
+		return p.dialPacketHandoff(ctx, request)
 	}
 	policy, allowed := p.forwardPolicy(request.Claim.Origin)
 	if !allowed {

@@ -106,6 +106,7 @@ type Daemon struct {
 	plane         runtimePlane
 	realm         realmState
 	links         linkSamples
+	hops          handoffHopCache
 	lease         *instanceLease
 	stateStore    *statestore.Store
 	reconcileDone chan struct{}
@@ -875,7 +876,7 @@ func xrayStatusFrom(planeStatus dataplane.Status) controlapi.XrayStatus {
 	for _, count := range planeStatus.PrincipalCounts {
 		result.NodePrincipals = append(result.NodePrincipals, controlapi.NodePrincipalCount{Inbound: count.InboundTag,
 			Tree: string(count.Tree), Realm: string(count.Realm), Class: string(count.Class), Grantee: string(count.Grantee),
-			Tier: string(count.Tier), Carriers: count.Carriers, Connections: count.Connections, Refused: count.Refused})
+			Tier: string(count.Tier), Carriers: count.Carriers, Connections: count.Connections, Refused: count.Refused, Handoffs: count.Handoffs})
 	}
 	for _, refusal := range planeStatus.NodeRefusals {
 		result.NodeRefusals = append(result.NodeRefusals, controlapi.NodeRefusal{Inbound: refusal.InboundTag, Reason: refusal.Reason, Count: refusal.Count})
