@@ -399,6 +399,10 @@ func (s *Service) syncTree(ctx context.Context, tree realm.TreeID) bool {
 			continue
 		}
 		epoch, err := s.exchange(ctx, tree, sess)
+		if err == nil && epoch <= info.Epoch && s.collectHandovers(ctx, tree, sess) {
+			// The records of the realms just taken verify now.
+			_, _ = s.exchange(ctx, tree, sess)
+		}
 		_ = sess.Close()
 		if epoch > info.Epoch || IsForbidden(err) {
 			// The peer rotated past this node's epoch: its account here is

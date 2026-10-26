@@ -212,6 +212,8 @@ func (s *Service) handle(ctx context.Context, p realm.Principal, source netip.Pr
 		return s.serveLeave(ctx, p, body)
 	case PathTree:
 		return s.serveTree(ctx, p, body)
+	case PathHandovers:
+		return s.serveHandovers(p, source, body)
 	}
 	return refuse(http.StatusNotFound, CodeNotFound)
 }

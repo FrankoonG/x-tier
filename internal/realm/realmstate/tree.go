@@ -555,6 +555,34 @@ func (s *Store) RecordDelivered(record HandoverRecord, recipient identity.NodeID
 	return s.commitLocked(true, false, false)
 }
 
+// RecordCollected records that recipient, a member of as, took the keys of
+// realms from a hand-over record this node wrote and the recipient
+// collected itself (a member nobody can dial, behind a NAT, pulls what is
+// sealed to it: 11 §10.6, §11.2). The record must carry this node's own
+// signature, and only the copies sealed to recipient as a member of as
+// count: an account of one realm never confirms deliveries to another.
+// Who confirms is not proven beyond the account (any holder of as's key
+// could); that is the trust 11 §1.1 places in a realm's key holders, and a
+// false confirmation only stops this node from handing the key again.
+func (s *Store) RecordCollected(record HandoverRecord, recipient identity.NodeID, as realm.RealmID, realms []realm.RealmID) error {
+	if err := record.Validate(); err != nil {
+		return err
+	}
+	if record.Header.Initiator.NodeID != s.self() || !record.verifySignature() {
+		return ErrInvalidArgument
+	}
+	var taken []realm.RealmID
+	for _, c := range record.copiesFor(recipient) {
+		if c.As == as && slices.Contains(realms, c.Realm) {
+			taken = append(taken, c.Realm)
+		}
+	}
+	if len(taken) == 0 {
+		return nil
+	}
+	return s.RecordDelivered(record, recipient, taken)
+}
+
 // HandoverResult says what a received hand-over did.
 type HandoverResult struct {
 	// Installed lists the realms whose keys this node took.

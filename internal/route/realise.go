@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -66,6 +67,17 @@ type LaneObserver interface {
 	LaneOpened()
 	LaneClosed()
 	LaneFailed(error)
+}
+
+// LaneExpiry is a LaneObserver whose lane can end for good. Expired, nil
+// when the lane cannot, ends once nothing can carry through the lane any
+// more: the transit node granted this node another port for the mapping
+// the lane dials, so the port the lane was compiled with is gone (13 §5.5:
+// a lease revoked when the realm rotated). A session pinned to the lane
+// (13 §4.1, §9.7) would otherwise redial the dead port until Rendr's
+// NoPathGrace runs out (15 load/rotate-under-load).
+type LaneExpiry interface {
+	Expired() context.Context
 }
 
 // ErrRealisationPending reports a route with an automatic path whose

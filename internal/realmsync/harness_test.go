@@ -70,7 +70,10 @@ type testNode struct {
 	// offline is flipped by a test while background work of other nodes
 	// may be dialling this one.
 	offline atomic.Bool
-	keys    int
+	// unreachable refuses every dial to the node while it still dials out,
+	// as a node behind a NAT or refused by a firewall.
+	unreachable atomic.Bool
+	keys        int
 	// routes counts route generation moves (OnRoutesChanged).
 	routes int
 	// gated: the node's listener runs only the keys of the generation
@@ -386,7 +389,7 @@ func (n *network) DialService(ctx context.Context, target Target, service string
 	n.mu.Lock()
 	server := n.nodes[target.Address]
 	n.mu.Unlock()
-	if server == nil || server.offline.Load() || server.id() != target.Node {
+	if server == nil || server.offline.Load() || server.unreachable.Load() || server.id() != target.Node {
 		return nil, errOffline
 	}
 	principal, ok := server.account(target.Credential)

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync/atomic"
 
 	"github.com/FrankoonG/x-tier/internal/rendradapter"
+	"github.com/FrankoonG/x-tier/internal/route"
 	"github.com/FrankoonG/x-tier/internal/xrayconfig"
 	"github.com/FrankoonG/x-tier/internal/xrayrt"
 )
@@ -53,7 +55,13 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 		}, Release: release}
 		return raw, nil
 	}
-	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, Release: release, Authority: ctx}
+	// A session ends once every lane it may use is gone for good (a mapped
+	// port the relay replaced), rather than redialling the dead ports until
+	// Rendr's NoPathGrace runs out: the application reconnects at once and
+	// its new session takes the route's current lanes.
+	authority, stopExpiry := untilLanesExpire(ctx, binding.Lanes)
+	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, Authority: authority,
+		Release: func() error { stopExpiry(); return release() }}
 	for index, lane := range binding.Lanes {
 		pin := first
 		var err error
@@ -85,4 +93,42 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 		group.Children = append(group.Children, raw)
 	}
 	return group, nil
+}
+
+// untilLanesExpire returns a context that ends with ctx, or once every lane
+// has ended for good (route.LaneExpiry); with a lane that cannot, it is
+// ctx. stop releases what it holds and must be called when the flow ends.
+func untilLanesExpire(ctx context.Context, lanes []xrayconfig.RouteLane) (context.Context, func()) {
+	var expiries []context.Context
+	for _, lane := range lanes {
+		e, ok := lane.Observer.(route.LaneExpiry)
+		if !ok {
+			return ctx, func() {}
+		}
+		expiry := e.Expired()
+		if expiry == nil {
+			return ctx, func() {}
+		}
+		expiries = append(expiries, expiry)
+	}
+	if len(expiries) == 0 {
+		return ctx, func() {}
+	}
+	derived, cancel := context.WithCancel(ctx)
+	var remaining atomic.Int64
+	remaining.Store(int64(len(expiries)))
+	stops := make([]func() bool, 0, len(expiries))
+	for _, expiry := range expiries {
+		stops = append(stops, context.AfterFunc(expiry, func() {
+			if remaining.Add(-1) == 0 {
+				cancel()
+			}
+		}))
+	}
+	return derived, func() {
+		for _, stop := range stops {
+			stop()
+		}
+		cancel()
+	}
 }
