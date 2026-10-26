@@ -3615,4 +3615,5 @@ export const ko: Dictionary = {
   'flows.drawerClient': '이 노드가 연 나가는 플로입니다.',
   'flows.drawerAccepted': '다른 노드가 이 노드로 연 플로입니다.',
   'flows.showOnMap': '지도에서 보기',
+  'stratum.hierarchyMap.zoomMenu': '배율 {percent}%, 확대·축소와 맞춤',
 };

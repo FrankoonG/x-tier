@@ -3615,6 +3615,7 @@ export const en = {
   'flows.drawerClient': 'An outgoing flow this node dialled.',
   'flows.drawerAccepted': 'A flow another node opened to this one.',
   'flows.showOnMap': 'Show on map',
+  'stratum.hierarchyMap.zoomMenu': 'Zoom {percent}%, zoom and fit',
 } as const;
 
 export type MessageKey = keyof typeof en;

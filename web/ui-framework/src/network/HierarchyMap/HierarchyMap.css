@@ -58,6 +58,10 @@
     gap: var(--stratum-space-4) var(--stratum-space-6);
     min-inline-size: 0;
   }
+  /* Folded controls stay on the tools' row. */
+  .stratum-hmap__toolbar[data-compact] {
+    flex-wrap: nowrap;
+  }
   .stratum-hmap__tools {
     display: flex;
     flex: 1 1 auto;
@@ -182,14 +186,19 @@
     stroke-dasharray: 5 5;
   }
 
+  .stratum-hmap__cut {
+    z-index: 2;
+    display: flex;
+    padding-block: 1px;
+    line-height: 0;
+    background: var(--stratum-mesh-hier-canvas);
+    pointer-events: none;
+  }
   .stratum-hmap__cut path {
     fill: none;
-    stroke: var(--stratum-mesh-tree);
-    stroke-width: 2;
+    stroke: var(--stratum-text-secondary);
+    stroke-width: 2.5;
     stroke-linecap: round;
-  }
-  .stratum-hmap__cut-gap {
-    fill: var(--stratum-mesh-hier-canvas);
   }
   .stratum-hmap__cut-label {
     z-index: 2;
@@ -904,8 +913,12 @@
       box-shadow: none;
     }
     .stratum-hmap__route-line,
-    .stratum-hmap__route-end {
+    .stratum-hmap__route-end,
+    .stratum-hmap__cut path {
       stroke: CanvasText;
+    }
+    .stratum-hmap__cut {
+      background: Canvas;
     }
     .stratum-hmap__route-label,
     .stratum-hmap__cut-label,

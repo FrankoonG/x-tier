@@ -3615,4 +3615,5 @@ export const zh: Dictionary = {
   'flows.drawerClient': '本节点发起的出向流。',
   'flows.drawerAccepted': '其他节点连入本节点的流。',
   'flows.showOnMap': '在地图中显示',
+  'stratum.hierarchyMap.zoomMenu': '缩放 {percent}%，缩放与适配',
 };

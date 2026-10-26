@@ -20,6 +20,7 @@ import {
 } from 'react';
 import clsx from 'clsx';
 import { Button } from '../../components/Button/Button';
+import { Menu, MenuItem } from '../../components/Menu/Menu';
 import { Skeleton } from '../../components/Skeleton/Skeleton';
 import { useMeasure } from '../../hooks/useMeasure';
 import { useStratumStrings } from '../../providers/StratumStringsProvider';
@@ -116,9 +117,10 @@ export interface HierarchyMapApi {
   /** Fits the whole tree in view, never zooming past 100 %. */
   fitToContent: () => void;
   /**
-   * Centres an item, group or placeholder (by group id) without changing
-   * zoom. Given several, centres them all together when they fit in view at
-   * this zoom (a card and the path to it), else the last one alone.
+   * Centres an item, group or placeholder (by group id). Given several,
+   * centres them all together when they fit in view at this zoom, or zoomed
+   * out no further than the compact cards (a card, its group and the path
+   * to it), else the last one alone at this zoom.
    */
   centerOn: (id: string | readonly string[]) => void;
   zoomBy: (factor: number) => void;
@@ -178,6 +180,17 @@ interface View {
 /** Text never renders below its nominal size, nor above this multiple of it. */
 const MAX_TEXT_SCALE = 1.25;
 const FIT_MARGIN = 32;
+/** Below this map width the zoom controls fold into a menu. */
+const COMPACT_CONTROLS_BELOW = 480;
+/** How long after a centring a resize centres the same things again. */
+const RECENTRE_WINDOW_MS = 800;
+/** A miniature's margin: it has no controls to keep clear of. */
+const MINI_MARGIN = 12;
+/** The title-only layout of a miniature (see `overview`). */
+// An empty group still reserves one row of items: a short one here, so a
+// title bar is 64 units tall in all.
+const OVERVIEW_LAYOUT = { headerHeight: 40, padding: 4, itemHeight: 16, levelGap: 56, siblingGap: 24, margin: 8 };
+const OVERVIEW_WIDTHS = [480, 400, 320, 240];
 const DRAG_THRESHOLD = 4;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -349,7 +362,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
     return Math.max(1, Math.min(base.columns, Math.floor(room / (base.itemWidth + base.itemGap))));
   }, [interactive, viewportWidth, hiddenBelow, layoutOptions]);
 
-  const layout = useMemo(
+  const fullLayout = useMemo(
     () =>
       computeHierarchyLayout({
         groups: groups.map((g) => ({ id: g.id, parent: g.parent, itemCount: itemsByGroup.get(g.id)?.length ?? 0 })),
@@ -359,6 +372,34 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
       }),
     [groups, itemsByGroup, expanded, itemsExpanded, maxItemsPerGroup, layoutOptions, columns],
   );
+
+  // A miniature that cannot show its items legibly shows the tree of
+  // titles instead: every group a title bar, the levels close together, so
+  // the whole tree reads top-down in a small frame (16 §4.6: below 35% a
+  // frame keeps only its title bar). Fitting the item layout would shrink
+  // the title bars below their text, and centring on the viewer's group cut
+  // off the top of a deep tree.
+  const overview = useMemo(() => {
+    if (interactive || !size || size.width <= 0 || size.height <= 0) return null;
+    const c = fullLayout.content;
+    if (c.width <= 0 || c.height <= 0) return null;
+    const fits = Math.min((size.width - MINI_MARGIN * 2) / c.width, (size.height - MINI_MARGIN * 2) / c.height);
+    if (fits >= hiddenBelow) return null;
+    // The widest title bars whose tree is still bounded by the height, so
+    // names truncate as little as the frame allows.
+    let chosen = null;
+    for (const minGroupWidth of OVERVIEW_WIDTHS) {
+      chosen = computeHierarchyLayout({
+        groups: groups.map((g) => ({ id: g.id, parent: g.parent, itemCount: 0 })),
+        expanded,
+        options: { maxItemsPerGroup, ...layoutOptions, columns, ...OVERVIEW_LAYOUT, minGroupWidth },
+      });
+      const o = chosen.content;
+      if ((size.width - MINI_MARGIN * 2) / o.width >= (size.height - MINI_MARGIN * 2) / o.height) break;
+    }
+    return chosen;
+  }, [interactive, size, fullLayout, hiddenBelow, groups, expanded, maxItemsPerGroup, layoutOptions, columns]);
+  const layout = overview ?? fullLayout;
 
   /* -- Viewport ------------------------------------------------------------- */
 
@@ -376,6 +417,8 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   viewRef.current = view;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  const overviewRef = useRef(false);
+  overviewRef.current = overview !== null;
   const sizeRef = useRef(size);
   sizeRef.current = size;
   /** Set once the user pans or zooms; until then a resize re-fits. */
@@ -390,6 +433,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   }, []);
   useEffect(() => () => window.clearTimeout(animTimer.current), []);
 
+  const margin = interactive ? FIT_MARGIN : MINI_MARGIN;
   const fitView = useCallback((): View | null => {
     const s = sizeRef.current;
     const l = layoutRef.current;
@@ -397,16 +441,18 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
     const c = l.content;
     if (c.width <= 0 || c.height <= 0) return { x: 0, y: 0, zoom: 1 };
     const zoom = clamp(
-      Math.min((s.width - FIT_MARGIN * 2) / c.width, (s.height - FIT_MARGIN * 2) / c.height),
+      Math.min((s.width - margin * 2) / c.width, (s.height - margin * 2) / c.height),
       minZoom,
-      Math.min(1, maxZoom),
+      // Title bars stay title bars: never larger than the zoom at which the
+      // item layout would have shown its cards.
+      Math.min(overviewRef.current ? hiddenBelow : 1, maxZoom),
     );
     return {
       zoom,
       x: Math.round((s.width - c.width * zoom) / 2 - c.x * zoom),
       y: Math.round((s.height - c.height * zoom) / 2 - c.y * zoom),
     };
-  }, [minZoom, maxZoom]);
+  }, [minZoom, maxZoom, margin, hiddenBelow]);
 
   // The opening view: the whole tree when it fits legibly. When fitting it
   // would shrink it to bare titles, open at the compact zoom instead, centred
@@ -429,9 +475,9 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
       const anchor = (emphasisId && l.byId.get(emphasisId)) || l.groups[0];
       if (!anchor) return fitted;
       const axis = (size: number, start: number, length: number, centre: number, centred: number) => {
-        if (length * zoom <= size - FIT_MARGIN * 2 + 1) return centred;
+        if (length * zoom <= size - margin * 2 + 1) return centred;
         const at = size / 2 - centre * zoom;
-        return Math.round(Math.min(FIT_MARGIN - start * zoom, Math.max(size - FIT_MARGIN - (start + length) * zoom, at)));
+        return Math.round(Math.min(margin - start * zoom, Math.max(size - margin - (start + length) * zoom, at)));
       };
       return {
         zoom,
@@ -451,11 +497,19 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
       x: Math.round(s.width / 2 - cx * zoom),
       y: Math.round(FIT_MARGIN - top * zoom),
     };
-  }, [fitView, interactive, hiddenBelow, emphasisId, minZoom, maxZoom]);
+  }, [fitView, interactive, hiddenBelow, emphasisId, minZoom, maxZoom, margin]);
 
+  // What centerOn centred last, and when: a resize right after it (a docked
+  // drawer narrowing the map) centres the same things again in the new size.
+  const centredRef = useRef<{ ids: readonly string[]; at: number } | null>(null);
+  const recentreRef = useRef<((ids: readonly string[]) => void) | null>(null);
   useLayoutEffect(() => {
     if (!size) return;
-    if (viewRef.current && userMovedRef.current && interactive) return;
+    if (viewRef.current && userMovedRef.current && interactive) {
+      const centred = centredRef.current;
+      if (centred && performance.now() - centred.at < RECENTRE_WINDOW_MS) recentreRef.current?.(centred.ids);
+      return;
+    }
     const next = openingView();
     if (next) setView(next);
   }, [size, fitView, openingView, interactive, layout.content.width, layout.content.height]);
@@ -513,6 +567,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   const centerOn = useCallback(
     (id: string | readonly string[]) => {
       const ids = typeof id === 'string' ? [id] : id;
+      centredRef.current = { ids, at: performance.now() };
       const rects = ids.map(rectOfId).filter((r): r is NonNullable<typeof r> => r !== null);
       const last = ids.length ? rectOfId(ids[ids.length - 1]!) : null;
       const s = sizeRef.current;
@@ -525,8 +580,13 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
       animate();
       userMovedRef.current = true;
       setView((prev) => {
-        const zoom = prev?.zoom ?? 1;
-        const together = union.width * zoom <= s.width - FIT_MARGIN * 2 && union.height * zoom <= s.height - FIT_MARGIN * 2;
+        const current = prev?.zoom ?? 1;
+        // Zoom out as far as the cards stay cards (compact, not bare
+        // titles) to hold them together: a docked drawer that narrowed the
+        // map must not leave the rest of the chosen card's group under it.
+        const fits = Math.min((s.width - FIT_MARGIN * 2) / union.width, (s.height - FIT_MARGIN * 2) / union.height);
+        const together = fits >= current || fits >= Math.max(minZoom, hiddenBelow);
+        const zoom = together ? Math.min(current, fits) : current;
         const r = together ? union : last;
         return {
           zoom,
@@ -535,8 +595,9 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
         };
       });
     },
-    [rectOfId, animate],
+    [rectOfId, animate, minZoom, hiddenBelow],
   );
+  recentreRef.current = centerOn;
 
   // A focus request can arrive before the layout that contains the item (the
   // caller expanded its subtree in the same tick), so it waits for a layout
@@ -725,7 +786,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   /* -- Derived render state -------------------------------------------------- */
 
   const zoom = view?.zoom ?? 1;
-  const density = densityFor(zoom, compactBelow, hiddenBelow);
+  const density = overview ? 'hidden' : densityFor(zoom, compactBelow, hiddenBelow);
   const k = contentScale(zoom);
 
   const routes = useMemo(
@@ -737,7 +798,22 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   const showSkeleton = loading && isEmpty;
   const [legendOpen, setLegendOpen] = useState(legendDefaultOpen);
 
-  const zoomControls = interactive ? (
+  // A narrow map keeps one toolbar row (16 §11 item 20): the zoom controls
+  // fold into a menu behind the zoom readout.
+  const compactControls = interactive && (size?.width ?? Infinity) < COMPACT_CONTROLS_BELOW;
+  const zoomControls = !interactive ? null : compactControls ? (
+    <div className="stratum-hmap__zoom" data-hmap-nopan="">
+      <Menu placement="bottom-end" trigger={
+        <Button variant="ghost" size="sm" className="stratum-hmap__zoom-value" iconEnd={<ChevronDown />} aria-label={strings.zoomMenu(Math.round(zoom * 100))}>
+          {Math.round(zoom * 100)}%
+        </Button>}>
+        <MenuItem icon={<IconPlus />} disabled={zoom >= maxZoom - 1e-6} onSelect={() => { animate(); zoomAbout(1.25, null); }}>{strings.zoomIn}</MenuItem>
+        <MenuItem icon={<IconMinus />} disabled={zoom <= minZoom + 1e-6} onSelect={() => { animate(); zoomAbout(0.8, null); }}>{strings.zoomOut}</MenuItem>
+        <MenuItem onSelect={() => zoomTo(1)}>{strings.zoomReset(Math.round(zoom * 100))}</MenuItem>
+        <MenuItem icon={<IconFit />} onSelect={fit}>{strings.fitLabel}</MenuItem>
+      </Menu>
+    </div>
+  ) : (
     <div className="stratum-hmap__zoom" role="group" aria-label={label} data-hmap-nopan="">
       <Button variant="ghost" size="sm" iconOnly icon={<IconMinus />} aria-label={strings.zoomOut} title={strings.zoomOut} onClick={() => { animate(); zoomAbout(0.8, null); }} disabled={zoom <= minZoom + 1e-6} />
       <Button variant="ghost" size="sm" className="stratum-hmap__zoom-value" aria-label={strings.zoomReset(Math.round(zoom * 100))} onClick={() => zoomTo(1)}>
@@ -749,7 +825,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
         {strings.fit}
       </Button>
     </div>
-  ) : null;
+  );
 
   const planeStyle: CSSProperties & Record<`--${string}`, string | number> = {
     width: layout.width,
@@ -770,7 +846,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
       className={clsx('stratum-hmap', className)}
     >
       {toolbar != null && (
-        <div className="stratum-hmap__toolbar">
+        <div className="stratum-hmap__toolbar" data-compact={compactControls || undefined}>
           <div className="stratum-hmap__tools">{toolbar}</div>
           {zoomControls}
         </div>
@@ -896,7 +972,7 @@ const MapScene = memo(function MapScene(props: MapSceneProps) {
     .filter((c) => !c.toPlaceholder && groups.get(c.to)?.boundaryAbove === 'cut')
     .map((c) => {
       const last = c.points[c.points.length - 1]!;
-      return { id: c.to, x: last.x, y: last.y - Math.min(24, o.levelGap / 4) };
+      return { id: c.to, x: last.x, y: last.y - Math.min(24, o.levelGap / 2) };
     });
 
   return (
@@ -921,13 +997,17 @@ const MapScene = memo(function MapScene(props: MapSceneProps) {
             />
           );
         })}
-        {markers.map((m) => (
-          <g key={`cut-${m.id}`} className="stratum-hmap__cut">
-            <rect x={m.x - 10} y={m.y - 5} width={20} height={10} className="stratum-hmap__cut-gap" />
-            <path d={`M${m.x - 10} ${m.y - 3}h20M${m.x - 10} ${m.y + 3}h20`} vectorEffect="non-scaling-stroke" />
-          </g>
-        ))}
       </svg>
+
+      {/* The cut keeps its size at every zoom, like the text: drawn in the
+          plane's units it shrank to a few pixels in a miniature. */}
+      {markers.map((m) => (
+        <span key={`cut-${m.id}`} className="stratum-hmap__cut stratum-hmap__scaled" style={{ left: m.x, top: m.y }} aria-hidden="true">
+          <svg viewBox="0 0 24 12" width="24" height="12" focusable="false">
+            <path d="M2 3h20M2 9h20" />
+          </svg>
+        </span>
+      ))}
 
       {markers.map((m) => {
         const g = groups.get(m.id);

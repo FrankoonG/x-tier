@@ -68,6 +68,19 @@ function explainedPaths(explain: RouteExplainResponse | null): ExplainedPath[] {
   }));
 }
 
+/**
+ * What stays in view when a node is chosen: its realm's whole frame and the
+ * way to it from this node when they fit together, else the node (the map
+ * centres them together when they fit at the zoom, else the last alone). The
+ * frame comes first so the cards beside the chosen one are not left under
+ * the docked drawer (16 §11 item 11).
+ */
+function keepInView(view: TreeView, node: string): string[] {
+  const realm = view.nodes.find((n) => n.node_id === node)?.realm_id;
+  const path = (linkOverlay(view, node)?.through ?? []).filter((id) => id !== node);
+  return [...(realm ? [realm] : []), ...path, node];
+}
+
 export function RealmMapScreen() {
   const { revision, epoch } = useControl();
   const query = useScreenQuery();
@@ -109,8 +122,10 @@ export function RealmMapScreen() {
     // A node named in the address is shown with the way to it from this node,
     // as a click on its card does, so a hand-off's member is in view too.
     if (wanted) {
-      const keep = [...(linkOverlay(view, wanted.node_id)?.through ?? []).filter((id) => id !== wanted.node_id), wanted.node_id];
+      const keep = keepInView(view, wanted.node_id);
       window.setTimeout(() => api.current?.centerOn(keep), 60);
+      // The docked drawer opens with it and narrows the map: centre again.
+      window.setTimeout(() => api.current?.centerOn(keep), 260);
     }
   }, [view, selected]);
 
@@ -168,7 +183,7 @@ export function RealmMapScreen() {
       <SearchInput size="sm" value={search} placeholder={t('map.search')} aria-label={t('map.search')}
         onChange={(event) => { setSearch(event.currentTarget.value); setNotFound(false); }}
         onKeyDown={(event) => { if (event.key === 'Enter') runSearch(search); }}
-        invalid={notFound} style={{ inlineSize: narrow ? 150 : docked && selected && (frame.size?.width ?? 1600) < 1200 ? 170 : 220 }} />
+        invalid={notFound} style={{ inlineSize: narrow ? 136 : docked && selected && (frame.size?.width ?? 1600) < 1200 ? 170 : 220 }} />
       {/* A narrow map keeps one toolbar row: search and Live; routes are highlighted on a wider screen. */}
       {!target && !narrow && (routes.data?.route_intents.length ?? 0) > 0 && (
         <Select size="sm" placeholder={t('map.highlight')} aria-label={t('map.highlight')} value={route}
@@ -198,8 +213,7 @@ export function RealmMapScreen() {
                 // the chosen card is centred again once the map has narrowed:
                 // with the path to it from this node when both fit.
                 if (node && !selected && docked) {
-                  const path = view ? (linkOverlay(view, node)?.through ?? []).filter((id) => id !== node) : [];
-                  const keep = [...path, node];
+                  const keep = view ? keepInView(view, node) : [node];
                   api.current?.centerOn(keep);
                   window.setTimeout(() => api.current?.centerOn(keep), 180);
                 }

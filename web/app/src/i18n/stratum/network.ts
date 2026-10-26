@@ -217,6 +217,7 @@ export function networkFunctions(t: Translate): FunctionStrings<NetworkStrings> 
     },
     hierarchyMap: {
       zoomReset: (percent) => t('stratum.hierarchyMap.zoomReset', { percent }),
+      zoomMenu: (percent) => t('stratum.hierarchyMap.zoomMenu', { percent }),
       moreItems: (count) => t('stratum.hierarchyMap.moreItems', { count }),
       moreItemsLabel: (count, group) => t('stratum.hierarchyMap.moreItemsLabel', { count, group }),
       showFewerLabel: (group) => t('stratum.hierarchyMap.showFewerLabel', { group }),
@@ -386,6 +387,7 @@ export const networkSamples: FunctionSamples<NetworkStrings> = {
   },
   hierarchyMap: {
     zoomReset: [[35], [100], [200]],
+    zoomMenu: [[59], [100]],
     moreItems: [[9]],
     moreItemsLabel: [[1, 'Home'], [9, 'Clinic']],
     showFewerLabel: [['Clinic']],

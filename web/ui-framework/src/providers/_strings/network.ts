@@ -316,6 +316,8 @@ export interface NetworkStrings {
     zoomOut: string;
     /** The zoom readout; pressing it returns to 100 %. */
     zoomReset: (percent: number) => string;
+    /** The folded zoom controls of a narrow map: the readout opens a menu. */
+    zoomMenu: (percent: number) => string;
     fit: string;
     fitLabel: string;
     legend: string;
@@ -672,6 +674,7 @@ export const networkStrings: Omit<NetworkStrings, 'address' | 'portList'> = {
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
     zoomReset: (percent) => `Zoom ${percent}%, reset to 100%`,
+    zoomMenu: (percent) => `Zoom ${percent}%, zoom and fit`,
     fit: 'Fit',
     fitLabel: 'Fit the map to the view',
     legend: 'Legend',
