@@ -328,6 +328,7 @@ func (p *Planner) tryMapping(ctx context.Context, planning plan, key targetKey, 
 		now := p.cfg.Now()
 		p.mu.Lock()
 		state := p.mapping(mapping, now)
+		state.grantedLocked(listen)
 		state.listen, state.granted, state.idle, state.lapsed = listen, now, now, false
 		p.mu.Unlock()
 		hops := []route.HopPlan{relayHop(relay.node, relay.membership, listen), hopOf(c, route.ShapeMapped)}
@@ -463,6 +464,7 @@ func (p *Planner) evaluateMapping(ctx context.Context, key mappingKey) {
 		p.mu.Unlock()
 		return
 	}
+	m.grantedLocked(listen)
 	m.listen, m.target, m.granted, m.idle, m.lapsed, m.retryAt = listen, target, now, now, false, time.Time{}
 	if alias := (mappingKey{tree: key.tree, relay: key.relay, node: target.Node, inbound: target.Inbound, address: target.Address}); alias != key {
 		// Lanes report under the hop they dial, the target the relay maps

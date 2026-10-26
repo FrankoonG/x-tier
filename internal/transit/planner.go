@@ -216,6 +216,42 @@ type mappingState struct {
 	running     bool
 	// retryAt is when a request that failed may be made again.
 	retryAt time.Time
+	// lease ends the lanes compiled with a port once the relay granted
+	// another (LaneExpiry); nil until a lane asks.
+	lease *leaseExpiry
+}
+
+// leaseExpiry is the end of one granted port of a mapping.
+type leaseExpiry struct {
+	listen string
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// expiryLocked returns the context the lanes compiled with listen for key
+// end with, nil when the mapping holds another port now (the compile
+// raced a grant: the planner compiles again). The caller holds mu.
+func (p *Planner) expiryLocked(key mappingKey, listen string) context.Context {
+	m := p.mappings[key]
+	if m == nil || listen == "" || m.listen != listen {
+		return nil
+	}
+	if m.lease == nil || m.lease.listen != listen {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.lease = &leaseExpiry{listen: listen, ctx: ctx, cancel: cancel}
+	}
+	return m.lease.ctx
+}
+
+// grantedLocked records that the relay granted listen for m: lanes that
+// dial another port it granted before end, as that port is gone (the relay
+// returns the lease it holds for a repeated request, 13 §5.2). The caller
+// holds mu.
+func (m *mappingState) grantedLocked(listen string) {
+	if m.lease != nil && m.lease.listen != listen {
+		m.lease.cancel()
+		m.lease = nil
+	}
 }
 
 type trialResult struct {
@@ -473,6 +509,13 @@ func (p *Planner) Observe(tree realm.TreeID, path route.PathPlan) route.LaneObse
 		return nil
 	}
 	o := &laneObserver{p: p, tree: tree, trial: trialKey(tree, path.Hops)}
+	defer func() {
+		if o.mapping != nil && o.mapped {
+			p.mu.Lock()
+			o.expiry = p.expiryLocked(*o.mapping, path.Hops[0].Address)
+			p.mu.Unlock()
+		}
+	}()
 	last := path.Hops[len(path.Hops)-1]
 	if path.Automatic {
 		o.target = &targetKey{tree: tree, node: last.Node}
@@ -497,7 +540,12 @@ type laneObserver struct {
 	relay   route.NodeID
 	mapping *mappingKey
 	mapped  bool
+	// expiry ends when the mapped port this lane dials is gone.
+	expiry context.Context
 }
+
+// Expired is route.LaneExpiry.
+func (o *laneObserver) Expired() context.Context { return o.expiry }
 
 func (o *laneObserver) LaneOpened() {
 	p := o.p
