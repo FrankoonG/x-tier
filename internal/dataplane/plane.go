@@ -183,7 +183,10 @@ type Plane struct {
 	// forwardEgressOverride replaces forwardEgressPolicy in tests whose
 	// origin sits on a private address; production leaves it nil.
 	forwardEgressOverride *egresspolicy.Policy
-	egressDenials         atomic.Uint64
+	// flowDecided runs, in tests, after a user or VPN flow decided its
+	// route and before it takes applyMu again; production leaves it nil.
+	flowDecided   func()
+	egressDenials atomic.Uint64
 
 	reconcileMu       sync.Mutex
 	applyMu           sync.RWMutex

@@ -58,30 +58,41 @@ func (p *Plane) prepareVPNFlow(ctx context.Context, session vpn.Session, target 
 			finishUserFlow(flow)
 		}
 	}()
-	routeID := user.RouteIntentID
-	if routes.policy != nil {
-		decision, err := routes.policy.Match(flow.ctx, routingpolicy.Request{InboundID: session.ServiceID, UserID: session.UserID, Network: network, Host: target.Addr().String(), Port: target.Port()})
+	var routeID string
+	for attempt := 0; ; attempt++ {
+		routeID, err = decideVPNRoute(flow.ctx, routes, session, user, network, target)
 		if err != nil {
 			return flow, err
 		}
-		if decision.Matched {
-			switch decision.Action {
-			case "block":
-				return flow, errors.New("VPN flow blocked by routing rule")
-			case "direct":
-				routeID = ""
-			case "route":
-				routeID = decision.RouteIntentID
-			default:
-				return flow, vpn.ErrDenied
-			}
+		if p.flowDecided != nil {
+			p.flowDecided()
 		}
+		p.applyMu.RLock()
+		if flow.ctx.Err() != nil {
+			p.applyMu.RUnlock()
+			return flow, vpn.ErrDenied
+		}
+		current := p.routes.Load()
+		if current == routes {
+			break
+		}
+		// A route publication landed while the flow was being matched.
+		// Decide again on the new table rather than drop a flow the reload
+		// did not concern, as long as the user and the pinned policy are
+		// the ones the flow was admitted with (prepareUserFlow).
+		if current == nil {
+			p.applyMu.RUnlock()
+			return flow, vpn.ErrDenied
+		}
+		next := current.userPolicies[session.UserID]
+		pinned, isPinned := ctx.Value(vpnPolicyKey{}).([32]byte)
+		p.applyMu.RUnlock()
+		if attempt >= maxFlowRedecisions || next.ID != session.UserID || (isPinned && current.sourceDigest != pinned) {
+			return flow, vpn.ErrDenied
+		}
+		routes, user = current, next
 	}
-	p.applyMu.RLock()
 	defer p.applyMu.RUnlock()
-	if p.routes.Load() != routes || flow.ctx.Err() != nil {
-		return flow, vpn.ErrDenied
-	}
 	if routeID == "" {
 		flow.addresses = []netip.Addr{target.Addr()}
 		flow.port = target.Port()
@@ -120,6 +131,32 @@ func (p *Plane) prepareVPNFlow(ctx context.Context, session vpn.Session, target 
 		return flow, err
 	}
 	return flow, nil
+}
+
+// decideVPNRoute is the route of a VPN flow on routes: the user's route,
+// then the routing rules ("" for direct). It runs without applyMu.
+func decideVPNRoute(ctx context.Context, routes *routeTable, session vpn.Session, user configstore.User, network string, target netip.AddrPort) (string, error) {
+	routeID := user.RouteIntentID
+	if routes.policy == nil {
+		return routeID, nil
+	}
+	decision, err := routes.policy.Match(ctx, routingpolicy.Request{InboundID: session.ServiceID, UserID: session.UserID, Network: network, Host: target.Addr().String(), Port: target.Port()})
+	if err != nil {
+		return "", err
+	}
+	if !decision.Matched {
+		return routeID, nil
+	}
+	switch decision.Action {
+	case "block":
+		return "", errors.New("VPN flow blocked by routing rule")
+	case "direct":
+		return "", nil
+	case "route":
+		return decision.RouteIntentID, nil
+	default:
+		return "", vpn.ErrDenied
+	}
 }
 func (p *Plane) dialVPNStream(ctx context.Context, session vpn.Session, target netip.AddrPort) (net.Conn, error) {
 	flow, err := p.prepareVPNFlow(ctx, session, target, "tcp")
