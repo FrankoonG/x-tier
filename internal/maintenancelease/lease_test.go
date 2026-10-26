@@ -234,7 +234,14 @@ func TestMaintenanceLeaseProcessHelper(t *testing.T) {
 	if err := publishMaintenanceLeaseHelperResult(readyPath, []byte("ready\n")); err != nil {
 		return
 	}
-	select {}
+	// Hold the lease until the parent kills this process. A bare select{}
+	// is not enough: with no goroutine runnable and no timer pending, the
+	// runtime aborts the helper ("all goroutines are asleep - deadlock!"),
+	// which releases the lease early and lets the parent's exclusivity
+	// check succeed. A pending timer keeps the helper alive.
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 func publishMaintenanceLeaseHelperResult(path string, payload []byte) (resultErr error) {
