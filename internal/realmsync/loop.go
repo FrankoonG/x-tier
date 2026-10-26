@@ -20,7 +20,7 @@ func (s *Service) Run(ctx context.Context) {
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
 	nextPull := map[realm.TreeID]time.Time{}
-	expedited := map[realm.TreeID]time.Time{}
+	expedited := map[realm.TreeID]expedition{}
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for {
@@ -30,14 +30,32 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case tree := <-s.expedite:
-			now := s.now()
-			if at, ok := expedited[tree]; ok && now.Sub(at) < ExpediteInterval {
+			now, keys := s.now(), s.store.KeyGeneration()
+			last, ok := expedited[tree]
+			if !expediteDue(last, ok, now, keys) {
 				continue
 			}
-			expedited[tree] = now
+			expedited[tree] = expedition{at: now, keys: keys}
 			delete(nextPull, tree)
 		}
 	}
+}
+
+// expedition is when an exchange of a tree was last brought forward, and the
+// key generation then.
+type expedition struct {
+	at   time.Time
+	keys uint64
+}
+
+// expediteDue reports whether Expedite may bring an exchange forward again:
+// once per ExpediteInterval, or at once when the keys moved since the last
+// one. An exchange that brought this node a rotation came before the other
+// members' cards at the new epoch, and until a second one fetches them every
+// member looks behind and no path can be planned (a node behind a NAT
+// receives no push; 15 load/rotate-under-load).
+func expediteDue(last expedition, held bool, now time.Time, keys uint64) bool {
+	return !held || now.Sub(last.at) >= ExpediteInterval || last.keys != keys
 }
 
 // Expedite brings tree's next exchange forward (at most once per

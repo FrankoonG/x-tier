@@ -284,6 +284,28 @@ func TestLeaveIsExecutedByAnotherMember(t *testing.T) {
 	}
 }
 
+// TestLeaveWhoseReplyIsLostStillSucceeds: the member that executes a leave
+// revokes the leaver's account, and the data plane closes the connection
+// its reply travels on. The leaver must not report "no member reachable"
+// (multi/separate) when the rotation that removes it arrives.
+func TestLeaveWhoseReplyIsLostStillSucceeds(t *testing.T) {
+	_, id, a, b, c := threeMembers(t)
+	a.dropReplies.Store(true)
+	b.dropReplies.Store(true)
+	result, err := c.svc.Leave(context.Background(), id, false)
+	if err != nil || !result.Requested {
+		t.Fatalf("leave whose reply was lost: %+v %v", result, err)
+	}
+	if info, held := c.store.Realm(id); held && (info.Status == realmstate.StatusCurrent || info.Status == realmstate.StatusBehind) {
+		t.Fatalf("leaver is still a member: %+v", info)
+	}
+	a.dropReplies.Store(false)
+	b.dropReplies.Store(false)
+	for _, node := range []*testNode{a, b, c} {
+		node.wait()
+	}
+}
+
 func TestRotationDeliveryIsIdempotentAndOrdered(t *testing.T) {
 	_, id, a, b, _ := threeMembers(t)
 	first, err := a.store.Rotate(id, realmstate.View{})

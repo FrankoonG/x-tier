@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,6 +118,51 @@ func TestNativeRuleBlocksAndUnrelatedRevisionDoesNotRestartManagedListener(t *te
 	cfg.Rules = map[string]configstore.RoutingRule{"blocked": {Version: 1, ID: "blocked", Name: "Block user", Enabled: true, Priority: 1, Type: "all", Users: []string{"alice"}, Action: "block"}}
 	if err = plane.Apply(context.Background(), cfg); err != nil {
 		t.Fatal(err)
+	}
+	managedFlowRefused(t, cfg, target)
+}
+
+// TestPublicationDuringFlowDecisionDoesNotDropTheFlow: a route publication
+// waits for the read lock of a flow that is deciding its route and lands
+// while the flow matches the rules without the lock. A reload that does not
+// concern the flow's listener or user (soak/mixed-2h: a new transit
+// realisation) must not deny it; a reload that does still denies it.
+func TestPublicationDuringFlowDecisionDoesNotDropTheFlow(t *testing.T) {
+	plane, _, cfg := managedPlaneFixture(t)
+	target := startEchoOrigin(t)
+	var published atomic.Int32
+	plane.flowDecided = func() {
+		if published.Add(1) != 1 {
+			return
+		}
+		cfg.Revision++
+		cfg.Node.DisplayName = "published-during-decision"
+		if err := plane.Apply(context.Background(), cfg); err != nil {
+			t.Error(err)
+		}
+	}
+	before := plane.routes.Load()
+	conn, err := managedDial(t, cfg, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	assertConnEcho(t, conn, []byte("flow admitted across a publication"))
+	if published.Load() < 2 || plane.routes.Load() == before {
+		t.Fatalf("no publication landed during the decision: decisions=%d", published.Load())
+	}
+
+	// The same seam with a reload that blocks the user: denied.
+	published.Store(0)
+	plane.flowDecided = func() {
+		if published.Add(1) != 1 {
+			return
+		}
+		cfg.Revision++
+		cfg.Rules = map[string]configstore.RoutingRule{"blocked": {Version: 1, ID: "blocked", Name: "Block user", Enabled: true, Priority: 1, Type: "all", Users: []string{"alice"}, Action: "block"}}
+		if err := plane.Apply(context.Background(), cfg); err != nil {
+			t.Error(err)
+		}
 	}
 	managedFlowRefused(t, cfg, target)
 }

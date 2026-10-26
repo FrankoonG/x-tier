@@ -158,41 +158,47 @@ func (p *Plane) prepareUserFlow(parent context.Context, request xraybridge.UserR
 		}
 		flow.ctx = flow.user.Context()
 	}
-	routeID := inbound.DefaultRoute
-	flow.peer = inbound.DefaultPeer
-	if userID != "" {
-		if configured := inbound.UserPolicies[userID].RouteIntentID; configured != "" {
-			routeID = configured
-		}
-	}
-	decision := routingpolicy.Decision{}
 	// DNS and matcher admission must not hold the publication lock. Revalidate
-	// this exact table and concrete listener before publishing an outbound pin.
+	// the concrete listener and the table before publishing an outbound pin.
 	p.applyMu.RUnlock()
 	locked = false
-	if routes.policy != nil {
-		decision, err = routes.policy.Match(flow.ctx, routingpolicy.Request{InboundID: inbound.ID, UserID: userID, Network: network, Host: request.Target.Address.String(), Port: uint16(request.Target.Port)})
+	var routeID string
+	for attempt := 0; ; attempt++ {
+		var decided string
+		routeID, decided, err = decideUserRoute(flow.ctx, routes, inbound, userID, network, request)
 		if err != nil {
 			return flow, err
 		}
-	}
-	if decision.Matched {
-		switch decision.Action {
-		case "block":
-			return flow, errors.New("dataplane: destination blocked by routing rule")
-		case "direct":
-			routeID = ""
-			flow.peer = ""
-		case "route":
-			routeID = decision.RouteIntentID
-		default:
-			return flow, errors.New("dataplane: routing action unavailable")
+		if p.flowDecided != nil {
+			p.flowDecided()
 		}
-	}
-	p.applyMu.RLock()
-	locked = true
-	if p.routes.Load() != routes || !p.xray.ValidInboundContext(bound, metadata.Tag) || flow.ctx.Err() != nil {
-		return flow, userruntime.ErrDenied
+		p.applyMu.RLock()
+		locked = true
+		if !p.xray.ValidInboundContext(bound, metadata.Tag) || flow.ctx.Err() != nil {
+			return flow, userruntime.ErrDenied
+		}
+		current := p.routes.Load()
+		if current == routes {
+			flow.peer = decided
+			break
+		}
+		// A publication landed while the flow was being matched: it waited
+		// for this flow's read lock and took the table over in between. A
+		// reload that did not concern this listener or this user (a new
+		// transit realisation, another route) must not drop the flow, so
+		// decide again on the new table, with its rules. The listener and
+		// the user must still be the ones the flow was admitted with.
+		if current == nil {
+			return flow, userruntime.ErrDenied
+		}
+		next, ok := current.managed[metadata.Tag]
+		if !ok || attempt >= maxFlowRedecisions || next.Required != inbound.Required ||
+			(inbound.Required && next.Principals[metadata.User.Email] != userID) {
+			return flow, userruntime.ErrDenied
+		}
+		routes, inbound = current, next
+		p.applyMu.RUnlock()
+		locked = false
 	}
 	if routeID != "" {
 		binding, ok := routes.choices[routeID]
@@ -227,30 +233,101 @@ func (p *Plane) prepareUserFlow(parent context.Context, request xraybridge.UserR
 		}
 		flow.carrier = &rendradapter.CarrierBinding{Dial: func(ctx context.Context) (net.Conn, error) { return pin.Dial(ctx, rendradapter.CarrierTarget) }, Release: pin.Close}
 	} else {
-		p.applyMu.RUnlock()
-		locked = false
 		flow.port = uint16(request.Target.Port)
-		if routes.policy != nil {
-			flow.addresses, err = routes.policy.Resolve(flow.ctx, request.Target.Address.String())
-		} else {
-			var resolved []net.IP
-			resolved, err = net.DefaultResolver.LookupIP(flow.ctx, "ip", request.Target.Address.String())
-			for _, ip := range resolved {
-				if addr, ok := netip.AddrFromSlice(ip); ok {
-					flow.addresses = append(flow.addresses, addr.Unmap())
-				}
+		for attempt := 0; ; attempt++ {
+			if locked {
+				p.applyMu.RUnlock()
+				locked = false
 			}
-		}
-		if err != nil || len(flow.addresses) == 0 {
-			return flow, errors.New("dataplane: direct destination resolution failed")
-		}
-		p.applyMu.RLock()
-		locked = true
-		if p.routes.Load() != routes || !p.xray.ValidInboundContext(bound, metadata.Tag) || flow.ctx.Err() != nil {
-			return flow, userruntime.ErrDenied
+			flow.addresses, err = resolveDirect(flow.ctx, routes, request.Target.Address.String())
+			if err != nil || len(flow.addresses) == 0 {
+				return flow, errors.New("dataplane: direct destination resolution failed")
+			}
+			p.applyMu.RLock()
+			locked = true
+			if !p.xray.ValidInboundContext(bound, metadata.Tag) || flow.ctx.Err() != nil {
+				return flow, userruntime.ErrDenied
+			}
+			current := p.routes.Load()
+			if current == routes {
+				break
+			}
+			// As above: a publication during the lookup. The flow stays
+			// direct only if the new table still sends it direct.
+			if current == nil {
+				return flow, userruntime.ErrDenied
+			}
+			next, ok := current.managed[metadata.Tag]
+			if !ok || attempt >= maxFlowRedecisions || next.Required != inbound.Required ||
+				(inbound.Required && next.Principals[metadata.User.Email] != userID) {
+				return flow, userruntime.ErrDenied
+			}
+			p.applyMu.RUnlock()
+			locked = false
+			routeID, peer, err := decideUserRoute(flow.ctx, current, next, userID, network, request)
+			if err != nil {
+				return flow, err
+			}
+			if routeID != "" || peer != "" {
+				return flow, userruntime.ErrDenied
+			}
+			routes, inbound = current, next
 		}
 	}
 	return flow, nil
+}
+
+// resolveDirect resolves the destination of a direct flow, with the rules'
+// resolver when routes have rules.
+func resolveDirect(ctx context.Context, routes *routeTable, host string) ([]netip.Addr, error) {
+	if routes.policy != nil {
+		return routes.policy.Resolve(ctx, host)
+	}
+	resolved, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	var addresses []netip.Addr
+	for _, ip := range resolved {
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			addresses = append(addresses, addr.Unmap())
+		}
+	}
+	return addresses, err
+}
+
+// maxFlowRedecisions bounds how often a flow decides its route again because
+// a route publication replaced the table it was deciding on.
+const maxFlowRedecisions = 3
+
+// decideUserRoute is the route of a managed user's flow on routes: the
+// inbound's default, the user's own route, then the routing rules. It
+// returns the route intent ("" for none) and the default peer ("" when the
+// flow goes direct). It runs without applyMu: rules may resolve names.
+func decideUserRoute(ctx context.Context, routes *routeTable, inbound managedUserInbound, userID, network string, request xraybridge.UserRequest) (string, string, error) {
+	routeID, peer := inbound.DefaultRoute, inbound.DefaultPeer
+	if userID != "" {
+		if configured := inbound.UserPolicies[userID].RouteIntentID; configured != "" {
+			routeID = configured
+		}
+	}
+	if routes.policy == nil {
+		return routeID, peer, nil
+	}
+	decision, err := routes.policy.Match(ctx, routingpolicy.Request{InboundID: inbound.ID, UserID: userID, Network: network, Host: request.Target.Address.String(), Port: uint16(request.Target.Port)})
+	if err != nil {
+		return "", "", err
+	}
+	if !decision.Matched {
+		return routeID, peer, nil
+	}
+	switch decision.Action {
+	case "block":
+		return "", "", errors.New("dataplane: destination blocked by routing rule")
+	case "direct":
+		return "", "", nil
+	case "route":
+		return decision.RouteIntentID, peer, nil
+	default:
+		return "", "", errors.New("dataplane: routing action unavailable")
+	}
 }
 func finishUserFlow(flow preparedUserFlow) {
 	if flow.user != nil {

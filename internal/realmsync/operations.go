@@ -2,6 +2,7 @@ package realmsync
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -292,8 +293,42 @@ func (s *Service) deliverLeave(ctx context.Context, id realm.RealmID, request re
 		if err == nil {
 			return nil
 		}
+		if errors.Is(err, errNoReply) && s.awaitLeft(ctx, id, request.Epoch) {
+			// The member took the request and rotated this node out
+			// before its reply came back: the rotation removes the
+			// leaver's account, and the data plane closes the connection
+			// the reply travels on (11 §10.7). The record it pushes at
+			// once tells this node that it left.
+			return nil
+		}
 	}
 	return ErrUnreachable
+}
+
+// leaveConfirmWait bounds how long a leaver whose request went out but whose
+// reply was lost waits for the rotation that removes it (awaitLeft). The
+// member that served the request pushes that rotation at once.
+const leaveConfirmWait = 5 * time.Second
+
+// awaitLeft waits, at most leaveConfirmWait, until this node is no longer a
+// member of id at epoch: it left or was removed, or the realm moved past
+// the epoch the request was signed at. It reports whether that happened.
+func (s *Service) awaitLeft(ctx context.Context, id realm.RealmID, epoch realm.Epoch) bool {
+	wait, cancel := context.WithTimeout(ctx, leaveConfirmWait)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		info, ok := s.store.Realm(id)
+		if !ok || info.Epoch > epoch || (info.Status != realmstate.StatusCurrent && info.Status != realmstate.StatusBehind) {
+			return true
+		}
+		select {
+		case <-wait.Done():
+			return false
+		case <-tick.C:
+		}
+	}
 }
 
 // forget drops a tree's directory.

@@ -338,7 +338,7 @@ func (p *Planner) tryMapping(ctx context.Context, planning plan, key targetKey, 
 		p.mu.Lock()
 		state.listen, state.granted = "", time.Time{}
 		if ctx.Err() == nil && planning.gen == p.generation() {
-			p.unmappable[relayKey{tree: key.tree, node: relay.node}] = p.cfg.Now().Add(MappingUnreachableFor)
+			p.unmappable[relayKey{tree: key.tree, node: relay.node}] = unmappableMark{until: p.cfg.Now().Add(MappingUnreachableFor), gen: planning.gen}
 		}
 		p.mu.Unlock()
 		return route.Realisation{}, false, route.FallbackMappingUnreachable
@@ -374,8 +374,8 @@ func (p *Planner) tryNested(ctx context.Context, planning plan, key targetKey, r
 func (p *Planner) isUnmappable(tree realm.TreeID, node route.NodeID) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	until, ok := p.unmappable[relayKey{tree: tree, node: node}]
-	return ok && p.cfg.Now().Before(until)
+	mark, ok := p.unmappable[relayKey{tree: tree, node: node}]
+	return ok && p.cfg.Now().Before(mark.until) && mark.gen == p.generation()
 }
 
 // decide records an evaluation (13 §4.4): a new realisation replaces the
@@ -400,8 +400,20 @@ func (p *Planner) decide(key targetKey, choice route.Realisation, ok, parked, pe
 		}
 	}
 	if !ok {
-		later(now.Add(TrialFailureTTL))
+		if !t.decided {
+			later(now.Add(TrialFailureTTL))
+			p.mu.Unlock()
+			return
+		}
+		// The target cannot be planned right now though it had a way: right
+		// after a rotation this node adopted, every other member looks
+		// behind until its card at the new epoch arrives, and a node behind
+		// a NAT receives no push. Ask for an exchange and look again soon,
+		// not after a minute: the realisation it holds was most likely
+		// revoked with the old epoch (15 load/rotate-under-load).
+		later(now.Add(MappingPendingRetry))
 		p.mu.Unlock()
+		p.trouble(key.tree)
 		return
 	}
 	if choice.Shape != route.ShapeNone {
@@ -540,7 +552,7 @@ func (p *Planner) requestHandWritten(ctx context.Context, key mappingKey) (strin
 			}
 			if ctx.Err() == nil {
 				p.mu.Lock()
-				p.unmappable[relayKey{tree: key.tree, node: key.relay}] = p.cfg.Now().Add(MappingUnreachableFor)
+				p.unmappable[relayKey{tree: key.tree, node: key.relay}] = unmappableMark{until: p.cfg.Now().Add(MappingUnreachableFor), gen: planning.gen}
 				p.mu.Unlock()
 			}
 			return none(MappingUnreachableFor)
