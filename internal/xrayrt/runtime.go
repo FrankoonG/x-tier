@@ -407,6 +407,7 @@ func (r *Runtime) RetryCleanup() error {
 // them, which swaps them in place (RetainedInbounds) rather than restarting
 // the listener.
 func EquivalentInbounds(left, right []*core.InboundHandlerConfig) (bool, error) {
+	left, right = canonicalInbounds(left), canonicalInbounds(right)
 	leftWire, err := canonicalInboundWire(left)
 	if err != nil {
 		return false, err
@@ -424,6 +425,7 @@ func EquivalentInbounds(left, right []*core.InboundHandlerConfig) (bool, error) 
 // only the others before publishing new routing authority. A retained entry
 // is the previous config, so quiescing does not yet change its accounts.
 func RetainedInbounds(previous, next []*core.InboundHandlerConfig) []*core.InboundHandlerConfig {
+	previous, next = canonicalInbounds(previous), canonicalInbounds(next)
 	byTag := make(map[string]*core.InboundHandlerConfig, len(next))
 	for _, config := range next {
 		if config != nil {
@@ -475,6 +477,7 @@ func (r *Runtime) ReplaceInbounds(ctx context.Context, configs []*core.InboundHa
 	if ctx == nil {
 		return errors.New("xrayrt: nil inbound context")
 	}
+	configs = canonicalInbounds(configs)
 	wire, err := canonicalInboundWire(configs)
 	if err != nil {
 		return err
@@ -943,6 +946,28 @@ func validateInboundTag(tag string) error {
 		return validateGenerationTag(parts[2])
 	}
 	return validateGenerationTag(tag)
+}
+
+// canonicalInbounds returns configs cloned with every typed message
+// re-encoded deterministically. A typed message carries its value as bytes,
+// and protobuf encodes maps in no fixed order, so two builds of one inbound
+// (a SOCKS inbound with several accounts) compared unequal about half the
+// time: an apply that changed another inbound, or none, then rebuilt that
+// listener and refused connections for a moment (15 soak/mixed-2h: the
+// user SOCKS listener closed and bound again at every reload). A config
+// that does not canonicalize is kept as given.
+func canonicalInbounds(configs []*core.InboundHandlerConfig) []*core.InboundHandlerConfig {
+	cloned := cloneInboundConfigs(configs)
+	for index, config := range cloned {
+		if config == nil {
+			continue
+		}
+		canonical := proto.Clone(config).(*core.InboundHandlerConfig)
+		if canonicalizeMessage(canonical.ProtoReflect(), "inbound", 0) == nil {
+			cloned[index] = canonical
+		}
+	}
+	return cloned
 }
 
 func cloneInboundConfigs(configs []*core.InboundHandlerConfig) []*core.InboundHandlerConfig {
