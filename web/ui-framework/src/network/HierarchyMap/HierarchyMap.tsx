@@ -585,12 +585,22 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
         // titles) to hold them together: a docked drawer that narrowed the
         // map must not leave the rest of the chosen card's group under it.
         const fits = Math.min((s.width - FIT_MARGIN * 2) / union.width, (s.height - FIT_MARGIN * 2) / union.height);
-        const together = fits >= current || fits >= Math.max(minZoom, hiddenBelow);
-        const zoom = together ? Math.min(current, fits) : current;
+        const legible = Math.max(minZoom, hiddenBelow);
+        const together = fits >= current || fits >= legible;
+        let zoom = together ? Math.min(current, fits) : current;
         const r = together ? union : last;
+        // No group cut in half at a side edge when the whole tree's width
+        // fits at a legible zoom: a docked drawer that narrowed the map
+        // left the outer realms half under the edge (web/handoff-view,
+        // web/flow-on-map). Across, the tree is centred; down, the chosen
+        // cards are.
+        const content = layoutRef.current.content;
+        const across = content.width > 0 ? (s.width - FIT_MARGIN * 2) / content.width : 0;
+        const wide = across >= legible;
+        if (wide) zoom = Math.min(zoom, across);
         return {
           zoom,
-          x: Math.round(s.width / 2 - (r.x + r.width / 2) * zoom),
+          x: Math.round(wide ? s.width / 2 - (content.x + content.width / 2) * zoom : s.width / 2 - (r.x + r.width / 2) * zoom),
           y: Math.round(s.height / 2 - (r.y + r.height / 2) * zoom),
         };
       });

@@ -138,12 +138,23 @@
     white-space: nowrap;
   }
 
+  /* A note sits on its own line under the state. Beside it, as one more
+   * flex item, it took the column's min-content width and broke one word
+   * per line in a narrow drawer. Its minimum is a short phrase: the column
+   * keeps that much, and a longer note wraps into balanced lines. */
+  .stratum-capability-grid__cell-inner:has(> .stratum-capability-grid__cell-note) {
+    flex-wrap: wrap;
+  }
+
   .stratum-capability-grid__cell-note {
     display: block;
+    flex-basis: 100%;
+    min-inline-size: 18ch;
     margin-top: var(--stratum-space-1);
     font-size: var(--stratum-text-2xs);
     color: var(--stratum-text-subtle);
     white-space: normal;
+    text-wrap: balance;
   }
 
   /* -- State paint ----------------------------------------------------------
