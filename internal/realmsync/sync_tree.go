@@ -202,6 +202,9 @@ func (s *Service) syncUp(ctx context.Context, tree realm.TreeID) {
 			continue
 		}
 		err = s.exchangeUp(ctx, tree, parent, sess)
+		if err == nil && s.collectHandovers(ctx, tree, sess) {
+			_ = s.exchangeUp(ctx, tree, parent, sess)
+		}
 		_ = sess.Close()
 		var remote *ErrRemote
 		if err == nil || errors.As(err, &remote) || ctx.Err() != nil {

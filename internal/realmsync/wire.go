@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
+	"github.com/FrankoonG/x-tier/internal/identity"
 	"github.com/FrankoonG/x-tier/internal/realm"
 	"github.com/FrankoonG/x-tier/internal/realm/realmstate"
 	"github.com/FrankoonG/x-tier/internal/realmdir"
@@ -27,6 +28,11 @@ const (
 	// PathTree carries a release or dissolution request across a parent
 	// link (11 §11.3).
 	PathTree = "/v1/sync/tree"
+	// PathHandovers hands a member the keys sealed to it on request: one
+	// that nobody can dial (behind a NAT, or refused by a firewall) is
+	// never reached by the hand-over push, and only pulls (11 §10.6,
+	// §11.2; 12 §2.1).
+	PathHandovers = "/v1/sync/handovers"
 )
 
 // Wire limits. A request carries at most one directory batch
@@ -104,6 +110,27 @@ type PushResponse struct {
 	Handovers int             `json:"handovers,omitempty"`
 	Taken     []realm.RealmID `json:"taken,omitempty"`
 	Epoch     realm.Epoch     `json:"epoch"`
+}
+
+// HandoversRequest asks the serving node for a hand-over of the keys it
+// holds that node, a member of the realm the account proves (the grantee,
+// for a grant account), should hold and is not known to hold. Taken
+// confirms the copies node took from records this node handed it before.
+type HandoversRequest struct {
+	Node  identity.NodeID `json:"node_id"`
+	Taken []HandoverTaken `json:"taken,omitempty"`
+}
+
+// HandoverTaken names the realms node took from one hand-over record.
+type HandoverTaken struct {
+	Record realmstate.HandoverRecord `json:"record"`
+	Realms []realm.RealmID           `json:"realms"`
+}
+
+// HandoversResponse carries at most one hand-over record, sealed to the
+// node the request names only.
+type HandoversResponse struct {
+	Handovers []realmstate.HandoverRecord `json:"handovers"`
 }
 
 // TreeDelivery carries a signed release or dissolution request (11 §11.3).
