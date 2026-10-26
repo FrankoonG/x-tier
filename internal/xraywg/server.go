@@ -80,7 +80,11 @@ func Wrap(config *upstream.DeviceConfig) (*Config, error) {
 	if _, _, err := deviceSettings(config); err != nil {
 		return nil, err
 	}
-	payload, err := proto.Marshal(config)
+	// Deterministic: the wrapped bytes are compared to tell an unchanged
+	// listener from a changed one, and a map (the accounts) encodes in no
+	// fixed order otherwise (15 soak/mixed-2h: the user SOCKS listener
+	// closed and bound again at every reload).
+	payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(config)
 	if err != nil {
 		return nil, errors.New("managed WireGuard configuration encoding failed")
 	}

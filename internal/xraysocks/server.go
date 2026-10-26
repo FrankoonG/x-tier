@@ -65,7 +65,11 @@ func Wrap(c *upstream.ServerConfig) (*Config, error) {
 			return nil, ErrConfiguration
 		}
 	}
-	raw, err := proto.Marshal(c)
+	// Deterministic: the wrapped bytes are compared to tell an unchanged
+	// listener from a changed one, and a map (the accounts) encodes in no
+	// fixed order otherwise (15 soak/mixed-2h: the user SOCKS listener
+	// closed and bound again at every reload).
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(c)
 	if err != nil {
 		return nil, ErrConfiguration
 	}
