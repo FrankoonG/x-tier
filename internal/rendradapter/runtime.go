@@ -683,7 +683,7 @@ func (r *Runtime) DialWithCarrier(ctx context.Context, peerTag string, target De
 		interrupt()
 		return nil, net.ErrClosed
 	}
-	forget = r.observe("client", conn)
+	forget = r.observe("client", conn, labelOf(binding))
 	r.clients[tracked] = struct{}{}
 	r.clientsWG.Add(1)
 	r.totalClient.Add(1)
