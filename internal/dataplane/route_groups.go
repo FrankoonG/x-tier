@@ -52,7 +52,7 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 				return nil, net.ErrClosed
 			}
 			return first.Dial(attempt, rendradapter.CarrierTarget)
-		}, Release: release}
+		}, Release: release, Terminal: binding.TerminalNodeID}
 		return raw, nil
 	}
 	// A session ends once every lane it may use is gone for good (a mapped
@@ -60,7 +60,7 @@ func (p *Plane) routeCarrierLocked(ctx context.Context, routes *routeTable, bind
 	// Rendr's NoPathGrace runs out: the application reconnects at once and
 	// its new session takes the route's current lanes.
 	authority, stopExpiry := untilLanesExpire(ctx, binding.Lanes)
-	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, Authority: authority,
+	group := &rendradapter.CarrierBinding{Name: binding.ID, Strategy: binding.Strategy, Authority: authority, Terminal: binding.TerminalNodeID,
 		Release: func() error { stopExpiry(); return release() }}
 	for index, lane := range binding.Lanes {
 		pin := first

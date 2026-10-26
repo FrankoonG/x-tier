@@ -28,6 +28,10 @@ type CarrierBinding struct {
 	// (see cloneCarrierGroup).
 	Name     string
 	Strategy string
+	// Terminal names, on the root binding, the node the route ends at as
+	// configured, for the flow's observation only (Flows): it is never an
+	// authority, and Rendr binds the session to whichever instance answers.
+	Terminal string
 	Children []*CarrierBinding
 	// FateGroup is a leaf's rendr Props.FateGroup: leaves through a common
 	// intermediate node fail together (13 §9.4). At most 64 bytes.

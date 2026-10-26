@@ -29,19 +29,39 @@ type ObservedPath struct {
 	DeathCause      string    `json:"death_cause,omitempty"`
 }
 type ObservedFlow struct {
-	ID              string         `json:"id"`
-	Direction       string         `json:"direction"`
-	State           string         `json:"state"`
-	PeerRuntime     string         `json:"peer_runtime"`
-	StatsAvailable  bool           `json:"stats_available"`
-	MigrationCount  *uint64        `json:"migration_count,omitempty"`
-	DuplicateFrames *uint64        `json:"duplicate_frames,omitempty"`
-	DuplicateBytes  *uint64        `json:"duplicate_bytes,omitempty"`
-	CreatedAt       time.Time      `json:"created_at,omitempty"`
-	RootAckedBytes  *uint64        `json:"root_acked_application_bytes,omitempty"`
-	Mode            string         `json:"mode,omitempty"`
-	Kind            string         `json:"kind,omitempty"`
-	Paths           []ObservedPath `json:"paths"`
+	ID              string    `json:"id"`
+	Direction       string    `json:"direction"`
+	State           string    `json:"state"`
+	PeerRuntime     string    `json:"peer_runtime"`
+	StatsAvailable  bool      `json:"stats_available"`
+	MigrationCount  *uint64   `json:"migration_count,omitempty"`
+	DuplicateFrames *uint64   `json:"duplicate_frames,omitempty"`
+	DuplicateBytes  *uint64   `json:"duplicate_bytes,omitempty"`
+	CreatedAt       time.Time `json:"created_at,omitempty"`
+	RootAckedBytes  *uint64   `json:"root_acked_application_bytes,omitempty"`
+	Mode            string    `json:"mode,omitempty"`
+	Kind            string    `json:"kind,omitempty"`
+	// Route and TerminalNode are, for a client flow dialled on a route, the
+	// route's ID and the node it ends at as configured (16 §4.6: the flow
+	// drawer opens the map at that node). An accepted flow has neither: the
+	// inbound knows the realm and tier, not the node (10 §4.5).
+	Route        string         `json:"route,omitempty"`
+	TerminalNode string         `json:"terminal_node,omitempty"`
+	Paths        []ObservedPath `json:"paths"`
+}
+
+// flowLabel is what the dial knew of a client flow's route.
+type flowLabel struct {
+	route    string
+	terminal string
+}
+
+// labelOf reads a dialled flow's route from its binding.
+func labelOf(binding *CarrierBinding) flowLabel {
+	if binding == nil {
+		return flowLabel{}
+	}
+	return flowLabel{route: binding.Name, terminal: binding.Terminal}
 }
 
 type sessionStatusReporter interface {
@@ -51,16 +71,21 @@ type sessionStatusReporter interface {
 type observedSession struct {
 	session any
 	since   time.Time
+	label   flowLabel
 }
 
-func (r *Runtime) observe(direction string, c interface{ ID() rendr.SessionID }) func() {
+func (r *Runtime) observe(direction string, c interface{ ID() rendr.SessionID }, labels ...flowLabel) func() {
 	id := c.ID()
 	key := direction + ":" + hex.EncodeToString(id[:])
 	r.observedMu.Lock()
 	if r.observed == nil {
 		r.observed = map[string]observedSession{}
 	}
-	r.observed[key] = observedSession{session: c, since: time.Now().UTC()}
+	value := observedSession{session: c, since: time.Now().UTC()}
+	if len(labels) > 0 {
+		value.label = labels[0]
+	}
+	r.observed[key] = value
 	r.observedMu.Unlock()
 	return func() { r.observedMu.Lock(); delete(r.observed, key); r.observedMu.Unlock() }
 }
@@ -102,6 +127,7 @@ func (r *Runtime) Flows() []ObservedFlow {
 			ID: hex.EncodeToString(status.ID[:]), Direction: direction, State: status.State.String(),
 			PeerRuntime: hex.EncodeToString(status.PeerInstance[:]), StatsAvailable: true,
 			CreatedAt: value.since, Mode: status.Mode.String(), Kind: status.Kind.String(), Paths: []ObservedPath{},
+			Route: value.label.route, TerminalNode: value.label.terminal,
 		}
 		migrations := status.Migrations.Death + status.Migrations.Quality + status.Migrations.Explicit
 		view.MigrationCount = &migrations
