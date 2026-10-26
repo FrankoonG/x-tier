@@ -45,28 +45,28 @@ export function Realms() {
   const columns: TableColumn<RealmTreeRow>[] = [
     { key: 'realm', header: t('realm.col.realm'), cell: ({ realm }) => (
       <Row gap="var(--stratum-space-4)" wrap={false}>
-        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{realm.name || shortRealmId(realm.realm_id)}</strong>
-        <Code variant="plain" style={{ color: 'var(--stratum-text-muted)' }}>{shortRealmId(realm.realm_id)}</Code>
+        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{realm.name || shortRealmId(realm.realm_id)}</strong>
+        <Code variant="plain" breakAll={false} style={{ color: 'var(--stratum-text-muted)', whiteSpace: 'nowrap' }}>{shortRealmId(realm.realm_id)}</Code>
       </Row>
     ) },
-    { key: 'tier', header: t('realm.col.tier'), width: 190, cell: ({ realm }) => realm.status === 'kicked'
+    { key: 'tier', header: t('realm.col.tier'), width: '15%', cell: ({ realm }) => realm.status === 'kicked'
       ? <Badge size="sm" variant="danger">{t('realm.status.kicked')}</Badge>
       : realm.status === 'left'
         ? <Badge size="sm" variant="neutral">{t('realm.status.left')}</Badge>
         : realm.tier
           ? <TierBadge fields={realm} firstHopName={realm.first_hop_realm ? names.get(realm.first_hop_realm) : undefined} compact />
           : <Absent /> },
-    { key: 'members', header: t('realm.col.members'), width: 200, cell: ({ realm }) => <RealmMembersCell realm={realm} /> },
-    { key: 'epoch', header: t('realm.col.epoch'), width: 190, cell: ({ realm }) => <RealmEpochCell realm={realm} /> },
-    { key: 'lastLayer', header: t('realm.col.lastLayer'), width: 110, cell: ({ realm }) => realm.last_layer
+    { key: 'members', header: t('realm.col.members'), width: '13%', cell: ({ realm }) => <RealmMembersCell realm={realm} /> },
+    { key: 'epoch', header: t('realm.col.epoch'), width: '12%', cell: ({ realm }) => <RealmEpochCell realm={realm} /> },
+    { key: 'lastLayer', header: t('realm.col.lastLayer'), width: '9%', cell: ({ realm }) => realm.last_layer
       ? <Tag size="sm" variant="warning">{t('realm.lastLayer')}</Tag> : <Absent /> },
-    { key: 'event', header: t('realm.col.latestEvent'), width: 220, cell: ({ realm }) => {
+    { key: 'event', header: t('realm.col.latestEvent'), width: '20%', cell: ({ realm }) => {
       const event = realm.latest_event;
       if (!event) return <Absent />;
       const kind = eventKindKey(event.kind);
       return (
         <Row gap="var(--stratum-space-3)" wrap={false}>
-          <span>{kind ? t(kind) : event.kind}</span>
+          <span style={{ whiteSpace: 'nowrap' }}>{kind ? t(kind) : event.kind}</span>
           <Timestamp value={event.at} display="relative" size="sm" muted />
         </Row>
       );
