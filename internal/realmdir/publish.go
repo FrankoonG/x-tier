@@ -80,8 +80,17 @@ func (d Directory) Publish(ctx context.Context, env Env, signer addressbook.Reco
 // Republish lists what node should sign again after home moved to a new
 // epoch (12 §3.3, §3.4): its own profile, presence and inbound locators
 // still under an older epoch, and the carried display name and parent link
-// when node may write them and no key holder has rewritten them yet. The
-// carried values restart at version 1.
+// when node may write them and no key holder has rewritten them yet, or
+// only with an older version than this node carried.
+//
+// A carried value keeps its version (12 §3.4 restarts it at 1; that lost
+// marks): a holder that wrote a newer mark just before the rotation, or saw
+// one, carries it, while a holder that had not seen it yet carries the
+// older value. Rewritten both at version 1, the older value could win on
+// the signer and the mark was gone for good, as a record under the old
+// epoch is no longer taken (15 via/double-handoff: B marked C as the
+// rotations of A's mark of B ran, and B kept D's key). With the versions
+// kept, the newer write wins at the new epoch as it did at the old one.
 func (d Directory) Republish(env Env, home realm.RealmID, node identity.NodeID) ([]Payload, error) {
 	if !d.valid() || !env.valid() {
 		return nil, ErrInvalid
@@ -92,11 +101,20 @@ func (d Directory) Republish(env Env, home realm.RealmID, node identity.NodeID) 
 		return nil, ErrInvalid
 	}
 	var out []Payload
-	rewritten := map[addressbook.Kind]bool{}
+	// The greatest version written under the current epoch by a stream
+	// that counts, per realm-level kind.
+	current := map[addressbook.Kind]uint64{}
+	written := map[addressbook.Kind]bool{}
 	for _, r := range f.records {
 		if r.view.Header.RealmEpoch == f.epoch {
 			if a.eligible[r.view.Header.StreamID] {
-				rewritten[r.view.Header.Kind] = true
+				written[r.view.Header.Kind] = true
+				switch payload := r.payload.(type) {
+				case RealmInfo:
+					current[addressbook.RealmInfo] = max(current[addressbook.RealmInfo], payload.Version)
+				case ChildLink:
+					current[addressbook.ChildLink] = max(current[addressbook.ChildLink], payload.Version)
+				}
 			}
 			continue
 		}
@@ -108,14 +126,26 @@ func (d Directory) Republish(env Env, home realm.RealmID, node identity.NodeID) 
 			out = append(out, r.payload)
 		}
 	}
-	if info := a.info[home]; info != nil && !rewritten[addressbook.RealmInfo] && a.keyHolder(home, node) {
+	// What this node carried into the current epoch, if it followed the
+	// rotation that started it.
+	var carry carried
+	if c := a.carryOf(home); c != nil && c.Epoch == f.epoch {
+		carry = *c
+	}
+	info := a.info[home]
+	if written[addressbook.RealmInfo] {
+		info = carry.Info
+	}
+	if info != nil && (!written[addressbook.RealmInfo] || info.Version > current[addressbook.RealmInfo]) && a.keyHolder(home, node) {
 		copy := *info
-		copy.Version = 1
 		out = append(out, copy)
 	}
-	if link := a.link[home]; link != nil && !rewritten[addressbook.ChildLink] && a.member(link.ParentRealmID, node) {
+	link := a.link[home]
+	if written[addressbook.ChildLink] {
+		link = carry.Link
+	}
+	if link != nil && (!written[addressbook.ChildLink] || link.Version > current[addressbook.ChildLink]) && a.member(link.ParentRealmID, node) {
 		copy := *link
-		copy.Version = 1
 		out = append(out, copy)
 	}
 	return out, nil

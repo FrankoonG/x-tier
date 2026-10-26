@@ -320,7 +320,8 @@ func TestRotationCarriesTheLastLayerMarkOfARemovedWriter(t *testing.T) {
 	var rewrite Payload
 	for _, payload := range todo {
 		if link, ok := payload.(ChildLink); ok {
-			if link.Version != 1 || !link.LastLayer || link.ParentRealmID != x.P {
+			// The rewrite keeps the carried version (Republish).
+			if link.Version != 3 || !link.LastLayer || link.ParentRealmID != x.P {
 				t.Fatalf("carried link rewritten as %+v", link)
 			}
 			rewrite = link
