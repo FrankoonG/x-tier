@@ -3607,6 +3607,14 @@ export const en = {
   'transit.scope.tree': 'Tree transit',
   'transit.scope.treeProvided': 'A realm below uses this node with its forward grant.',
   'transit.scope.treeUsing': 'This node uses a node above it with its own forward grant.',
+  'flows.field.id': 'Flow ID',
+  'flows.field.route': 'Route',
+  'flows.field.terminal': 'Ends at',
+  'flows.field.migrations': 'Migrations',
+  'flows.drawerTitle': 'Flow {id}',
+  'flows.drawerClient': 'An outgoing flow this node dialled.',
+  'flows.drawerAccepted': 'A flow another node opened to this one.',
+  'flows.showOnMap': 'Show on map',
 } as const;
 
 export type MessageKey = keyof typeof en;

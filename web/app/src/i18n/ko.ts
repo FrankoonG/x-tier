@@ -3607,4 +3607,12 @@ export const ko: Dictionary = {
   'transit.scope.tree': '트리 내 중계',
   'transit.scope.treeProvided': '아래 영역이 전달 권한으로 이 노드를 중계로 씁니다.',
   'transit.scope.treeUsing': '이 노드가 자신의 전달 권한으로 위쪽 노드를 중계로 씁니다.',
+  'flows.field.id': '플로 ID',
+  'flows.field.route': '경로',
+  'flows.field.terminal': '종착 노드',
+  'flows.field.migrations': '이동 횟수',
+  'flows.drawerTitle': '플로 {id}',
+  'flows.drawerClient': '이 노드가 연 나가는 플로입니다.',
+  'flows.drawerAccepted': '다른 노드가 이 노드로 연 플로입니다.',
+  'flows.showOnMap': '지도에서 보기',
 };

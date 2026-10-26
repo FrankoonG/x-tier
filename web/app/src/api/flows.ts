@@ -34,6 +34,9 @@ export interface ObservedFlow {
   /** RFC 3339; the zero time means not reported. */
   created_at?: string;
   root_acked_application_bytes?: number;
+  /** A client flow dialled on a route: the route and the node it ends at. */
+  route?: string;
+  terminal_node?: string;
   paths: ObservedPath[];
 }
 

@@ -1,5 +1,5 @@
 /* Pure presentation logic for the Flows page: no React, unit-tested. */
-import type { ObservedPath } from '../../api/flows.ts';
+import type { ObservedFlow, ObservedPath } from '../../api/flows.ts';
 
 export type StateTone = 'success' | 'warning' | 'danger' | 'neutral';
 
@@ -64,4 +64,9 @@ export function clampCursor(cursor: number, total: number, limit: number): numbe
 /** A long hex ID shortened for a table cell; the full value stays copyable. */
 export function shortHex(id: string, keep = 8): string {
   return id.length > keep * 2 + 1 ? `${id.slice(0, keep)}…${id.slice(-4)}` : id;
+}
+
+/** A flow's row key: an ID is unique per direction only. */
+export function flowKey(flow: Pick<ObservedFlow, 'direction' | 'id'>): string {
+  return `${flow.direction}:${flow.id}`;
 }

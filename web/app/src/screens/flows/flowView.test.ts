@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ObservedPath } from '../../api/flows.ts';
 import {
-  clampCursor, cursorOfPage, hasQuality, lossPercent, nsToMs, observedTime, orderedPaths, pageCount, pageOfCursor, shortHex, stateLabel, stateTone,
+  clampCursor, cursorOfPage, flowKey, hasQuality, lossPercent, nsToMs, observedTime, orderedPaths, pageCount, pageOfCursor, shortHex, stateLabel, stateTone,
 } from './flowView.ts';
 
 test('unset Go times and absent metrics are not observed, never zero', () => {
@@ -44,4 +44,9 @@ test('cursor pages', () => {
   assert.equal(clampCursor(0, 0, 32), 0);
   assert.equal(shortHex('0123456789abcdef0123456789abcdef'), '01234567…cdef');
   assert.equal(shortHex('abc'), 'abc');
+});
+
+test('a flow is keyed by direction and ID: the same ID can come back the other way', () => {
+  assert.equal(flowKey({ direction: 'client', id: 'ab' }), 'client:ab');
+  assert.notEqual(flowKey({ direction: 'client', id: 'ab' }), flowKey({ direction: 'accepted', id: 'ab' }));
 });

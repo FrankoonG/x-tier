@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Badge, Button, ByteSize, Code, CopyButton, DataTable, EmptyState, Latency, PageHeader, Pagination, Row, Screen,
+  Badge, Button, ByteSize, Code, CopyButton, DataTable, DescriptionList, Drawer, EmptyState, Latency, PageHeader, Pagination, Row, Screen,
   Switch, Timestamp, Tooltip, VisuallyHidden,
 } from '@stratum/ui';
-import type { DataTableColumn } from '@stratum/ui';
+import type { DataTableColumn, DescriptionItem } from '@stratum/ui';
+import { getRealmTrees, type TreeList } from '../api/realms';
+import { useNavigate } from '../shell/view';
+import { shortNodeId } from './realms/realmView';
 import { FLOW_PAGE_LIMIT, getFlows, type FlowsResponse, type ObservedFlow, type ObservedPath } from '../api/flows';
 import { useControl } from '../state/store';
 import { useDomainRead } from '../state/useDomainRead';
@@ -11,7 +14,7 @@ import { useTablePrefs } from '../state/useTablePrefs';
 import { FailureNotice } from '../components/FailureNotice';
 import { Muted } from './rules/Facts';
 import {
-  clampCursor, cursorOfPage, hasQuality, lossPercent, nsToMs, observedTime, orderedPaths, pageCount, pageOfCursor, shortHex, stateLabel, stateTone,
+  clampCursor, cursorOfPage, flowKey, hasQuality, lossPercent, nsToMs, observedTime, orderedPaths, pageCount, pageOfCursor, shortHex, stateLabel, stateTone,
 } from './flows/flowView';
 import { useT, type MessageKey } from '../i18n';
 
@@ -50,6 +53,15 @@ function PathLine({ path }: { path: ObservedPath }) {
   );
 }
 
+/** The tree whose map shows node, and its name there; null when no tree this node is in lists it. */
+function terminalOf(trees: TreeList | null | undefined, node: string): { tree: string; name: string } | null {
+  for (const view of trees?.trees ?? []) {
+    const found = view.nodes.find((n) => n.node_id === node);
+    if (found) return { tree: view.tree, name: found.display_name || shortNodeId(found.node_id) };
+  }
+  return null;
+}
+
 export function Flows() {
   const { daemon, daemonError } = useControl();
   const { t } = useT();
@@ -59,6 +71,11 @@ export function Flows() {
   // on its own only while Live is on (A-015).
   const read = useDomainRead<FlowsResponse>('flows', () => getFlows(cursor), [cursor]);
   const prefs = useTablePrefs('flows');
+  // The trees this node is in: they name the node a flow ends at and say
+  // which tree's map shows it (16 §4.6).
+  const trees = useDomainRead<TreeList>('realm-trees', () => getRealmTrees(), []);
+  const navigate = useNavigate();
+  const [open, setOpen] = useState<string | null>(null);
   const page = read.failure ? null : read.data?.flows ?? null;
   const notObserved = read.failure && NOT_OBSERVED[read.failure.code] ? t(NOT_OBSERVED[read.failure.code]!) : null;
 
@@ -110,6 +127,35 @@ export function Flows() {
       : <Tooltip trigger={<span tabIndex={0}><Muted>—</Muted></span>}>{t(flow.stats_available ? 'flows.notAttributable' : 'flows.statsNotObserved')}</Tooltip> },
   ];
 
+  const chosen = page?.items.find((flow) => flowKey(flow) === open) ?? null;
+  const terminal = chosen?.terminal_node ? terminalOf(trees.data, chosen.terminal_node) : null;
+  const detail = (flow: ObservedFlow): DescriptionItem[] => {
+    const created = observedTime(flow.created_at);
+    const items: DescriptionItem[] = [
+      { key: 'id', label: t('flows.field.id'), value: (
+        <Row gap="var(--stratum-space-2)" wrap={false} align="center">
+          <Code variant="plain" title={flow.id}>{shortHex(flow.id)}</Code>
+          <CopyButton value={flow.id} size="xs" variant="ghost" label={t('flows.copyId')} />
+        </Row>
+      ) },
+      { key: 'direction', label: t('flows.col.direction'), value: DIRECTION[flow.direction] ? t(DIRECTION[flow.direction]!) : flow.direction },
+      { key: 'state', label: t('flows.col.state'), value: <Badge size="sm" variant={stateTone(flow.state)} dot>{stateLabel(flow.state)}</Badge> },
+    ];
+    if (flow.route) items.push({ key: 'route', label: t('flows.field.route'), value: <Code variant="plain">{flow.route}</Code> });
+    if (flow.terminal_node) items.push({ key: 'terminal', label: t('flows.field.terminal'), value: terminal
+      ? <Row gap="var(--stratum-space-3)" wrap={false}><span>{terminal.name}</span><Code variant="plain" style={{ color: 'var(--stratum-text-muted)' }}>{shortNodeId(flow.terminal_node)}</Code></Row>
+      : <Code variant="plain">{shortNodeId(flow.terminal_node)}</Code> });
+    items.push({ key: 'peer', label: t('flows.col.peer'), value: flow.peer_runtime
+      ? <Code variant="plain" title={flow.peer_runtime}>{shortHex(flow.peer_runtime)}</Code> : <Muted>{t('flows.notReported')}</Muted> });
+    items.push({ key: 'created', label: t('flows.col.created'), value: created ? <Timestamp value={created} display="absolute" size="sm" /> : <Muted>{t('flows.notReported')}</Muted> });
+    if (flow.root_acked_application_bytes !== undefined) items.push({ key: 'delivered', label: t('flows.col.delivered'), value: <ByteSize bytes={flow.root_acked_application_bytes} size="sm" /> });
+    if (flow.migration_count !== undefined) items.push({ key: 'migrations', label: t('flows.field.migrations'), value: String(flow.migration_count) });
+    items.push({ key: 'paths', label: t('flows.col.paths'), value: flow.paths.length
+      ? <div style={{ display: 'grid', gap: 'var(--stratum-space-3)' }}>{orderedPaths(flow.paths).map((path) => <PathLine key={path.id} path={path} />)}</div>
+      : <Muted>{t('flows.noPaths')}</Muted> });
+    return items;
+  };
+
   const total = page?.total ?? null;
   const pages = total === null ? 1 : pageCount(total, FLOW_PAGE_LIMIT);
   const daemonAbsent = !!daemonError || notObserved !== null;
@@ -123,7 +169,8 @@ export function Flows() {
 
       {/* The daemon pages flows, so the table shows one page as read and the
         * page controls below move the read, not a slice of it. */}
-      <DataTable data={page?.items ?? []} columns={columns} rowKey={(flow) => `${flow.direction}:${flow.id}`} {...prefs} stackBelow={720}
+      <DataTable data={page?.items ?? []} columns={columns} rowKey={flowKey} {...prefs} stackBelow={720}
+        onRowClick={(flow) => setOpen(flowKey(flow))} activeRowKey={open}
         pagination={false} loading={read.pristine && read.loading} aria-label={t('flows.table')}
         emptyState={<EmptyState headingLevel={2} size="sm"
           title={t(page ? 'flows.empty.none' : 'flows.notObserved')}
@@ -135,6 +182,19 @@ export function Flows() {
           renderSummary={({ totalItems }) => t('flows.range', { from: cursor + 1, to: cursor + page.items.length, total: totalItems ?? page.total })}
           label={t('flows.pages')} />
       )}
+      {/* Read-only: a flow has no writes. Its one action is navigation to
+        * the map at the node it ends at, with the way drawn (R6, 16 §4.6). */}
+      <Drawer open={chosen !== null} onOpenChange={(next) => !next && setOpen(null)} side="right" size="md"
+        title={chosen ? t('flows.drawerTitle', { id: shortHex(chosen.id) }) : ''}
+        description={chosen ? t(chosen.direction === 'accepted' ? 'flows.drawerAccepted' : 'flows.drawerClient') : undefined}
+        actions={terminal && chosen?.terminal_node ? (
+          <Button size="sm" variant="default"
+            onClick={() => navigate('map', null, `tree=${encodeURIComponent(terminal.tree)}&node=${encodeURIComponent(chosen.terminal_node!)}`)}>
+            {t('flows.showOnMap')}
+          </Button>
+        ) : undefined}>
+        {chosen && <DescriptionList layout="inline" labelWidth="8rem" items={detail(chosen)} />}
+      </Drawer>
     </Screen>
   );
 }

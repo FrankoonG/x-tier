@@ -3607,4 +3607,12 @@ export const zh: Dictionary = {
   'transit.scope.tree': '树内中转',
   'transit.scope.treeProvided': '下层的域用它的转发授权把本节点当中转。',
   'transit.scope.treeUsing': '本节点用自己的转发授权把上层的节点当中转。',
+  'flows.field.id': '流 ID',
+  'flows.field.route': '线路',
+  'flows.field.terminal': '终点',
+  'flows.field.migrations': '迁移次数',
+  'flows.drawerTitle': '流 {id}',
+  'flows.drawerClient': '本节点发起的出向流。',
+  'flows.drawerAccepted': '其他节点连入本节点的流。',
+  'flows.showOnMap': '在地图中显示',
 };
