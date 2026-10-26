@@ -45,3 +45,29 @@ func TestExpediteBringsTheExchangeForward(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// An exchange that brought this node a rotation came before the other
+// members' cards at the new epoch, so a second Expedite right after is
+// honoured when the keys moved since the first; otherwise one per
+// ExpediteInterval (15 load/rotate-under-load).
+func TestExpediteAgainOnlyAfterTheKeysMoved(t *testing.T) {
+	at := time.Date(2026, 10, 27, 0, 0, 0, 0, time.UTC)
+	last := expedition{at: at, keys: 7}
+	cases := []struct {
+		name string
+		ok   bool
+		at   time.Time
+		keys uint64
+		want bool
+	}{
+		{"first", false, at, 7, true},
+		{"too soon", true, at.Add(ExpediteInterval - time.Second), 7, false},
+		{"keys moved", true, at.Add(time.Second), 8, true},
+		{"interval passed", true, at.Add(ExpediteInterval), 7, true},
+	}
+	for _, c := range cases {
+		if got := expediteDue(last, c.ok, c.at, c.keys); got != c.want {
+			t.Errorf("%s: due %v, want %v", c.name, got, c.want)
+		}
+	}
+}
