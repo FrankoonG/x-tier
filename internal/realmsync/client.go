@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -45,8 +47,17 @@ func (c *session) call(ctx context.Context, path string, request, response any) 
 	if err := writeRequest(c.writer, path, request); err != nil {
 		return err
 	}
-	return readResponse(c.reader, response)
+	err := readResponse(c.reader, response)
+	var remote *ErrRemote
+	if err != nil && !errors.As(err, &remote) {
+		return fmt.Errorf("%w: %w", errNoReply, err)
+	}
+	return err
 }
+
+// errNoReply reports a request that was sent in full but whose reply never
+// arrived or could not be read: the peer may have acted on it.
+var errNoReply = errors.New("realmsync: the request was sent but no reply was read")
 
 // peer is one other node of a realm with the inbounds this node may dial.
 type peer struct {

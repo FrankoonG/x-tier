@@ -73,6 +73,10 @@ type testNode struct {
 	// unreachable refuses every dial to the node while it still dials out,
 	// as a node behind a NAT or refused by a firewall.
 	unreachable atomic.Bool
+	// dropReplies closes a connection this node serves instead of writing
+	// its reply, as the data plane does when the request just applied
+	// revoked the caller's account (11 §10.7).
+	dropReplies atomic.Bool
 	keys        int
 	// routes counts route generation moves (OnRoutesChanged).
 	routes int
@@ -422,6 +426,14 @@ type fakeConn struct {
 }
 
 func (c *fakeConn) Service() string { return c.service }
+
+func (c *fakeConn) Write(p []byte) (int, error) {
+	if c.server.dropReplies.Load() {
+		_ = c.Conn.Close()
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
+}
 func (c *fakeConn) Principal() (realm.Principal, bool) {
 	if c.override != nil {
 		return c.override()
