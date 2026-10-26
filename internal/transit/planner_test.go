@@ -801,3 +801,67 @@ func TestPlannerMapsAHandWrittenHopAtAnAddressTheRelayVerifies(t *testing.T) {
 		t.Fatalf("status %+v", status.Mappings)
 	}
 }
+
+// A mapped port that did not answer is not held against the relay once the
+// realm keys moved on: a key reset revokes every lease, and a trial of a
+// port granted under the old epoch fails because the target took the new
+// one (15 load/rotate-under-load).
+func TestPlannerForgetsAnUnreachablePortWhenTheKeysChange(t *testing.T) {
+	f := newPlanFixture(t)
+	var gen atomic.Uint64
+	f.planner.cfg.Generation = gen.Load
+	f.allow("direct r", "nested r1>")
+	if got := f.realise(f.tn); got.Shape != route.ShapeNested || got.Fallback != route.FallbackMappingUnreachable {
+		t.Fatalf("realisation %+v", got)
+	}
+	if !f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {
+		t.Fatal("a mapped port that did not answer left the relay mappable")
+	}
+	f.log()
+	gen.Add(1)
+	if f.planner.isUnmappable(f.tree(), route.NodeID(f.relays[0])) {
+		t.Fatal("a port found unreachable with replaced keys still marks the relay")
+	}
+	f.allow("mapped r1@")
+	f.planner.Stale(f.tree(), route.NodeID(f.tn))
+	f.run()
+	if _, mapped := f.log(); len(mapped) != 1 {
+		t.Fatalf("the relay was not asked to map again at the new keys: %v", mapped)
+	}
+	if got := f.current(f.tn); got.Shape != route.ShapeMapped {
+		t.Fatalf("realisation %+v at the new keys", got)
+	}
+}
+
+// A target that had a way and cannot be planned at all for a moment (right
+// after a rotation every other member looks behind until its card at the new
+// epoch arrives) is looked at again within MappingPendingRetry and the realm
+// service is asked for an exchange, not left for TrialFailureTTL.
+func TestPlannerLooksAgainSoonWhenAHeldTargetCannotBePlanned(t *testing.T) {
+	f := newPlanFixture(t)
+	troubles := 0
+	f.planner.cfg.OnTrouble = func(realm.TreeID) { troubles++ }
+	f.allow("direct r", "mapped r1@")
+	held := f.realise(f.tn)
+	if held.Shape != route.ShapeMapped {
+		t.Fatalf("realisation %+v", held)
+	}
+	f.members[f.p][1].Behind = true
+	lane := f.observe(route.HopPlan{Node: held.Relay, Address: held.Listen, Shape: route.ShapeRelay},
+		route.HopPlan{Node: route.NodeID(f.tn), InboundID: held.Inbound, Address: held.Address, Shape: route.ShapeMapped})
+	lane.LaneFailed(errors.New("revoked with the old epoch"))
+	troubles = 0
+	f.run()
+	if troubles == 0 {
+		t.Fatal("the realm service was not asked for an exchange")
+	}
+	f.members[f.p][1].Behind = false
+	f.log()
+	f.advance(MappingPendingRetry)
+	if tried, _ := f.log(); len(tried) == 0 {
+		t.Fatalf("the target was not looked at again within %s", MappingPendingRetry)
+	}
+	if _, ok := f.planner.Realise(f.tree(), route.NodeID(f.tn)); !ok {
+		t.Fatal("no realisation after the target could be planned again")
+	}
+}

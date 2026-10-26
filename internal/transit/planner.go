@@ -254,6 +254,17 @@ func (m *mappingState) grantedLocked(listen string) {
 	}
 }
 
+// unmappableMark is a transit node whose new mapping could not be reached,
+// until when, and the realm generation that was found at. A mark made
+// with keys that were replaced since proves nothing about the new ones: a
+// key reset revokes every lease, and the trial of a port granted under the
+// old epoch failed only because the target already took the new one (15
+// load/rotate-under-load: the relay was left to nesting for ten minutes).
+type unmappableMark struct {
+	until time.Time
+	gen   uint64
+}
+
 type trialResult struct {
 	ok      bool
 	at      time.Time
@@ -277,7 +288,7 @@ type Planner struct {
 	mu         sync.Mutex
 	targets    map[targetKey]*targetState
 	mappings   map[mappingKey]*mappingState
-	unmappable map[relayKey]time.Time
+	unmappable map[relayKey]unmappableMark
 	trials     map[string]trialResult
 }
 
@@ -293,7 +304,7 @@ func NewPlanner(cfg PlannerConfig) (*Planner, error) {
 	}
 	return &Planner{cfg: cfg, sem: make(chan struct{}, MaxConcurrentTrials), wake: make(chan struct{}, 1),
 		targets: map[targetKey]*targetState{}, mappings: map[mappingKey]*mappingState{},
-		unmappable: map[relayKey]time.Time{}, trials: map[string]trialResult{},
+		unmappable: map[relayKey]unmappableMark{}, trials: map[string]trialResult{},
 		elapsed: func(start time.Time, _ []route.HopPlan) time.Duration { return time.Since(start) }}, nil
 }
 
@@ -388,8 +399,9 @@ func (p *Planner) step(ctx context.Context) {
 			mappings = append(mappings, key)
 		}
 	}
-	for key, until := range p.unmappable {
-		if !now.Before(until) {
+	gen := p.generation()
+	for key, mark := range p.unmappable {
+		if !now.Before(mark.until) || mark.gen != gen {
 			delete(p.unmappable, key)
 		}
 	}
