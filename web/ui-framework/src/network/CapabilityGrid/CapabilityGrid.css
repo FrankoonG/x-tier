@@ -146,6 +146,14 @@
     flex-wrap: wrap;
   }
 
+  /* With notes the state column needs room for a phrase; the subjects
+   * then wrap rather than push the table past a narrow container, where
+   * the scroller would cut the notes at its edge (a node drawer). */
+  .stratum-capability-grid[data-layout='detailed']:has(.stratum-capability-grid__cell-note) .stratum-capability-grid__row-head {
+    white-space: normal;
+    min-inline-size: 12ch;
+  }
+
   .stratum-capability-grid__cell-note {
     display: block;
     flex-basis: 100%;
