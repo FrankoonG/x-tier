@@ -1021,7 +1021,11 @@ const MapScene = memo(function MapScene(props: MapSceneProps) {
     .filter((c) => !c.toPlaceholder && groups.get(c.to)?.boundaryAbove === 'cut')
     .map((c) => {
       const last = c.points[c.points.length - 1]!;
-      return { id: c.to, x: last.x, y: last.y - Math.min(24, o.levelGap / 2) };
+      // The words go on the side away from the parent's stem: where the cut
+      // sits on the bus (a miniature's close levels), the other side is the
+      // bus running on to the parent, and the words hid it.
+      const side = last.x < c.points[0]!.x - 1 ? 'before' : 'after';
+      return { id: c.to, x: last.x, y: last.y - Math.min(24, o.levelGap / 2), side };
     });
 
   return (
@@ -1067,6 +1071,7 @@ const MapScene = memo(function MapScene(props: MapSceneProps) {
           <div
             key={`cut-label-${m.id}`}
             className="stratum-hmap__cut-label stratum-hmap__scaled stratum-hmap__scaled--start"
+            data-side={m.side}
             style={{ left: m.x, top: m.y }}
           >
             {g?.boundaryLabel ?? strings.boundary}
