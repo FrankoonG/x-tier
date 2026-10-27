@@ -202,6 +202,9 @@
   }
   .stratum-hmap__cut-label {
     z-index: 2;
+    /* Clear of the double bar at every zoom: it keeps its screen size, so
+     * the offset does too. */
+    margin-inline-start: calc(16px * var(--hm-k));
     padding: 1px var(--stratum-space-3);
     font-size: var(--stratum-text-2xs);
     font-weight: var(--stratum-weight-semibold);

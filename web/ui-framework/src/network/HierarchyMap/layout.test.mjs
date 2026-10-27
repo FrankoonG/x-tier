@@ -4,6 +4,7 @@ import {
   computeHierarchyLayout,
   gridColumns,
   groupSlots,
+  placeAxis,
   placeholderKey,
   rectsIntersect,
   segmentCrossesRect,
@@ -320,4 +321,24 @@ test('labels on shared runs are spread apart along them', () => {
   assert.ok(Math.abs(pb.x - pa.x) >= 104, 'the second label moved clear of the first');
   assert.equal(pb.y, 100, 'and stayed on its run');
   assert.deepEqual(spreadLabels([null, a], 100, 22), [null, { x: 300, y: 100 }]);
+});
+
+test('a view axis centres what fits and never leaves an empty band beside what does not', () => {
+  // 1000 px with 32 kept at the start and 56 at the end (a legend toggle).
+  // Content 0..800 at zoom 1 fits the 912 px of room: centred in the room,
+  // not in the viewport, so its end stays clear of the toggle.
+  assert.equal(placeAxis(1000, 32, 56, 0, 800, 100, 1), 32 + 56);
+  // Content 0..1200 does not fit. Centring a card near its start would
+  // leave a band before it: the start is held at the margin instead.
+  assert.equal(placeAxis(1000, 32, 56, 0, 1200, 100, 1), 32);
+  // Near its end, the end is held at the end's room.
+  assert.equal(placeAxis(1000, 32, 56, 0, 1200, 1150, 1), 1000 - 56 - 1200);
+  // In the middle, the card is centred in the room.
+  assert.equal(placeAxis(1000, 32, 56, 0, 1200, 600, 1), 32 + 456 - 600);
+  // Zoom and an offset start: content 100..1300 at 0.5 is 600 px and fits.
+  assert.equal(placeAxis(1000, 32, 32, 100, 1200, 0, 0.5), 32 + 168 - 50);
+  for (const centre of [0, 300, 900, 1500]) {
+    const at = placeAxis(800, 24, 48, 0, 1500, centre, 0.9);
+    assert.ok(at <= 24 && at + 1500 * 0.9 >= 800 - 48, `no empty band for centre ${centre}`);
+  }
 });

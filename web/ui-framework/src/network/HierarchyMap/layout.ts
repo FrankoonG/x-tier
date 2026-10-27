@@ -685,3 +685,27 @@ export function segmentCrossesRect(a: Point, b: Point, r: Rect): boolean {
   // Diagonal segments are not produced by this module; treat bounding boxes.
   return x2 > r.x && x1 < r.x + r.width && y2 > r.y && y1 < r.y + r.height;
 }
+
+/**
+ * Where the plane's origin goes on one viewport axis at `zoom`, in screen
+ * pixels. The viewport is `size` long with `before` and `after` kept clear
+ * at its ends (a margin, or a control sitting in a corner). Content that
+ * fits between them is centred there. Content that does not is placed with
+ * `centre` (a world coordinate inside it) in the middle of that room, but
+ * never so far that an end of the content comes in past its margin: no
+ * empty band where more of the content could show.
+ */
+export function placeAxis(
+  size: number,
+  before: number,
+  after: number,
+  start: number,
+  length: number,
+  centre: number,
+  zoom: number,
+): number {
+  const room = size - before - after;
+  if (length * zoom <= room + 1) return Math.round(before + (room - length * zoom) / 2 - start * zoom);
+  const at = before + room / 2 - centre * zoom;
+  return Math.round(Math.min(before - start * zoom, Math.max(size - after - (start + length) * zoom, at)));
+}

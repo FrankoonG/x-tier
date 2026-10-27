@@ -27,6 +27,7 @@ import { useStratumStrings } from '../../providers/StratumStringsProvider';
 import {
   computeHierarchyLayout,
   DEFAULT_HIERARCHY_LAYOUT,
+  placeAxis,
   placeholderKey,
   type HierarchyLayout,
   type HierarchyLayoutOptions,
@@ -180,6 +181,10 @@ interface View {
 /** Text never renders below its nominal size, nor above this multiple of it. */
 const MAX_TEXT_SCALE = 1.25;
 const FIT_MARGIN = 32;
+/** The on-screen gap between two levels that holds the cut's words. */
+const CUT_LABEL_ROOM = 26;
+/** Space kept between the bottom of a fitted tree and the legend's toggle. */
+const LEGEND_CLEAR = 12;
 /** Below this map width the zoom controls fold into a menu. */
 const COMPACT_CONTROLS_BELOW = 480;
 /** How long after a centring a resize centres the same things again. */
@@ -434,14 +439,26 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
   useEffect(() => () => window.clearTimeout(animTimer.current), []);
 
   const margin = interactive ? FIT_MARGIN : MINI_MARGIN;
+  // The room kept clear at the bottom of the view: the margin, or more when
+  // the legend's toggle sits in the bottom corner, so a fitted or centred
+  // tree never ends under it (web/handoff-view: it covered E's title bar).
+  const legendRef = useRef<HTMLDivElement | null>(null);
+  const endRoom = useCallback((): number => {
+    const toggle = legendRef.current?.querySelector<HTMLElement>('.stratum-hmap__legend-toggle');
+    const vp = viewportRef.current;
+    if (!toggle || !vp) return margin;
+    const room = vp.getBoundingClientRect().bottom - toggle.getBoundingClientRect().top + LEGEND_CLEAR;
+    return Math.max(margin, Math.round(room));
+  }, [margin]);
   const fitView = useCallback((): View | null => {
     const s = sizeRef.current;
     const l = layoutRef.current;
     if (!s || s.width <= 0 || s.height <= 0) return null;
     const c = l.content;
     if (c.width <= 0 || c.height <= 0) return { x: 0, y: 0, zoom: 1 };
+    const end = endRoom();
     const zoom = clamp(
-      Math.min((s.width - margin * 2) / c.width, (s.height - margin * 2) / c.height),
+      Math.min((s.width - margin * 2) / c.width, (s.height - margin - end) / c.height),
       minZoom,
       // Title bars stay title bars: never larger than the zoom at which the
       // item layout would have shown its cards.
@@ -449,10 +466,10 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
     );
     return {
       zoom,
-      x: Math.round((s.width - c.width * zoom) / 2 - c.x * zoom),
-      y: Math.round((s.height - c.height * zoom) / 2 - c.y * zoom),
+      x: placeAxis(s.width, margin, margin, c.x, c.width, c.x + c.width / 2, zoom),
+      y: placeAxis(s.height, margin, end, c.y, c.height, c.y + c.height / 2, zoom),
     };
-  }, [minZoom, maxZoom, margin, hiddenBelow]);
+  }, [minZoom, maxZoom, margin, hiddenBelow, endRoom]);
 
   // The opening view: the whole tree when it fits legibly. When fitting it
   // would shrink it to bare titles, open at the compact zoom instead, centred
@@ -474,15 +491,10 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
       const zoom = fitted.zoom;
       const anchor = (emphasisId && l.byId.get(emphasisId)) || l.groups[0];
       if (!anchor) return fitted;
-      const axis = (size: number, start: number, length: number, centre: number, centred: number) => {
-        if (length * zoom <= size - margin * 2 + 1) return centred;
-        const at = size / 2 - centre * zoom;
-        return Math.round(Math.min(margin - start * zoom, Math.max(size - margin - (start + length) * zoom, at)));
-      };
       return {
         zoom,
-        x: axis(s.width, c.x, c.width, anchor.x + anchor.width / 2, fitted.x),
-        y: axis(s.height, c.y, c.height, anchor.y + anchor.height / 2, fitted.y),
+        x: placeAxis(s.width, margin, margin, c.x, c.width, anchor.x + anchor.width / 2, zoom),
+        y: placeAxis(s.height, margin, margin, c.y, c.height, anchor.y + anchor.height / 2, zoom),
       };
     }
     if (fitted.zoom >= hiddenBelow) return fitted;
@@ -498,6 +510,17 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
       y: Math.round(FIT_MARGIN - top * zoom),
     };
   }, [fitView, interactive, hiddenBelow, emphasisId, minZoom, maxZoom, margin]);
+
+  // Whether the view, when it was set, showed the whole tree. centerOn keeps
+  // a whole tree whole; it does not undo an operator's zooming in.
+  const wholeRef = useRef(false);
+  useEffect(() => {
+    const s = sizeRef.current;
+    const c = layoutRef.current.content;
+    wholeRef.current = !!view && !!s && c.width > 0 && c.height > 0
+      && view.x + c.x * view.zoom >= -1 && view.y + c.y * view.zoom >= -1
+      && view.x + (c.x + c.width) * view.zoom <= s.width + 1 && view.y + (c.y + c.height) * view.zoom <= s.height + 1;
+  }, [view]);
 
   // What centerOn centred last, and when: a resize right after it (a docked
   // drawer narrowing the map) centres the same things again in the new size.
@@ -579,33 +602,43 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
         height: Math.max(...rects.map((r) => r.y + r.height)) - y0 };
       animate();
       userMovedRef.current = true;
+      const end = endRoom();
       setView((prev) => {
         const current = prev?.zoom ?? 1;
+        const roomX = s.width - FIT_MARGIN * 2;
+        const roomY = s.height - FIT_MARGIN - end;
         // Zoom out as far as the cards stay cards (compact, not bare
         // titles) to hold them together: a docked drawer that narrowed the
         // map must not leave the rest of the chosen card's group under it.
-        const fits = Math.min((s.width - FIT_MARGIN * 2) / union.width, (s.height - FIT_MARGIN * 2) / union.height);
+        const fits = Math.min(roomX / union.width, roomY / union.height);
         const legible = Math.max(minZoom, hiddenBelow);
         const together = fits >= current || fits >= legible;
         let zoom = together ? Math.min(current, fits) : current;
         const r = together ? union : last;
-        // No group cut in half at a side edge when the whole tree's width
-        // fits at a legible zoom: a docked drawer that narrowed the map
-        // left the outer realms half under the edge (web/handoff-view,
-        // web/flow-on-map). Across, the tree is centred; down, the chosen
-        // cards are.
+        // No group cut in half at an edge when the tree fits: a docked
+        // drawer that narrowed the map left the outer realms half under the
+        // side edge (web/handoff-view, web/flow-on-map), and centring the
+        // chosen cards down left the bottom realm under the bottom edge with
+        // an empty band above the top one. A tree that was whole stays whole
+        // when it fits at a zoom where the cards keep their detail; across,
+        // it is centred when its width fits at a legible zoom. On an axis
+        // where it still does not fit, the chosen cards are centred without
+        // pulling an end of the tree in past the margin.
         const content = layoutRef.current.content;
-        const across = content.width > 0 ? (s.width - FIT_MARGIN * 2) / content.width : 0;
-        const wide = across >= legible;
-        if (wide) zoom = Math.min(zoom, across);
+        const across = content.width > 0 ? roomX / content.width : 0;
+        const down = content.height > 0 ? roomY / content.height : 0;
+        const whole = Math.min(across, down);
+        const density = (z: number) => densityFor(z, compactBelow, hiddenBelow);
+        if (wholeRef.current && whole >= minZoom && (whole >= zoom || density(whole) === density(zoom))) zoom = Math.min(zoom, whole);
+        else if (across >= legible) zoom = Math.min(zoom, across);
         return {
           zoom,
-          x: Math.round(wide ? s.width / 2 - (content.x + content.width / 2) * zoom : s.width / 2 - (r.x + r.width / 2) * zoom),
-          y: Math.round(s.height / 2 - (r.y + r.height / 2) * zoom),
+          x: placeAxis(s.width, FIT_MARGIN, FIT_MARGIN, content.x, content.width, r.x + r.width / 2, zoom),
+          y: placeAxis(s.height, FIT_MARGIN, end, content.y, content.height, r.y + r.height / 2, zoom),
         };
       });
     },
-    [rectOfId, animate, minZoom, hiddenBelow],
+    [rectOfId, animate, minZoom, hiddenBelow, compactBelow, endRoom],
   );
   recentreRef.current = centerOn;
 
@@ -797,6 +830,9 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
 
   const zoom = view?.zoom ?? 1;
   const density = overview ? 'hidden' : densityFor(zoom, compactBelow, hiddenBelow);
+  // Title bars sit closer than cards do; the cut's words still go between
+  // two levels when the gap holds them on screen.
+  const cutLabels = density !== 'hidden' || layout.options.levelGap * zoom >= CUT_LABEL_ROOM;
   const k = contentScale(zoom);
 
   const routes = useMemo(
@@ -898,6 +934,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
               groups={groupById}
               itemsByGroup={itemsByGroup}
               density={density}
+              cutLabels={cutLabels}
               interactive={interactive}
               selectedItemId={selectedItemId}
               onItemClick={onItemClick}
@@ -937,7 +974,7 @@ export const HierarchyMap = forwardRef<HTMLDivElement, HierarchyMapProps>(functi
         )}
 
         {legend != null && !isEmpty && (
-          <div className="stratum-hmap__legend" data-open={legendOpen || undefined} data-hmap-nopan="">
+          <div ref={legendRef} className="stratum-hmap__legend" data-open={legendOpen || undefined} data-hmap-nopan="">
             {legendOpen && <div className="stratum-hmap__legend-body">{legend}</div>}
             <Button
               variant="ghost"
@@ -970,6 +1007,8 @@ interface MapSceneProps {
   onGroupHeaderClick?: HierarchyMapProps['onGroupHeaderClick'];
   setGroupExpanded: (id: string, open: boolean) => void;
   toggleItems: (id: string, open: boolean) => void;
+  /** Whether the last-layer cuts carry their words. */
+  cutLabels: boolean;
 }
 
 const MapScene = memo(function MapScene(props: MapSceneProps) {
@@ -1019,14 +1058,16 @@ const MapScene = memo(function MapScene(props: MapSceneProps) {
         </span>
       ))}
 
-      {markers.map((m) => {
+      {/* The words beside the cut, wherever the gap between the levels has
+          room for them: a miniature's bare double bar said nothing to
+          someone who had not opened the full map's legend. */}
+      {props.cutLabels && markers.map((m) => {
         const g = groups.get(m.id);
-        if (density === 'hidden') return null;
         return (
           <div
             key={`cut-label-${m.id}`}
             className="stratum-hmap__cut-label stratum-hmap__scaled stratum-hmap__scaled--start"
-            style={{ left: m.x + 16, top: m.y }}
+            style={{ left: m.x, top: m.y }}
           >
             {g?.boundaryLabel ?? strings.boundary}
           </div>
@@ -1114,10 +1155,11 @@ function GroupFrame(props: GroupFrameProps) {
     height: placed.height,
   };
 
-  const headerContent =
-    density === 'full' ? (group.header ?? <span className="stratum-hmap__title">{group.label}</span>) : (
-      <span className="stratum-hmap__title">{group.label}</span>
-    );
+  // A compact frame keeps its rich title bar: the text keeps its size, and
+  // a bar too narrow for it drops the meta first (the header's container
+  // queries), so a miniature at compact zoom still says its tier and how
+  // many are online instead of a bare name beside a fuller neighbour.
+  const headerContent = group.header ?? <span className="stratum-hmap__title">{group.label}</span>;
 
   const HeaderTag = headerClickable ? 'button' : 'div';
   const headerStyle = {
