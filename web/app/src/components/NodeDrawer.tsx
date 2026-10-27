@@ -124,8 +124,8 @@ export function NodeDrawer({ node, realm, modal, nameOf, firstHopName, onManage,
           {!node.self && <section style={{ display: 'grid', gap: 'var(--stratum-space-5)' }}>
             <PageHeader level={2} size="sm" title={t('node.link')} description={t(node.link.shape === 'handoff' ? 'node.linkHelpHandoff' : 'node.linkHelp')} />
             <Row gap="var(--stratum-space-6)">
-              <LinkCell link={node.link} viaName={node.link.via ? nameOf(node.link.via) : undefined} handoffRealm={firstHopName} />
-              {hops.length > 0 && <PathChain hops={hops} size="sm" separator="→" />}
+              <LinkCell link={node.link} offline={node.online === false} viaName={node.link.via ? nameOf(node.link.via) : undefined} handoffRealm={firstHopName} />
+              {hops.length > 0 && node.online !== false && <PathChain hops={hops} size="sm" separator="→" />}
             </Row>
             {node.routes_using !== undefined && (
               <span style={{ color: 'var(--stratum-text-secondary)', fontSize: 'var(--stratum-text-sm)' }}>

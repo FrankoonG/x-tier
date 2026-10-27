@@ -273,7 +273,7 @@ export function Realm() {
     { key: 'online', header: t('realm.col.online'), width: 115, value: (member) => member.self || member.online ? 1 : 0, cell: (member) => <OnlineCell member={member} /> },
     { key: 'epoch', header: t('realm.col.epoch'), width: 115, value: (member) => member.behind ? 1 : 0, cell: (member) => <EpochCell member={member} /> },
     { key: 'reach', header: t('realm.col.reach'), width: 230, cell: (member) => member.self ? <Absent /> : <ReachCell member={member} /> },
-    { key: 'link', header: t('realm.col.link'), width: 160, cell: (member) => <LinkCell link={member.link} self={member.self} viaName={member.link.via ? nameOf(member.link.via) : undefined}
+    { key: 'link', header: t('realm.col.link'), width: 160, cell: (member) => <LinkCell link={member.link} self={member.self} offline={member.online === false} viaName={member.link.via ? nameOf(member.link.via) : undefined}
       handoffRealm={realm?.first_hop_realm ? realmName(realm.first_hop_realm) : undefined} /> },
     { key: 'routes', header: t('realm.col.routesUsing'), width: 90, align: 'end', value: (member) => member.routes_using, cell: (member) => member.self ? <Absent />
       : member.routes_using > 0

@@ -87,10 +87,17 @@ const LINK: Record<string, { key: MessageKey; variant: BadgeVariant }> = {
  * How this node reaches a member, as the daemon reports it. A hand-off
  * without a named member (the daemon chooses one per session) names the
  * realm that carries it, `handoffRealm`, the realm's first-hop realm.
+ *
+ * A member the directory shows offline has no current link, whatever the
+ * last sample said: a stopped daemon's port can still complete a TCP
+ * handshake in the kernel, and a "Direct 0.2 ms" beside "Offline" read as a
+ * live link (web/kicked-and-behind). It says "Not connected", as its map
+ * card says "Offline" in place of the way to it (16 §4.4).
  */
-export function LinkCell({ link, self, viaName, handoffRealm }: { link: LinkView; self?: boolean; viaName?: string; handoffRealm?: string }) {
+export function LinkCell({ link, self, offline, viaName, handoffRealm }: { link: LinkView; self?: boolean; offline?: boolean; viaName?: string; handoffRealm?: string }) {
   const { t } = useT();
   if (self) return <Absent />;
+  if (offline) return <span style={{ color: 'var(--stratum-text-muted)' }}>{t('realm.link.none')}</span>;
   if (link.shape === 'unobserved') return <Absent>{t('realm.notObserved')}</Absent>;
   const known = LINK[link.shape];
   if (!known) return <span style={{ color: 'var(--stratum-text-muted)' }}>{t('realm.link.none')}</span>;
