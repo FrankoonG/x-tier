@@ -1,6 +1,7 @@
 package realmsync
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -223,6 +224,93 @@ func rotationBatches(records []realmstate.RotationRecord) [][]realmstate.Rotatio
 		out = append(out, current)
 	}
 	return out
+}
+
+// relayDown passes on, to the members of each child realm of this node's
+// realm in tree, the rotations of that child just taken here that were
+// written above the child and remove nobody: the cuts and cascades of a
+// last-layer mark or a release higher up (11 §10.1). They go on
+// the account of the epoch each record leaves, the one the child's
+// members still run until they take it.
+//
+// Why: such a record is written by an ancestor member whose view may not
+// hold the child's cards yet (an adoption a moment before), so its pushes
+// can miss every member of the child; and when this node then rotates the
+// child again (a second mark), its own push comes on the newer epoch's
+// account, which members that missed the first record refuse, while the
+// grant they hold from this realm has gone stale (15 via/double-handoff).
+// syncUp's catch-up through the grant settles that within a pull round;
+// relaying the first record at once settles it now.
+//
+// Why it is safe (11 §10.2, §10.6): this node just took the record as a
+// holder of the epoch it leaves, so it holds that epoch's key, which every
+// member of the child still on that epoch accepts as its realm account;
+// any holder of the key may push there, and the writer does the same. The
+// record proves itself to each member by its MAC, signature and copies,
+// as any push. Only records that remove nobody and do not cut this node's
+// realm are relayed: then this node stays a holder at the new epoch, and
+// its use of the old epoch's account is never a removed node's use of a
+// key it lost (there is no grace period, 11 §10.6). A kick or a leave is
+// not relayed; its writer pushes it to every holder it can reach, and a
+// member that missed it catches up as before. A record written by a member
+// of the child, or of this node's realm, is not relayed either: that
+// writer pushes to the child's members itself.
+// Nothing else crosses, and the members still judge the record by the
+// convergence rule (11 §10.5).
+func (s *Service) relayDown(tree realm.TreeID, records []realmstate.RotationRecord) {
+	if len(records) == 0 {
+		return
+	}
+	if _, ok := s.currentHome(tree); !ok {
+		return
+	}
+	view, err := s.View(tree)
+	if err != nil {
+		return
+	}
+	dir, ok := s.directory(tree)
+	if !ok {
+		return
+	}
+	self := s.Self()
+	byChild := map[realm.RealmID][]realmstate.RotationRecord{}
+	for _, record := range records {
+		h := record.Header
+		if h.Realm == view.Self || len(h.Removed) > 0 || h.Initiator.NodeID == self {
+			continue
+		}
+		child, ok := view.Realm(h.Realm)
+		if !ok || child.Parent != view.Self || !child.Held || slices.Contains(h.Cut, view.Self) {
+			continue
+		}
+		wrote := func(m realmdir.Member) bool { return m.Node == h.Initiator.NodeID }
+		if own, _ := view.Realm(view.Self); slices.ContainsFunc(child.Members, wrote) || slices.ContainsFunc(own.Members, wrote) {
+			continue
+		}
+		byChild[h.Realm] = append(byChild[h.Realm], record)
+	}
+	now := s.now()
+	var jobs []pushJob
+	for _, child := range slices.Sorted(maps.Keys(byChild)) {
+		chain := byChild[child]
+		slices.SortStableFunc(chain, func(a, b realmstate.RotationRecord) int {
+			return cmp.Compare(a.Header.FromEpoch, b.Header.FromEpoch)
+		})
+		from := chain[0].Header.FromEpoch
+		if _, held := s.store.KeyRing().At(child, from); !held {
+			continue
+		}
+		batches := rotationBatches(chain)
+		for _, member := range rawPeers(dir, now, child, self) {
+			for _, batch := range batches {
+				jobs = append(jobs, pushJob{realm: child, epoch: from, peer: member, request: PushRequest{Rotations: batch}})
+			}
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	s.goWork(func(ctx context.Context) { s.runJobs(ctx, tree, jobs, nil) })
 }
 
 // runJobs runs push jobs, one connection per (realm, peer), at most

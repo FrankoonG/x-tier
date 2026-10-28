@@ -703,6 +703,7 @@ type appliedRealm struct {
 // many records were taken.
 func (s *Service) applyRotations(ctx context.Context, tree realm.TreeID, records []realmstate.RotationRecord) int {
 	var changed []appliedRealm
+	var fresh []realmstate.RotationRecord
 	taken := 0
 	for _, record := range records {
 		id := record.Header.Realm
@@ -716,11 +717,15 @@ func (s *Service) applyRotations(ctx context.Context, tree realm.TreeID, records
 		if applied.KeysChanged {
 			s.markRotated(id)
 		}
+		if !applied.Duplicate {
+			fresh = append(fresh, record)
+		}
 		changed = append(changed, appliedRealm{id: id, before: before.Epoch, applied: applied})
 	}
 	if len(changed) > 0 {
 		s.afterAppliedBatch(ctx, tree, changed)
 	}
+	s.relayDown(tree, fresh)
 	return taken
 }
 
@@ -738,6 +743,9 @@ func (s *Service) applyRotation(ctx context.Context, record realmstate.RotationR
 		s.markRotated(id)
 	}
 	s.afterAppliedBatch(ctx, tree, []appliedRealm{{id: id, before: before.Epoch, applied: applied}})
+	if !applied.Duplicate {
+		s.relayDown(tree, []realmstate.RotationRecord{record})
+	}
 	return applied, nil
 }
 

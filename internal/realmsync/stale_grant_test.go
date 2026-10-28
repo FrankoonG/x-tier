@@ -99,3 +99,55 @@ func TestAMemberBehindOnAStaleParentGrantCatchesUpThroughIt(t *testing.T) {
 		})
 	}
 }
+
+// A cut written above a realm reaches its members through the parent: a
+// member of the parent that takes the record passes it on, on the epoch
+// it leaves, which the members still run (relayDown). Here the writer, a
+// B member, reaches neither C nor D when it cuts A out of both; c1 takes
+// the records later, and d1 and d2 hold D's new epoch without any round
+// of their own.
+func TestAParentRelaysACutWrittenAboveItToTheChild(t *testing.T) {
+	x := buildChain4(t)
+	ctx := context.Background()
+	for _, node := range []*testNode{x.c1, x.d1, x.d2} {
+		node.offline.Store(true)
+	}
+	if _, err := x.a1.svc.SetLastLayer(ctx, x.A, []realm.RealmID{x.B}, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []*testNode{x.a1, x.a2, x.b1, x.b2} {
+		node.wait()
+	}
+	var writer *testNode
+	for _, node := range []*testNode{x.b1, x.b2} {
+		if node.info(t, x.D).Epoch == 2 {
+			writer = node
+		}
+	}
+	if writer == nil {
+		t.Fatalf("fixture: no B member rotated D (b1 %v, b2 %v)", heldSummary(x.b1), heldSummary(x.b2))
+	}
+	records := append(writer.store.Chain(x.C, 1), writer.store.Chain(x.D, 1)...)
+	if len(records) != 2 || len(records[1].Header.Removed) != 0 {
+		t.Fatalf("fixture: %d records of C and D, want one cut each", len(records))
+	}
+	// Nothing of their own runs meanwhile: d1 and d2 learn of the cut from
+	// c1 alone.
+	for _, node := range []*testNode{x.c1, x.d1, x.d2} {
+		node.wait()
+		node.dropPendingPushes()
+	}
+	for _, node := range []*testNode{x.c1, x.d1, x.d2} {
+		node.offline.Store(false)
+	}
+	if taken := x.c1.svc.applyRotations(ctx, treeOfNode(x.c1), records); taken != 2 {
+		t.Fatalf("c1 took %d of the records, want 2", taken)
+	}
+	x.c1.wait()
+	for _, node := range []*testNode{x.d1, x.d2} {
+		node.wait()
+		if info := node.info(t, x.D); info.Epoch != 2 {
+			t.Errorf("%s holds D at epoch %d after c1 took the cut, want 2", node.name, info.Epoch)
+		}
+	}
+}
