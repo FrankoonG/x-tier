@@ -79,14 +79,52 @@ func TestConvergeCutDisputesMembersOfTheCutRealm(t *testing.T) {
 	}
 	detach := syntheticRecord(c1, CauseDetach)
 	detach.Header.Cut = []realm.RealmID{ancestor}
-	// A member of the cut ancestor forges a rotation in the window.
+	// A member of the cut ancestor forges a rotation in the window. It is
+	// disputed and out with its realm; the detach carries the whole outcome
+	// and is adopted as it stands, without a resolve.
 	forged := syntheticRecord(p1, CauseKick, x)
 	got := converge([]candidate{{detach, "d1"}, {forged, "f0"}}, members)
-	if !slices.Equal(got.removed, []identity.NodeID{p1}) || !slices.Equal(got.cut, []realm.RealmID{ancestor}) || got.chosen != "" || !got.needResolve {
+	if len(got.removed) != 0 || !slices.Equal(got.cut, []realm.RealmID{ancestor}) || got.chosen != "d1" || got.needResolve {
 		t.Fatalf("converge = %+v", got)
 	}
-	if !got.excludes(p1, members) || got.excludes(c1, members) {
+	if !got.excludes(p1, members) || got.excludes(c1, members) || got.excludes(x, members) {
 		t.Fatal("excludes disagrees with the outcome")
+	}
+	// Removed by a third record as well, it is still out by the cut, and
+	// the third record's own removal decides what is left.
+	kick := syntheticRecord(c1, CauseKick, p1)
+	got = converge([]candidate{{detach, "d1"}, {forged, "f0"}, {kick, "k5"}}, members)
+	if !slices.Equal(got.removed, []identity.NodeID{p1}) || got.chosen != "" || !got.needResolve || !got.excludes(p1, members) {
+		t.Fatalf("converge with a kick = %+v", got)
+	}
+}
+
+// Concurrent cascades of one epoch (11 §10.4): a holder above a new last
+// layer cascades cutting the realm above it, while the last layer's member
+// cuts the holder's own realm. The holder is disputed and out with its
+// realm, and the last layer's record is adopted as it stands.
+func TestConvergeCascadeAboveANewLastLayerLosesToTheCut(t *testing.T) {
+	b2, c1 := testMemberID(1), testMemberID(2)
+	a := realm.RealmID("realm-aaaaaaaaaaaaaaaaaaaaaaaaaa")
+	b := realm.RealmID("realm-bbbbbbbbbbbbbbbbbbbbbbbbbb")
+	members := func(id realm.RealmID) []identity.NodeID {
+		if id == b {
+			return []identity.NodeID{b2}
+		}
+		return nil
+	}
+	cascade := syntheticRecord(b2, CauseCascade)
+	cascade.Header.Cut = []realm.RealmID{a}
+	mark := syntheticRecord(c1, CauseLastLayer)
+	mark.Header.Cut = []realm.RealmID{b}
+	for _, records := range [][]candidate{{{cascade, "c0"}, {mark, "m9"}}, {{mark, "m9"}, {cascade, "c0"}}} {
+		got := converge(records, members)
+		if len(got.removed) != 0 || !slices.Equal(got.cut, []realm.RealmID{b}) || got.chosen != "m9" || got.needResolve {
+			t.Fatalf("converge = %+v", got)
+		}
+		if !got.excludes(b2, members) || got.excludes(c1, members) {
+			t.Fatal("excludes disagrees with the outcome")
+		}
 	}
 }
 

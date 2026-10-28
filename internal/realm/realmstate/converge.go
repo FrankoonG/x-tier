@@ -28,13 +28,17 @@ type candidate struct {
 
 // converge applies 11 §10.5 rules 2 to 5 to the verified records of one
 // level. cutMembers lists the members of a realm named in a cut. The result
-// depends only on the set of records, never on their arrival order, so every
-// node holding the same records reaches the same outcome.
+// depends only on the set of records and on cutMembers, never on their
+// arrival order, so every node holding the same records reaches the same
+// outcome; the caller builds cutMembers so that whether an initiator is in a
+// realm does not hang on its view of the tree (realmMembersLocked).
 //
 //  2. An initiator is disputed when another non-resolve record removes it or
 //     cuts its realm; its own removals and cuts do not count.
 //  3. Final removal = disputed initiators ∪ removals of undisputed records;
-//     final cut = cuts of undisputed records.
+//     final cut = cuts of undisputed records. A disputed initiator in a
+//     realm the final cut names is excluded by the cut and not listed as
+//     removed as well (the excluded nodes are the same).
 //  4. The key comes from the undisputed record whose removal and cut equal
 //     the final sets, smallest digest first.
 //  5. Otherwise a resolve record decides: it must come from a holder outside
@@ -63,17 +67,18 @@ func converge(records []candidate, cutMembers func(realm.RealmID) []identity.Nod
 	removed := map[identity.NodeID]bool{}
 	cut := map[realm.RealmID]bool{}
 	var undisputed []candidate
+	var disputed []identity.NodeID
 	for position, entry := range proposals {
 		initiator := entry.record.Header.Initiator.NodeID
-		disputed := false
+		against := false
 		for other, rival := range proposals {
 			if other != position && excludedBy(rival, initiator) {
-				disputed = true
+				against = true
 				break
 			}
 		}
-		if disputed {
-			removed[initiator] = true
+		if against {
+			disputed = append(disputed, initiator)
 			continue
 		}
 		undisputed = append(undisputed, entry)
@@ -84,6 +89,23 @@ func converge(records []candidate, cutMembers func(realm.RealmID) []identity.Nod
 		}
 		for _, id := range entry.record.Header.Cut {
 			cut[id] = true
+		}
+	}
+	inCut := func(node identity.NodeID) bool {
+		for id := range cut {
+			if slices.Contains(cutMembers(id), node) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, node := range disputed {
+		// A disputed initiator in a realm the final cut leaves out is out
+		// already; listing it as removed too would only keep the record
+		// that cut it from matching, and send concurrent cascades of one
+		// epoch, which cut alike, to a resolve (11 §10.4).
+		if !inCut(node) {
+			removed[node] = true
 		}
 	}
 	result := outcome{removed: sortedKeys(removed), cut: sortedKeys(cut)}
@@ -102,17 +124,7 @@ func converge(records []candidate, cutMembers func(realm.RealmID) []identity.Nod
 	if result.chosen = pick(undisputed, matches); result.chosen != "" {
 		return result
 	}
-	excludedNode := func(node identity.NodeID) bool {
-		if removed[node] {
-			return true
-		}
-		for id := range cut {
-			if slices.Contains(cutMembers(id), node) {
-				return true
-			}
-		}
-		return false
-	}
+	excludedNode := func(node identity.NodeID) bool { return removed[node] || inCut(node) }
 	result.chosen = pick(resolves, func(entry candidate) bool {
 		return matches(entry) && !excludedNode(entry.record.Header.Initiator.NodeID)
 	})

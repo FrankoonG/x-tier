@@ -247,7 +247,7 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 		if _, err := s.openCopyLocked(record); err != nil {
 			return reject("bad_copy")
 		}
-	} else if holds(holders, s.self()) && !(outcome{removed: header.Removed, cut: header.Cut}).excludes(s.self(), cutMembersOf(view)) {
+	} else if holds(holders, s.self()) && !(outcome{removed: header.Removed, cut: header.Cut}).excludes(s.self(), s.realmMembersLocked(value, from, []RotationRecord{record}, view)) {
 		// Recipients are every holder not removed or cut (11 §10.3). A
 		// record that keeps this node yet seals nothing to it would lock it
 		// out if adopted, e.g. a kicked node's key sealed only to itself.
@@ -277,7 +277,7 @@ func (s *Store) settleLocked(value *entry, from realm.Epoch, view View, catchup 
 		for _, record := range current.Records {
 			candidates = append(candidates, candidate{record: record, digest: recordDigest(record)})
 		}
-		cutMembers := cutMembersOf(view)
+		cutMembers := s.realmMembersLocked(value, from, current.Records, view)
 		decided := converge(candidates, cutMembers)
 		now := s.now()
 		if decided.excludes(s.self(), cutMembers) {
@@ -433,13 +433,26 @@ func (s *Store) removeSelfLocked(value *entry, current *level, decided outcome, 
 	}
 	if len(by) == 0 || !slices.Contains(decided.removed, s.self()) && len(decided.cut) > 0 {
 		// Cut with this node's realm (a release, a detach, a last layer):
-		// the writers of the records that cut it.
-		by = by[:0]
+		// the writers of the records whose cut the outcome keeps, not this
+		// node's own record that lost to them.
+		var cutters, writers []identity.NodeID
 		for _, record := range current.Records {
-			if len(record.Header.Cut) > 0 {
-				by = append(by, record.Header.Initiator.NodeID)
+			header := record.Header
+			if len(header.Cut) == 0 {
+				continue
+			}
+			writers = append(writers, header.Initiator.NodeID)
+			if header.Initiator.NodeID != s.self() && slices.ContainsFunc(header.Cut, func(id realm.RealmID) bool { return slices.Contains(decided.cut, id) }) {
+				cutters = append(cutters, header.Initiator.NodeID)
 			}
 		}
+		by = cutters
+		if len(by) == 0 {
+			by = writers
+		}
+	}
+	if len(by) == 0 {
+		by = []identity.NodeID{s.self()}
 	}
 	slices.Sort(by)
 	by = slices.Compact(by)

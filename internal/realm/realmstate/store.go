@@ -770,6 +770,44 @@ func ancestorsAt(value *entry, from realm.Epoch, view View) []delivery {
 	return out
 }
 
+// realmMembersLocked tells, for the records of value leaving epoch from, who
+// is a member of which realm: what decides whether a node is in a realm a
+// record cuts (11 §10.5 rules 2, 3 and 5). It joins the holders of from with
+// the realm each held the key as, the realms view lists, this node in its
+// own realm, and each record's initiator in the realm its own copy names.
+// The last is the writer's word about itself, which every node holding the
+// record reads alike: an honest initiator always seals itself a copy as a
+// member of its realm, so whether its record is disputed by a cut does not
+// depend on what each node's view still shows of that realm. It only ever
+// places the initiator itself, so it can put a writer into a cut realm,
+// never another node.
+func (s *Store) realmMembersLocked(value *entry, from realm.Epoch, records []RotationRecord, view View) func(realm.RealmID) []identity.NodeID {
+	byRealm := map[realm.RealmID][]identity.NodeID{}
+	add := func(id realm.RealmID, node identity.NodeID) {
+		if !slices.Contains(byRealm[id], node) {
+			byRealm[id] = append(byRealm[id], node)
+		}
+	}
+	for _, d := range holdersAt(value, from, view) {
+		add(d.As, d.Node)
+	}
+	for _, listed := range view.Tree.Realms {
+		for _, node := range listed.Members {
+			add(listed.ID, node)
+		}
+	}
+	if own := s.ownRealmLocked(value.Tree); own != nil {
+		add(own.ID, s.self())
+	}
+	for _, record := range records {
+		initiator := record.Header.Initiator.NodeID
+		if c, ok := record.copyFor(initiator); ok {
+			add(c.As, initiator)
+		}
+	}
+	return func(id realm.RealmID) []identity.NodeID { return byRealm[id] }
+}
+
 func (s *Store) membersAt(value *entry, from realm.Epoch) []member {
 	if from == value.Epoch {
 		return value.Members
