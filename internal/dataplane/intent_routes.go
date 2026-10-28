@@ -247,6 +247,9 @@ type intentPacketConn struct {
 }
 
 func (c *intentPacketConn) Close() error { c.stop(); return c.PacketConn.Close() }
+
+// DropOversizedPacket passes the bridge's drop on to the session (13 §9.6).
+func (c *intentPacketConn) DropOversizedPacket() bool { return dropOversizedOn(c.PacketConn) }
 func watchIntentPacket(ctx context.Context, raw net.PacketConn) (net.PacketConn, error) {
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	if err := ctx.Err(); err != nil {

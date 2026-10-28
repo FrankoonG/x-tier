@@ -173,7 +173,14 @@ type UserEgress interface {
 
 type PacketEgress interface {
 	DialPacket(context.Context, UserRequest) (net.PacketConn, error)
+	// PacketLimit is the largest datagram DialPacket's sessions carry.
 	PacketLimit() int
+	// DropOversizedPacket counts a user's datagram above PacketLimit, which
+	// the bridge drops whole instead of writing it; the association and its
+	// sessions carry on (13 §9.6). session is the association's session to
+	// the datagram's destination, or nil when it has none yet; no payload
+	// is passed.
+	DropOversizedPacket(session net.PacketConn)
 }
 
 // Config contains only routing and injected stream ownership boundaries.

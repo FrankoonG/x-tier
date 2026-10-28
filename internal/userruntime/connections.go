@@ -237,6 +237,14 @@ func (l *Lease) WrapPacket(raw net.PacketConn) net.PacketConn {
 	close(ready)
 	return c
 }
+
+// DropOversizedPacket passes on, uncharged, a datagram the bridge dropped
+// for exceeding the mesh limit, so the session it wraps can count it on its
+// flow (13 §9.6). It reports whether the session counted it.
+func (c *meteredPacket) DropOversizedPacket() bool {
+	dropper, ok := c.PacketConn.(interface{ DropOversizedPacket() bool })
+	return ok && dropper.DropOversizedPacket()
+}
 func (c *meteredPacket) Close() error {
 	c.once.Do(func() {
 		if c.stop != nil {

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,7 +23,8 @@ type packetEgressFunc func(context.Context, UserRequest) (net.PacketConn, error)
 func (f packetEgressFunc) DialPacket(ctx context.Context, request UserRequest) (net.PacketConn, error) {
 	return f(ctx, request)
 }
-func (packetEgressFunc) PacketLimit() int { return 32767 }
+func (packetEgressFunc) PacketLimit() int                   { return 32767 }
+func (packetEgressFunc) DropOversizedPacket(net.PacketConn) {}
 
 type echoPacket struct {
 	remote  *net.UDPAddr
@@ -175,5 +179,113 @@ func TestPacketCancellationStopsTUNStyleWrappedReader(t *testing.T) {
 			}
 			waitClosed(t, done, "wrapped packet dispatch")
 		})
+	}
+}
+
+// countingPacketEgress records what reaches each destination's session and
+// which session each dropped datagram was reported against.
+type countingPacketEgress struct {
+	mu      sync.Mutex
+	opened  []string
+	written map[string][]int
+	drops   []string
+}
+
+func (e *countingPacketEgress) DialPacket(_ context.Context, request UserRequest) (net.PacketConn, error) {
+	key := request.Target.NetAddr()
+	e.mu.Lock()
+	e.opened = append(e.opened, key)
+	e.mu.Unlock()
+	return &recordingPacket{egress: e, key: key, done: make(chan struct{})}, nil
+}
+func (*countingPacketEgress) PacketLimit() int { return 32767 }
+func (e *countingPacketEgress) DropOversizedPacket(session net.PacketConn) {
+	key := ""
+	if session != nil {
+		key = session.(*recordingPacket).key
+	}
+	e.mu.Lock()
+	e.drops = append(e.drops, key)
+	e.mu.Unlock()
+}
+
+type recordingPacket struct {
+	egress *countingPacketEgress
+	key    string
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (p *recordingPacket) ReadFrom([]byte) (int, net.Addr, error) {
+	<-p.done
+	return 0, nil, net.ErrClosed
+}
+func (p *recordingPacket) WriteTo(packet []byte, _ net.Addr) (int, error) {
+	p.egress.mu.Lock()
+	p.egress.written[p.key] = append(p.egress.written[p.key], len(packet))
+	p.egress.mu.Unlock()
+	return len(packet), nil
+}
+func (p *recordingPacket) Close() error                   { p.once.Do(func() { close(p.done) }); return nil }
+func (*recordingPacket) LocalAddr() net.Addr              { return &net.UDPAddr{} }
+func (*recordingPacket) SetDeadline(time.Time) error      { return nil }
+func (*recordingPacket) SetReadDeadline(time.Time) error  { return nil }
+func (*recordingPacket) SetWriteDeadline(time.Time) error { return nil }
+
+// eofAfterPackets hands its datagrams over in one read, then ends.
+type eofAfterPackets struct{ packets buf.MultiBuffer }
+
+func (r *eofAfterPackets) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	if r.packets == nil {
+		return nil, io.EOF
+	}
+	packets := r.packets
+	r.packets = nil
+	return packets, nil
+}
+
+// A user's datagram above the mesh limit is dropped whole and counted
+// against its destination's session, or against none when that has no
+// session yet (13 §9.6). It opens no session; the datagrams around it reach
+// their sessions in order, and the association does not end over it.
+func TestPacketAssociationDropsAndCountsOversizedDatagrams(t *testing.T) {
+	egress := &countingPacketEgress{written: map[string][]int{}}
+	handler := mustStartHandler(t, Config{Tag: "packet-test", Routes: map[string]RouteKind{"in": RouteUserEgress},
+		UserEgress:   userEgressFunc(func(context.Context, UserRequest) (net.Conn, error) { return nil, errors.New("unexpected TCP dial") }),
+		PacketEgress: egress})
+	first := xnet.UDPDestination(xnet.IPAddress(net.IPv4(203, 0, 113, 1)), 53)
+	second := xnet.UDPDestination(xnet.IPAddress(net.IPv4(203, 0, 113, 2)), 5353)
+	reader := new(eofAfterPackets)
+	for _, datagram := range []struct {
+		target xnet.Destination
+		size   int
+	}{{first, 1}, {first, 32768}, {second, 65000}, {first, 32767}, {second, 5}, {second, 40000}, {first, 0}} {
+		packet := buf.FromBytes(make([]byte, datagram.size))
+		packet.UDP = &datagram.target
+		reader.packets = append(reader.packets, packet)
+	}
+	tracker := new(errorTracker)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.Dispatch(requestContext(context.Background(), "in", "user", first, tracker), &transport.Link{Reader: reader, Writer: buf.Discard})
+	}()
+	waitClosed(t, done, "packet dispatch")
+	egress.mu.Lock()
+	defer egress.mu.Unlock()
+	a, b := first.NetAddr(), second.NetAddr()
+	if !slices.Equal(egress.written[a], []int{1, 32767, 0}) || !slices.Equal(egress.written[b], []int{5}) {
+		t.Fatalf("the sessions received %v, want %s [1 32767 0] and %s [5]", egress.written, a, b)
+	}
+	if !slices.Equal(egress.opened, []string{a, b}) {
+		t.Fatalf("opened sessions %v, want %s then %s: an oversized datagram opens none", egress.opened, a, b)
+	}
+	if !slices.Equal(egress.drops, []string{a, "", b}) {
+		t.Fatalf("drops counted against %q, want %q", egress.drops, []string{a, "", b})
+	}
+	for _, err := range tracker.snapshot() {
+		if strings.Contains(err.Error(), "limit") {
+			t.Fatalf("the association ended over an oversized datagram: %v", err)
+		}
 	}
 }
