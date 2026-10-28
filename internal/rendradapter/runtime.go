@@ -387,6 +387,14 @@ type RuntimeStatus struct {
 	PacketMaxPayload int       `json:"packet_max_payload,omitempty"`
 	InstanceID       string    `json:"instance_id,omitempty"`
 	InstanceIDSource string    `json:"instance_id_source,omitempty"`
+
+	// PacketsDroppedOversizeUpload and PacketsDroppedOversizeDownload count
+	// the datagrams above PacketMaxPayload this runtime dropped whole since
+	// it started (13 §9.6): a user's, which the inbound bridge dropped before
+	// it entered a packet session, and a destination's reply at a terminal.
+	// The sessions and the association carry on.
+	PacketsDroppedOversizeUpload   uint64 `json:"packets_dropped_oversize_upload"`
+	PacketsDroppedOversizeDownload uint64 `json:"packets_dropped_oversize_download"`
 }
 
 // Runtime owns exactly one rendr.Runtime for one xtierd process.
@@ -421,6 +429,9 @@ type Runtime struct {
 	totalAccepted    atomic.Uint64
 	rejectedClient   atomic.Uint64
 	rejectedAccepted atomic.Uint64
+	// oversize counts the datagrams dropped for exceeding MaxPacketPayload,
+	// per direction (13 §9.6).
+	oversize packetDrops
 
 	errMu     sync.RWMutex
 	lastError string
@@ -942,6 +953,9 @@ func (r *Runtime) Status() RuntimeStatus {
 		PacketMaxPayload: packetMax,
 		InstanceID:       runtimeInstanceText(r.rt),
 		InstanceIDSource: "rendr_runtime",
+
+		PacketsDroppedOversizeUpload:   r.oversize.upload.Load(),
+		PacketsDroppedOversizeDownload: r.oversize.download.Load(),
 	}
 }
 
