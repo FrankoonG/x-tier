@@ -217,8 +217,8 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 	if !record.verifySignature() {
 		return reject("bad_signature")
 	}
-	holders := holderSet(value, s.membersAt(value, from), from == value.Epoch, view)
-	if _, holds := holders[header.Initiator.NodeID]; !holds {
+	holders := holdersAt(value, from, view)
+	if !holds(holders, header.Initiator.NodeID) {
 		// Under a parent the view may not reach every ancestor yet (an
 		// adoption just made): a writer it does not place at all is not
 		// judged now. A top-level realm's holders are all known here.
@@ -247,7 +247,7 @@ func (s *Store) addRecordLocked(value *entry, record RotationRecord, view View, 
 		if _, err := s.openCopyLocked(record); err != nil {
 			return reject("bad_copy")
 		}
-	} else if _, holds := holders[s.self()]; holds && !(outcome{removed: header.Removed, cut: header.Cut}).excludes(s.self(), cutMembersOf(view)) {
+	} else if holds(holders, s.self()) && !(outcome{removed: header.Removed, cut: header.Cut}).excludes(s.self(), s.realmMembersLocked(value, from, []RotationRecord{record}, view)) {
 		// Recipients are every holder not removed or cut (11 §10.3). A
 		// record that keeps this node yet seals nothing to it would lock it
 		// out if adopted, e.g. a kicked node's key sealed only to itself.
@@ -277,7 +277,7 @@ func (s *Store) settleLocked(value *entry, from realm.Epoch, view View, catchup 
 		for _, record := range current.Records {
 			candidates = append(candidates, candidate{record: record, digest: recordDigest(record)})
 		}
-		cutMembers := cutMembersOf(view)
+		cutMembers := s.realmMembersLocked(value, from, current.Records, view)
 		decided := converge(candidates, cutMembers)
 		now := s.now()
 		if decided.excludes(s.self(), cutMembers) {
@@ -290,7 +290,7 @@ func (s *Store) settleLocked(value *entry, from realm.Epoch, view View, catchup 
 			value.event(Event{At: now, Kind: EventRemovalUndone, FromEpoch: from, ToEpoch: from + 1})
 		}
 		if decided.chosen != "" {
-			changed, err := s.adoptLocked(value, current, decided, now)
+			changed, err := s.adoptLocked(value, current, decided, view, now)
 			if err != nil {
 				return Applied{}, err
 			}
@@ -337,7 +337,12 @@ func without(members []member, removed []identity.NodeID) []member {
 	return kept
 }
 
-func (s *Store) adoptLocked(value *entry, current *level, decided outcome, now time.Time) (bool, error) {
+// adoptLocked moves value to the key of the decided record: into the next
+// epoch, or, when this node already followed another record of the same
+// epoch there, in place of that key (11 §10.5 rule 6). Moving on, it keeps
+// the holders of the epoch it leaves (PrevHolders), against which records
+// of that epoch arriving later are judged.
+func (s *Store) adoptLocked(value *entry, current *level, decided outcome, view View, now time.Time) (bool, error) {
 	if current.Chosen == decided.chosen && value.Epoch == current.From+1 {
 		return false, nil
 	}
@@ -352,9 +357,11 @@ func (s *Store) adoptLocked(value *entry, current *level, decided outcome, now t
 	}
 	switch value.Epoch {
 	case current.From:
+		previous := ancestorsAt(value, current.From, view)
 		if err := s.keys.install(value.ID, current.From+1, key, now); err != nil {
 			return false, err
 		}
+		value.PrevHolders = previous
 		value.PrevMembers = value.Members
 		value.Members = without(value.Members, decided.removed)
 		value.Epoch = current.From + 1
@@ -426,13 +433,26 @@ func (s *Store) removeSelfLocked(value *entry, current *level, decided outcome, 
 	}
 	if len(by) == 0 || !slices.Contains(decided.removed, s.self()) && len(decided.cut) > 0 {
 		// Cut with this node's realm (a release, a detach, a last layer):
-		// the writers of the records that cut it.
-		by = by[:0]
+		// the writers of the records whose cut the outcome keeps, not this
+		// node's own record that lost to them.
+		var cutters, writers []identity.NodeID
 		for _, record := range current.Records {
-			if len(record.Header.Cut) > 0 {
-				by = append(by, record.Header.Initiator.NodeID)
+			header := record.Header
+			if len(header.Cut) == 0 {
+				continue
+			}
+			writers = append(writers, header.Initiator.NodeID)
+			if header.Initiator.NodeID != s.self() && slices.ContainsFunc(header.Cut, func(id realm.RealmID) bool { return slices.Contains(decided.cut, id) }) {
+				cutters = append(cutters, header.Initiator.NodeID)
 			}
 		}
+		by = cutters
+		if len(by) == 0 {
+			by = writers
+		}
+	}
+	if len(by) == 0 {
+		by = []identity.NodeID{s.self()}
 	}
 	slices.Sort(by)
 	by = slices.Compact(by)

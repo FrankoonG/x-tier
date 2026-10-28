@@ -166,6 +166,14 @@ type entry struct {
 	// them that no longer recognises this one must be cut (10 §6), and a
 	// recognising member missing from it is handed the key.
 	Delivered []delivery `json:"delivered,omitempty"`
+	// PrevHolders lists the ancestor members that held the key of the epoch
+	// before the current one: Delivered and the recognising ancestors in
+	// view as the realm left that epoch. A concurrent record of the epoch
+	// left is judged against them, not against a view of the tree that may
+	// have changed since (11 §10.5: a last-layer mark hides the realm from
+	// an ancestor that held the key, and still wrote a cascade, at that
+	// epoch).
+	PrevHolders []delivery `json:"prev_holders,omitempty"`
 	// Unconfirmed lists the members in Delivered not known to have taken
 	// the current key: they were sealed a copy (by the record that moved the
 	// realm to its epoch, or by a hand-over this node only saw), but none
@@ -355,10 +363,10 @@ func validateEntry(e *entry) error {
 		return ErrCorruptState
 	case len(e.Members) > realm.MaxRealmMembers, len(e.PrevMembers) > realm.MaxRealmMembers, len(e.Events) > MaxEvents:
 		return ErrCorruptState
-	case len(e.Delivered) > MaxSealedCopies, len(e.Unconfirmed) > MaxSealedCopies, len(e.Debts) > realm.MaxTreeRealms:
+	case len(e.Delivered) > MaxSealedCopies, len(e.Unconfirmed) > MaxSealedCopies, len(e.PrevHolders) > MaxSealedCopies, len(e.Debts) > realm.MaxTreeRealms:
 		return ErrCorruptState
 	}
-	for _, d := range slices.Concat(e.Delivered, e.Unconfirmed) {
+	for _, d := range slices.Concat(e.Delivered, e.Unconfirmed, e.PrevHolders) {
 		if _, err := identity.ParseNodeID(string(d.Node)); err != nil || !d.As.Valid() || d.As == e.ID {
 			return ErrCorruptState
 		}
@@ -414,6 +422,7 @@ func cloneEntry(e *entry) *entry {
 	copied.RemovedBy = slices.Clone(e.RemovedBy)
 	copied.Events = slices.Clone(e.Events)
 	copied.Delivered = slices.Clone(e.Delivered)
+	copied.PrevHolders = slices.Clone(e.PrevHolders)
 	copied.Unconfirmed = slices.Clone(e.Unconfirmed)
 	copied.Debts = slices.Clone(e.Debts)
 	return &copied
