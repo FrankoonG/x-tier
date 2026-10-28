@@ -341,7 +341,7 @@ func TestTerminalAnswersDuplicatePacketOpenWithoutSecondEgress(t *testing.T) {
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		done <- pumpPacketSessionContext(ctx, owner, packet, endpoint, time.Minute, packetReplay{open: open, ack: ack})
+		done <- pumpPacketSessionContext(ctx, owner, packet, endpoint, time.Minute, packetReplay{open: open, ack: ack}, nil)
 	}()
 	select {
 	case got := <-endpoint.writes:

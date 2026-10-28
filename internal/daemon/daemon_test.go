@@ -2748,9 +2748,11 @@ func healthyRendrStatusForDaemonTest() rendradapter.RuntimeStatus {
 func TestRendrStatusFromPreservesOperationalCounters(t *testing.T) {
 	status := rendrStatusFrom(dataplane.Status{Rendr: rendradapter.RuntimeStatus{
 		State: "running", PendingCleanup: 7, RejectedClient: 11, RejectedAccepted: 13,
+		PacketsDroppedOversizeUpload: 17, PacketsDroppedOversizeDownload: 19,
 	}})
 	if status.State != controlapi.RuntimeStateRunning || status.PendingCleanup != 7 ||
-		status.RejectedClient != 11 || status.RejectedAccepted != 13 {
+		status.RejectedClient != 11 || status.RejectedAccepted != 13 ||
+		status.PacketsDroppedOversizeUpload != 17 || status.PacketsDroppedOversizeDownload != 19 {
 		t.Fatalf("public rendr status=%+v", status)
 	}
 }

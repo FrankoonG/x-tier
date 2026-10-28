@@ -127,7 +127,7 @@ func (r *Runtime) DialPacketWithCarrier(ctx context.Context, peerTag string, tar
 		retire()
 		return nil, err
 	}
-	tracked := &trackedPacket{packet: packet, remote: remote, owner: r, flow: flow, done: make(chan struct{})}
+	tracked := &trackedPacket{packet: packet, remote: remote, owner: r, flow: flow, drops: new(packetDrops), done: make(chan struct{})}
 	tracked.guard = &trackedConn{rendrOwner: r, applicationDone: make(chan struct{})}
 	tracked.guard.finishApplication = func() { r.finishSession(&r.activeClient) }
 	tracked.guard.interruptApplication = func() { flow.stopRuntimeCancel(); flow.cancelDial(); r.schedulePacketInterrupt(packet) }
@@ -141,7 +141,7 @@ func (r *Runtime) DialPacketWithCarrier(ctx context.Context, peerTag string, tar
 		retire()
 		return nil, net.ErrClosed
 	}
-	forget = r.observe("client", packet, labelOf(binding))
+	forget = r.observePacket("client", packet, tracked.drops, labelOf(binding))
 	r.clients[tracked] = struct{}{}
 	r.clientsWG.Add(1)
 	r.totalClient.Add(1)
@@ -314,6 +314,7 @@ type trackedPacket struct {
 	owner    *Runtime
 	guard    *trackedConn
 	flow     *flowDial
+	drops    *packetDrops
 	release  func()
 	readMu   sync.Mutex
 	once     sync.Once
@@ -417,7 +418,8 @@ type acceptedPacket interface {
 }
 
 func (r *Runtime) servePacket(packet acceptedPacket, origin OriginClaim, dialer PacketEgressDialer) error {
-	forget := r.observe("accepted", packet)
+	drops := new(packetDrops)
+	forget := r.observePacket("accepted", packet, drops)
 	defer forget()
 	flowCtx := r.ctx
 	retirement := &sessionRetirement{owner: r, conn: packet}
@@ -485,7 +487,7 @@ func (r *Runtime) servePacket(packet acceptedPacket, origin OriginClaim, dialer 
 	if err := endpoint.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
-	return categorized(runtimeErrorStream, pumpPacketSessionContext(flowCtx, r, packet, endpoint, PacketIdleTimeout, packetReplay{open: open, ack: ack}))
+	return categorized(runtimeErrorStream, pumpPacketSessionContext(flowCtx, r, packet, endpoint, PacketIdleTimeout, packetReplay{open: open, ack: ack}, drops))
 }
 
 // packetReplay lets the terminal answer a retransmitted copy of the exact
@@ -495,9 +497,13 @@ type packetReplay struct {
 }
 
 func pumpPacketSession(owner *Runtime, packet net.PacketConn, endpoint PacketEndpoint, idleTimeout time.Duration) error {
-	return pumpPacketSessionContext(owner.ctx, owner, packet, endpoint, idleTimeout, packetReplay{})
+	return pumpPacketSessionContext(owner.ctx, owner, packet, endpoint, idleTimeout, packetReplay{}, nil)
 }
-func pumpPacketSessionContext(parent context.Context, owner *Runtime, packet net.PacketConn, endpoint PacketEndpoint, idleTimeout time.Duration, replay packetReplay) error {
+
+// pumpPacketSessionContext carries an accepted packet session to its
+// endpoint and back until either ends or the session idles out. drops, if
+// not nil, is the session's flow's drop counter.
+func pumpPacketSessionContext(parent context.Context, owner *Runtime, packet net.PacketConn, endpoint PacketEndpoint, idleTimeout time.Duration, replay packetReplay, drops *packetDrops) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	watcher := watchConnectionCancellation(ctx, owner.ctx, func() { owner.schedulePacketInterrupt(packet); _ = endpoint.Close() })
@@ -567,8 +573,11 @@ func pumpPacketSessionContext(parent context.Context, owner *Runtime, packet net
 				return
 			}
 			if n > MaxPacketPayload {
-				completed <- ErrPacketTooLarge
-				return
+				// A reply above the mesh limit is dropped whole and
+				// counted, never split; the session carries on (13 §9.6).
+				owner.oversize.download.Add(1)
+				drops.addDownload()
+				continue
 			}
 			frame := make([]byte, n+1)
 			frame[0] = packetData
@@ -589,6 +598,43 @@ func pumpPacketSessionContext(parent context.Context, owner *Runtime, packet net
 	_ = endpoint.Close()
 	<-completed
 	return err
+}
+
+// packetDrops counts the datagrams dropped for exceeding MaxPacketPayload
+// (13 §9.6), per direction: upload is a user's datagram toward its
+// destination, download a destination's reply. Only counts, never payload.
+type packetDrops struct {
+	upload, download atomic.Uint64
+}
+
+func (d *packetDrops) addUpload() {
+	if d != nil {
+		d.upload.Add(1)
+	}
+}
+func (d *packetDrops) addDownload() {
+	if d != nil {
+		d.download.Add(1)
+	}
+}
+
+// DropOversizedPacket counts a user's datagram above MaxPacketPayload that
+// the inbound bridge dropped before it entered any packet session of this
+// runtime (13 §9.6).
+func (r *Runtime) DropOversizedPacket() {
+	if r != nil {
+		r.oversize.upload.Add(1)
+	}
+}
+
+// DropOversizedPacket counts a user's datagram above MaxPacketPayload that
+// the inbound bridge dropped instead of writing it into this session, on
+// the session's flow and on its runtime (13 §9.6); the session carries on.
+// It reports that the drop was counted.
+func (c *trackedPacket) DropOversizedPacket() bool {
+	c.drops.addUpload()
+	c.owner.oversize.upload.Add(1)
+	return true
 }
 
 func writePacketFrame(packet net.PacketConn, frame []byte) error {

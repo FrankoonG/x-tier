@@ -159,8 +159,18 @@ func (h *Handler) dispatchPackets(parent context.Context, dispatch *activeDispat
 				continue
 			}
 			if packet.Len() > int32(limit) {
-				buf.ReleaseMulti(packets)
-				return errors.New("xraybridge: UDP payload exceeds mesh limit")
+				// Dropped whole and counted, never split; the association
+				// and its sessions carry on (13 §9.6). No session is
+				// opened for it.
+				target := request.Target
+				if packet.UDP != nil {
+					target = *packet.UDP
+				}
+				sessionsMu.Lock()
+				session := sessions[target.NetAddr()]
+				sessionsMu.Unlock()
+				h.packetEgress.DropOversizedPacket(session)
+				continue
 			}
 			target := request.Target
 			if packet.UDP != nil {

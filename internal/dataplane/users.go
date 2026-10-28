@@ -459,6 +459,8 @@ type userFlowPacket struct {
 	err    error
 }
 
+// DropOversizedPacket passes the bridge's drop on to the session (13 §9.6).
+func (c *userFlowPacket) DropOversizedPacket() bool { return dropOversizedOn(c.PacketConn) }
 func (c *userFlowPacket) Close() error {
 	c.once.Do(func() { c.stop(); c.err = c.PacketConn.Close(); c.finish() })
 	return c.err

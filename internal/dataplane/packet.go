@@ -23,6 +23,30 @@ type packetRuntime interface {
 }
 
 func (*Plane) PacketLimit() int { return rendradapter.MaxPacketPayload }
+
+// oversizeDropper is a packet session DialPacket returned that counts, on
+// its flow, a user's datagram the bridge dropped for exceeding PacketLimit
+// instead of writing it (13 §9.6). A wrapper passes the call on to the
+// session it wraps.
+type oversizeDropper interface{ DropOversizedPacket() bool }
+
+func dropOversizedOn(session net.PacketConn) bool {
+	dropper, ok := session.(oversizeDropper)
+	return ok && dropper.DropOversizedPacket()
+}
+
+// DropOversizedPacket counts a user's datagram the bridge dropped for
+// exceeding PacketLimit (rendr.packets_dropped_oversize_upload in daemon
+// status): on session's flow and its runtime when session is a packet
+// session to the datagram's destination, else on the current runtime.
+func (p *Plane) DropOversizedPacket(session net.PacketConn) {
+	if dropOversizedOn(session) || p == nil {
+		return
+	}
+	if counter, ok := p.currentRendr().(interface{ DropOversizedPacket() }); ok {
+		counter.DropOversizedPacket()
+	}
+}
 func (p *Plane) DialPacket(ctx context.Context, request xraybridge.UserRequest) (net.PacketConn, error) {
 	if p.isManagedRequest(request.InboundTag) {
 		return p.dialManagedPacket(ctx, request)

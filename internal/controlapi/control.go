@@ -83,6 +83,13 @@ type RuntimeStatus struct {
 	EndpointOwned    bool         `json:"endpoint_owned"`
 	PacketSupported  bool         `json:"packet_supported"`
 	PacketMaxPayload int          `json:"packet_max_payload,omitempty"`
+
+	// PacketsDroppedOversizeUpload and PacketsDroppedOversizeDownload count
+	// the datagrams above PacketMaxPayload the runtime dropped whole since
+	// it started: a user's toward its destination, a destination's reply
+	// (13 §9.6). Counts only; the sessions carried on.
+	PacketsDroppedOversizeUpload   uint64 `json:"packets_dropped_oversize_upload,omitempty"`
+	PacketsDroppedOversizeDownload uint64 `json:"packets_dropped_oversize_download,omitempty"`
 }
 
 type ReconcileState string

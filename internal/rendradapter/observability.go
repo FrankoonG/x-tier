@@ -45,9 +45,15 @@ type ObservedFlow struct {
 	// route's ID and the node it ends at as configured (16 §4.6: the flow
 	// drawer opens the map at that node). An accepted flow has neither: the
 	// inbound knows the realm and tier, not the node (10 §4.5).
-	Route        string         `json:"route,omitempty"`
-	TerminalNode string         `json:"terminal_node,omitempty"`
-	Paths        []ObservedPath `json:"paths"`
+	Route        string `json:"route,omitempty"`
+	TerminalNode string `json:"terminal_node,omitempty"`
+	// PacketsDroppedOversizeUpload and PacketsDroppedOversizeDownload are,
+	// for a packet session, the datagrams above MaxPacketPayload dropped on
+	// it (13 §9.6): a user's datagram where the session was dialled, a
+	// destination's reply at the terminal. A stream flow has neither.
+	PacketsDroppedOversizeUpload   *uint64        `json:"packets_dropped_oversize_upload,omitempty"`
+	PacketsDroppedOversizeDownload *uint64        `json:"packets_dropped_oversize_download,omitempty"`
+	Paths                          []ObservedPath `json:"paths"`
 }
 
 // flowLabel is what the dial knew of a client flow's route.
@@ -72,16 +78,22 @@ type observedSession struct {
 	session any
 	since   time.Time
 	label   flowLabel
+	drops   *packetDrops
 }
 
 func (r *Runtime) observe(direction string, c interface{ ID() rendr.SessionID }, labels ...flowLabel) func() {
+	return r.observePacket(direction, c, nil, labels...)
+}
+
+// observePacket is observe for a packet session, with its drop counter.
+func (r *Runtime) observePacket(direction string, c interface{ ID() rendr.SessionID }, drops *packetDrops, labels ...flowLabel) func() {
 	id := c.ID()
 	key := direction + ":" + hex.EncodeToString(id[:])
 	r.observedMu.Lock()
 	if r.observed == nil {
 		r.observed = map[string]observedSession{}
 	}
-	value := observedSession{session: c, since: time.Now().UTC()}
+	value := observedSession{session: c, since: time.Now().UTC(), drops: drops}
 	if len(labels) > 0 {
 		value.label = labels[0]
 	}
@@ -134,6 +146,10 @@ func (r *Runtime) Flows() []ObservedFlow {
 		if status.Packet != nil {
 			duplicates := status.Packet.Duplicates
 			view.DuplicateFrames = &duplicates
+			if value.drops != nil {
+				upload, download := value.drops.upload.Load(), value.drops.download.Load()
+				view.PacketsDroppedOversizeUpload, view.PacketsDroppedOversizeDownload = &upload, &download
+			}
 		} else {
 			duplicates, acked := status.DupBytes, status.AckedBytes
 			view.DuplicateBytes = &duplicates
