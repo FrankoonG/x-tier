@@ -24,9 +24,10 @@
 // pushes local changes to up to three members after a short debounce, pushes
 // a new rotation at once to every reachable key holder with the credential
 // the holder still accepts, and catches up through stale accounts when this
-// node is behind (11 §10.6). Directory changes never trigger an inbound
-// recompile; only a change of the keyring does (12 §6.1, §12.2), reported
-// through Config.OnKeysChanged.
+// node is behind (11 §10.6): those its realm's members keep and, when they
+// are all as far behind, the grant its parent issued. Directory changes
+// never trigger an inbound recompile; only a change of the keyring does
+// (12 §6.1, §12.2), reported through Config.OnKeysChanged.
 //
 // Nothing secret leaves this package except through the reviewed exits of
 // realmstate (token) and the derived account inside the Xray outbound the

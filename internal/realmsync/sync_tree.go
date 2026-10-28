@@ -1,9 +1,11 @@
 package realmsync
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 
 	"github.com/FrankoonG/x-tier/internal/addressbook"
@@ -183,6 +185,14 @@ func (s *Service) parentGrant(view realmdir.View, info realmstate.RealmInfo) (re
 // parent's forward grant and pushes up what the parent can verify (12 §5.3,
 // child to parent). A refusal by the peer ends the round: every member of
 // the parent answers the same grant the same way.
+//
+// A grant the parent no longer takes as current is not the end of it: the
+// parent may hold this realm at a later epoch than this node (a cut or a
+// cascade written above it, whose pushes down came on an epoch this node's
+// listeners did not run yet), and then every member of the realm may be
+// stuck at the old epoch with nobody to catch up from. Such a refusal, or
+// a grant held only for an earlier epoch of the realm, falls back to a
+// catch-up through the grant (catchupThroughParent).
 func (s *Service) syncUp(ctx context.Context, tree realm.TreeID) {
 	info, ok := s.currentHome(tree)
 	if !ok {
@@ -194,6 +204,10 @@ func (s *Service) syncUp(ctx context.Context, tree realm.TreeID) {
 	}
 	parent, grant, ok := s.parentGrant(view, info)
 	if !ok {
+		// No grant for the realm's current epoch yet: the parent pushes
+		// it down once it holds that epoch (12 §5.3). One that holds a
+		// later epoch pushes on keys this node may not run yet.
+		s.catchupThroughParent(ctx, tree)
 		return
 	}
 	for _, p := range s.linkPeers(view, parent) {
@@ -206,10 +220,111 @@ func (s *Service) syncUp(ctx context.Context, tree realm.TreeID) {
 			_ = s.exchangeUp(ctx, tree, parent, sess)
 		}
 		_ = sess.Close()
+		if IsForbidden(err) {
+			// The grant is stale on the parent: either realm rotated.
+			s.catchupThroughParent(ctx, tree)
+			return
+		}
 		var remote *ErrRemote
 		if err == nil || errors.As(err, &remote) || ctx.Err() != nil {
 			return
 		}
+	}
+}
+
+// catchupThroughParent fetches the rotation chain of this node's realm in
+// tree from one member of the parent realm, over the newest forward grant
+// the parent issued to the realm for an epoch this node has reached, and
+// takes what leads past the realm's epoch here. It runs for a member that
+// is current or behind and not leaving.
+//
+// Scope (11 §10.6): the grant is stale on a parent that rotated either
+// realm, and a stale grant reaches catchup only, which answers the
+// grantee's chain from the grant's grantee epoch, decided by the principal
+// alone (realm.Principal.CatchupScope); an answer naming any other realm
+// is dropped, and so is every record of another realm or of an epoch this
+// node has left. The window is the parent's: it compiles the stale grant
+// accounts of the epoch pairs still in the catch-up window only, so a grant
+// older than that opens nothing and this node stays where it is.
+//
+// The records are applied as a push is (applyRotations), not merged as a
+// catch-up from the realm's own members (realmstate.Store.Catchup, which
+// counts roster members only, at least two of them): a member of the
+// parent is a key holder of the realm at the epoch this node holds (it
+// recognises the realm, 11 §10.3), so it could push these very records,
+// or forged ones under that epoch's MAC, on the realm account this node's
+// inbound still runs; answering over the grant gives it nothing more. Each
+// record still needs its signature, the MAC of the epoch it leaves, a
+// writer who held that epoch and a copy that opens for this node, and the
+// convergence rule judges it like any pushed record (11 §10.5: the fork
+// window starts when this node first takes the next epoch, and probeForks
+// asks the realm's members for concurrent records of the epoch it left).
+func (s *Service) catchupThroughParent(ctx context.Context, tree realm.TreeID) {
+	dir, ok := s.directory(tree)
+	if !ok {
+		return
+	}
+	home := dir.Self()
+	info, ok := s.store.Realm(home)
+	if !ok || info.Role != realmstate.RoleMember || info.Leaving ||
+		(info.Status != realmstate.StatusCurrent && info.Status != realmstate.StatusBehind) {
+		return
+	}
+	view, err := dir.View(s.env())
+	if err != nil {
+		return
+	}
+	self, ok := view.Realm(home)
+	if !ok || self.Parent == "" {
+		return
+	}
+	grant, ok := s.store.KeyRing().Grant(self.Parent, home)
+	if !ok || grant.GranteeEpoch() > info.Epoch {
+		return
+	}
+	for _, p := range s.linkPeers(view, self.Parent) {
+		sess, err := s.openWith(ctx, grant, p)
+		if err != nil {
+			continue
+		}
+		var chain CatchupResponse
+		err = sess.call(ctx, PathCatchup, struct{}{}, &chain)
+		_ = sess.Close()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		if chain.Realm != home {
+			continue
+		}
+		s.takeParentChain(ctx, tree, home, chain)
+		return
+	}
+}
+
+// takeParentChain applies the records of home's chain a parent member
+// answered that lead past the epoch this node holds (catchupThroughParent).
+// Only records move this node: an epoch the answer names without the
+// records leading there is a parent member's word alone, and marking this
+// node behind on it would stop its exchanges with the realm's own members.
+func (s *Service) takeParentChain(ctx context.Context, tree realm.TreeID, home realm.RealmID, chain CatchupResponse) {
+	info, ok := s.store.Realm(home)
+	if !ok || !movedPast(chain, info.Epoch) {
+		return
+	}
+	var records []realmstate.RotationRecord
+	for _, record := range chain.Records {
+		if record.Header.Realm == home && record.Header.FromEpoch >= info.Epoch {
+			records = append(records, record)
+		}
+	}
+	slices.SortStableFunc(records, func(a, b realmstate.RotationRecord) int {
+		return cmp.Compare(a.Header.FromEpoch, b.Header.FromEpoch)
+	})
+	if len(records) > 0 {
+		s.applyRotations(ctx, tree, records)
 	}
 }
 

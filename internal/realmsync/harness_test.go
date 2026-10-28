@@ -347,8 +347,76 @@ func (node *testNode) account(credential realmkey.InboundCredential) (realm.Prin
 		if p, ok := node.grantAccount(id, current, target, presented); ok {
 			return p, true
 		}
+		if !gated {
+			if p, ok := node.staleGrantAccount(id, target, presented); ok {
+				return p, true
+			}
+		}
 	}
 	return realm.Principal{}, false
+}
+
+// staleGrantAccount resolves a presented credential against the grant
+// accounts of earlier epoch pairs the compiled principal table keeps,
+// re-classed stale (xrayconfig grantEpochPairs): every pair of held epochs
+// of id and of a descendant id recognises that were current here together,
+// other than the current pair. A grantee member still on such a pair
+// reaches the grantee's chain through it (11 §10.6).
+func (node *testNode) staleGrantAccount(id realm.RealmID, target realmkey.InboundTarget, presented string) (realm.Principal, bool) {
+	ring := node.store.KeyRing()
+	view := node.svc.stateView(realm.TreeOf(id))
+	own := ring.Epochs(id)
+	for _, listed := range view.Tree.Realms {
+		if listed.ID == id || realm.Evaluate(id, listed.ID, view.Tree).Tier != realm.TierFullControl {
+			continue
+		}
+		grantee := ring.Epochs(listed.ID)
+		for i := range own {
+			for j := range grantee {
+				if i == 0 && j == 0 || !tenuresMeet(own, i, grantee, j) {
+					continue
+				}
+				root, err := realmkey.DeriveRoot(own[i].Key, id, own[i].Epoch)
+				if err != nil {
+					continue
+				}
+				grant, err := root.ForwardGrant(listed.ID, grantee[j].Epoch)
+				if err != nil {
+					continue
+				}
+				mine, err := realmkey.DeriveInboundCredential(grant, target)
+				if err != nil {
+					continue
+				}
+				match := false
+				_ = mine.WithAccount(func(account string) error { match = account == presented; return nil })
+				if match {
+					p := mine.Principal()
+					p.Class, p.Tier = realm.ClassStale, ""
+					return p, true
+				}
+			}
+		}
+	}
+	return realm.Principal{}, false
+}
+
+// tenuresMeet reports whether epochs a[i] and b[j] (newest first) were
+// current together, as xrayconfig's tenuresOverlap decides it.
+func tenuresMeet(a []realmkey.EpochKey, i int, b []realmkey.EpochKey, j int) bool {
+	tenure := func(epochs []realmkey.EpochKey, index int) (start, end time.Time) {
+		if index > 0 {
+			end = epochs[index].SupersededAt
+		}
+		if index+1 < len(epochs) {
+			start = epochs[index+1].SupersededAt
+		}
+		return start, end
+	}
+	before := func(start, end time.Time) bool { return start.IsZero() || end.IsZero() || start.Before(end) }
+	startA, endA := tenure(a, i)
+	startB, endB := tenure(b, j)
+	return before(startA, endB) && before(startB, endA)
 }
 
 // grantAccount resolves a presented credential against the grant accounts
