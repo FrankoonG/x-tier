@@ -7,7 +7,7 @@ replace github.com/xtls/xray-core => ./third_party/xray-core
 
 require (
 	filippo.io/age v1.3.2
-	github.com/FrankoonG/rendr/v2 v2.0.0
+	github.com/FrankoonG/rendr/v2 v2.1.0
 	github.com/huin/goupnp v1.3.0
 	github.com/pion/stun/v3 v3.1.7
 	github.com/sagernet/sing-shadowsocks v0.2.7
