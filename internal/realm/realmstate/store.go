@@ -709,30 +709,64 @@ func ancestorHolders(id realm.RealmID, view View) []delivery {
 	return out
 }
 
-// holderSet maps every key holder of value at the epoch whose roster is
-// members to the realm it holds the key as, without needing recipient keys:
-// the roster, the members of the ancestors recognising the realm in view,
-// and, at the current epoch, the ancestor members known to have taken the
-// key (Delivered). The last keeps a holder recognised while the view of the
-// tree around the realm is in flux (a parent's roster changing under a
-// cascade it brings).
-func holderSet(value *entry, members []member, current bool, view View) map[identity.NodeID]realm.RealmID {
-	out := map[identity.NodeID]realm.RealmID{}
-	for _, m := range members {
-		out[m.Node] = value.ID
+// holdersAt lists the key holders of value at epoch from, the current epoch
+// or the one before it, each with the realm it holds the key as (11 §10.3:
+// the roster at from and the members of the ancestors recognising the realm
+// at from), without needing recipient keys. It reads what this node recorded
+// while from was current: the roster, the ancestor members known to hold
+// that key (Delivered, kept as PrevHolders once the realm moved on) and the
+// copies of the adopted record that led into from. An epoch this node has
+// left is so judged by the holders it had then, not by a view of the tree
+// that changed since: a last-layer mark hides the realm from an ancestor
+// that held its key, and cascaded, at from (15 via/double-handoff). view
+// adds the ancestors it shows recognising the realm now, which keeps a
+// holder recognised while the tree around the realm is in flux (a parent's
+// roster changing under a cascade it brings). A node may be listed with
+// more than one realm when the sources disagree.
+func holdersAt(value *entry, from realm.Epoch, view View) []delivery {
+	var out []delivery
+	add := func(node identity.NodeID, as realm.RealmID) {
+		if !slices.ContainsFunc(out, func(d delivery) bool { return d.Node == node && d.As == as }) {
+			out = append(out, delivery{Node: node, As: as})
+		}
 	}
-	if current {
-		for _, d := range value.Delivered {
-			if _, known := out[d.Node]; !known {
-				out[d.Node] = d.As
+	members, ancestors := value.Members, value.Delivered
+	if from != value.Epoch {
+		members, ancestors = value.PrevMembers, value.PrevHolders
+	}
+	for _, m := range members {
+		add(m.Node, value.ID)
+	}
+	for _, d := range ancestors {
+		add(d.Node, d.As)
+	}
+	if previous := value.level(from - 1); previous != nil {
+		if record, ok := previous.record(previous.Chosen); ok {
+			for _, c := range record.Sealed {
+				add(c.Recipient, c.As)
 			}
 		}
 	}
 	for _, h := range ancestorHolders(value.ID, view) {
-		if _, known := out[h.Node]; !known {
-			out[h.Node] = h.As
+		add(h.Node, h.As)
+	}
+	return out
+}
+
+func holds(holders []delivery, node identity.NodeID) bool {
+	return slices.ContainsFunc(holders, func(d delivery) bool { return d.Node == node })
+}
+
+// ancestorsAt is the PrevHolders snapshot of epoch from, taken as the realm
+// leaves it: its holders other than the roster, one realm per node, sorted.
+func ancestorsAt(value *entry, from realm.Epoch, view View) []delivery {
+	var out []delivery
+	for _, d := range holdersAt(value, from, view) {
+		if d.As != value.ID && !holds(out, d.Node) && len(out) < MaxSealedCopies {
+			out = append(out, delivery{Node: d.Node, As: d.As})
 		}
 	}
+	slices.SortFunc(out, func(a, b delivery) int { return cmp.Compare(a.Node, b.Node) })
 	return out
 }
 
