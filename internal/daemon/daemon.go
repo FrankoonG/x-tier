@@ -942,6 +942,9 @@ func rendrStatusFrom(planeStatus dataplane.Status) controlapi.RuntimeStatus {
 		EndpointOwned:    status.EndpointOwned,
 		PacketSupported:  status.PacketSupported,
 		PacketMaxPayload: status.PacketMaxPayload,
+
+		PacketsDroppedOversizeUpload:   status.PacketsDroppedOversizeUpload,
+		PacketsDroppedOversizeDownload: status.PacketsDroppedOversizeDownload,
 	}
 }
 
