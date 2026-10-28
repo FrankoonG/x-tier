@@ -306,8 +306,9 @@ func (s *Service) catchupThroughParent(ctx context.Context, tree realm.TreeID) {
 
 // takeParentChain applies the records of home's chain a parent member
 // answered that lead past the epoch this node holds (catchupThroughParent).
-// A parent that tells of a later epoch without the records leading there
-// leaves this node behind, so its own members are asked (catchupTree).
+// Only records move this node: an epoch the answer names without the
+// records leading there is a parent member's word alone, and marking this
+// node behind on it would stop its exchanges with the realm's own members.
 func (s *Service) takeParentChain(ctx context.Context, tree realm.TreeID, home realm.RealmID, chain CatchupResponse) {
 	info, ok := s.store.Realm(home)
 	if !ok || !movedPast(chain, info.Epoch) {
@@ -324,9 +325,6 @@ func (s *Service) takeParentChain(ctx context.Context, tree realm.TreeID, home r
 	})
 	if len(records) > 0 {
 		s.applyRotations(ctx, tree, records)
-	}
-	if after, ok := s.store.Realm(home); ok && chain.Epoch > after.Epoch {
-		_ = s.store.ObserveEpoch(home, chain.Epoch)
 	}
 }
 
