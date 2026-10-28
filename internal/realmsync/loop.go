@@ -130,18 +130,34 @@ func (s *Service) maintainTree(ctx context.Context, tree realm.TreeID) {
 	switch info.Status {
 	case realmstate.StatusCurrent:
 		if s.syncTree(ctx, tree) {
-			s.catchupTree(ctx, tree)
+			s.catchupHome(ctx, tree)
 		} else {
 			s.probeForks(ctx, tree)
 		}
 	case realmstate.StatusBehind:
-		s.catchupTree(ctx, tree)
+		s.catchupHome(ctx, tree)
 	}
 	s.catchupHeld(ctx, tree)
 	s.reconcileTree(ctx, tree)
 	// The tree links run after the tree is reconciled, so a grant or a
 	// child key taken this round is used at once (12 §5.3).
 	s.syncLinks(ctx, tree)
+}
+
+// catchupHome catches up this node's realm in tree from its members
+// (catchupTree) and, while it is still behind, through the grant its
+// parent issued (catchupThroughParent): when the realm rotated twice
+// before any member heard of it, every member is stuck at the old epoch
+// and only the parent can tell.
+func (s *Service) catchupHome(ctx context.Context, tree realm.TreeID) {
+	s.catchupTree(ctx, tree)
+	dir, ok := s.directory(tree)
+	if !ok {
+		return
+	}
+	if info, ok := s.store.Realm(dir.Self()); ok && info.Status == realmstate.StatusBehind {
+		s.catchupThroughParent(ctx, tree)
+	}
 }
 
 // SyncNow runs one exchange of every tree at once, outside the schedule.
